@@ -99,14 +99,16 @@ struct ContentView: View {
                     .help("保存当前文件（⌘S）")
                 }
 
-                ToolbarItem(placement: .automatic) {
-                    Picker("主题", selection: $model.selectedTheme) {
-                        ForEach(EditorThemeName.allCases) { theme in
-                            Text(theme.rawValue).tag(theme)
+                if !appearanceMode.usesBrandSkin {
+                    ToolbarItem(placement: .automatic) {
+                        Picker("主题", selection: $model.selectedTheme) {
+                            ForEach(EditorThemeName.allCases) { theme in
+                                Text(theme.rawValue).tag(theme)
+                            }
                         }
+                        .pickerStyle(.menu)
+                        .help("编辑器主题")
                     }
-                    .pickerStyle(.menu)
-                    .help("编辑器主题")
                 }
             }
 
@@ -251,6 +253,7 @@ private struct EditorPane: View {
     @ObservedObject var model: WorkspaceModel
     let documentURL: URL
 
+    @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
     @State private var editorState = SourceEditorState()
 
@@ -271,7 +274,11 @@ private struct EditorPane: View {
     private var configuration: SourceEditorConfiguration {
         SourceEditorConfiguration(
             appearance: .init(
-                theme: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme),
+                theme: EditorThemes.effectiveTheme(
+                    selected: model.selectedTheme,
+                    appearanceMode: appearanceMode,
+                    colorScheme: colorScheme
+                ),
                 font: .monospacedSystemFont(ofSize: 13, weight: .regular),
                 // 超长行软换行（issue #48）：false 时内容随最长行横向扩展，溢出 UI 边界。
                 wrapLines: true
