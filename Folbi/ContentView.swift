@@ -5,9 +5,9 @@ import SwiftUI
 
 // COORD: repo://Folbi/ContentView.swift
 // INPUT: `WorkspaceModel` 的内容状态、`AppearanceMode`、两张空态角色图和 Reduce Motion
-// OUTPUT: 窗口布局、内容分流、空态一次性进入动效与用户动作
+// OUTPUT: 窗口布局、历史覆盖与内容恢复、空态一次性进入动效与用户动作
 // POS: 只拥有视图层状态；不拥有工作区、外观选择或磁盘状态
-// TEST: repo://FolbiTests/EmptyStateEntrancePolicyTests.swift；app build / 手工交互
+// TEST: repo://FolbiTests/EmptyStateEntrancePolicyTests.swift；repo://docs/qa/2026-08-30-brand-upgrade-smoke.md
 
 struct EmptyStateEntrancePolicy {
     private var hasConsumedEntry = false
@@ -53,37 +53,46 @@ struct ContentView: View {
             .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color.clear)
         } detail: {
             Group {
-                // 三态分流（ADR 0001 决策 3）：当前图片 → 图片面板；当前文档 → 编辑器栈；否则 → 空态。
-                // 互斥不变量由 WorkspaceModel 持有，此处照读，不投影为局部枚举。
-                if let currentImageURL = model.currentImageURL {
-                    ImagePanel(url: currentImageURL, brandSkinEnabled: appearanceMode.usesBrandSkin)
-                        .id(currentImageURL)
+                // 内容分流（ADR 0001 决策 3）：历史模式覆盖当前内容；退出后恢复图片、文档或空态。
+                // WorkspaceModel 继续持有图片/文档互斥不变量；历史模式只属于 ContentView。
+                if let documentURL = model.documentURL {
+                    ZStack {
+                        VStack(spacing: 0) {
+                            ZStack {
+                                // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
+                                EditorPane(model: model, documentURL: documentURL)
+                                    .id(documentURL)
+                                    .opacity(isPreviewing ? 0 : 1)
+                                    .allowsHitTesting(!isPreviewing)
+                                    .accessibilityHidden(isPreviewing)
+                                if isPreviewing {
+                                    MarkdownPreviewView(
+                                        text: model.text,
+                                        background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background),
+                                        brandSkinEnabled: appearanceMode.usesBrandSkin
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            Divider()
+                                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+
+                            DocumentStatusBar(model: model, documentURL: documentURL)
+                        }
+                        .opacity(isShowingHistory ? 0 : 1)
+                        .allowsHitTesting(!isShowingHistory)
+                        .accessibilityHidden(isShowingHistory)
+
+                        if let historyModel = historyModel {
+                            GitHistoryView(model: historyModel)
+                        }
+                    }
                 } else if let historyModel = historyModel {
                     GitHistoryView(model: historyModel)
-                } else if let documentURL = model.documentURL {
-                    VStack(spacing: 0) {
-                        ZStack {
-                            // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
-                            EditorPane(model: model, documentURL: documentURL)
-                                .id(documentURL)
-                                .opacity(isPreviewing || isShowingHistory ? 0 : 1)
-                                .allowsHitTesting(!isPreviewing && !isShowingHistory)
-                                .accessibilityHidden(isPreviewing || isShowingHistory)
-                            if isPreviewing {
-                                MarkdownPreviewView(
-                                    text: model.text,
-                                    background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background),
-                                    brandSkinEnabled: appearanceMode.usesBrandSkin
-                                )
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        Divider()
-                            .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
-
-                        DocumentStatusBar(model: model, documentURL: documentURL)
-                    }
+                } else if let currentImageURL = model.currentImageURL {
+                    ImagePanel(url: currentImageURL, brandSkinEnabled: appearanceMode.usesBrandSkin)
+                        .id(currentImageURL)
                 } else {
                     EmptyEditor(model: model)
                         .id(model.rootNode == nil)
