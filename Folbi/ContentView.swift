@@ -3,6 +3,22 @@ import CodeEditSourceEditor
 import Combine
 import SwiftUI
 
+// COORD: repo://Folbi/ContentView.swift
+// INPUT: `WorkspaceModel` 的内容状态、`AppearanceMode`、两张空态角色图和 Reduce Motion
+// OUTPUT: 窗口布局、内容分流、空态一次性进入动效与用户动作
+// POS: 只拥有视图层状态；不拥有工作区、外观选择或磁盘状态
+// TEST: repo://FolbiTests/EmptyStateEntrancePolicyTests.swift；app build / 手工交互
+
+struct EmptyStateEntrancePolicy {
+    private var hasConsumedEntry = false
+
+    mutating func consumeEntry(reduceMotion: Bool) -> Bool {
+        guard !hasConsumedEntry else { return false }
+        hasConsumedEntry = true
+        return !reduceMotion
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
 
@@ -70,6 +86,7 @@ struct ContentView: View {
                     }
                 } else {
                     EmptyEditor(model: model)
+                        .id(model.rootNode == nil)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -202,13 +219,20 @@ private struct EmptySidebar: View {
 
 private struct EmptyEditor: View {
     @ObservedObject var model: WorkspaceModel
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var entrancePolicy = EmptyStateEntrancePolicy()
+    @State private var isIllustrationVisible = false
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: model.rootNode == nil ? "folder.badge.plus" : "doc.text")
-                .font(.system(size: 38))
-                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+            Image(model.rootNode == nil
+                  ? "OpenFolderEmptyStateIllustration"
+                  : "ContentEmptyStateIllustration")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 220, height: 220)
+                .opacity(isIllustrationVisible ? 1 : 0)
+                .offset(y: isIllustrationVisible ? 0 : 4)
                 .accessibilityHidden(true)
             Text(model.rootNode == nil ? "打开一个文件夹开始" : "从左侧选择一个文件")
                 .font(.title3)
@@ -220,6 +244,15 @@ private struct EmptyEditor: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            if entrancePolicy.consumeEntry(reduceMotion: reduceMotion) {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    isIllustrationVisible = true
+                }
+            } else {
+                isIllustrationVisible = true
+            }
+        }
     }
 }
 
