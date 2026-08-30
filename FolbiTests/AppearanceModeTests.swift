@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import XCTest
 @testable import Folbi
@@ -29,5 +30,19 @@ final class AppearanceModeTests: XCTestCase {
         XCTAssertFalse(AppearanceMode.light.usesBrandSkin)
         XCTAssertFalse(AppearanceMode.dark.usesBrandSkin)
         XCTAssertTrue(AppearanceMode.folbiCream.usesBrandSkin)
+    }
+
+    func testWindowSurfaceUsesCreamAndRestoresSystemBackground() {
+        let window = NSWindow()
+
+        WindowSurfaceBridge.update(window: window, for: .folbiCream)
+        XCTAssertEqual(window.backgroundColor, NSColor(BrandPalette.window))
+        XCTAssertTrue(window.titlebarAppearsTransparent)
+
+        for mode in [AppearanceMode.system, .light, .dark] {
+            WindowSurfaceBridge.update(window: window, for: mode)
+            XCTAssertEqual(window.backgroundColor, .windowBackgroundColor)
+            XCTAssertFalse(window.titlebarAppearsTransparent)
+        }
     }
 }

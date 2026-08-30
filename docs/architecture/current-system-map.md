@@ -8,7 +8,7 @@ Status: active
 - 平台：macOS 13+；Swift 5 语言模式；SwiftUI + AppKit。
 - 编辑器：CodeEditSourceEditor 0.15.2，经 Swift Package Manager 精确锁定。
 - Markdown 渲染库：MarkdownUI 2.4.1，经 Swift Package Manager 精确锁定；传递依赖 NetworkImage、swift-cmark。
-- 入口：`FolbiApp` 的单窗口 SwiftUI scene。
+- 入口：`FolbiApp` 的单窗口 SwiftUI scene；`WindowSurfaceBridge` 把唯一外观选择投影到 AppKit 窗口壳层。
 - 本地运行：`script/build_and_run.sh` 统一执行关闭旧进程、构建和启动；`.codex/environments/environment.toml` 将 Codex `Run` 动作指向该脚本。
 - 持久状态：用户打开的本地文件；外观模式设置存于 UserDefaults（键 `appearanceMode`）；编辑器主题偏好存于 UserDefaults（键 `selectedTheme`）；最近文件夹列表以标准化路径数组存于 UserDefaults（键 `recentFolderPaths`）；应用不维护数据库或配置服务。
 - 权限边界：首版为未沙盒化本地应用，直接访问用户选择的根文件夹。
@@ -16,17 +16,20 @@ Status: active
 
 ## 链路
 
-    用户 -> ContentView / FolderTreeView -> WorkspaceModel -> FileManager / FSEvents -> 本地文件夹
-                              |
-                              +-> EditorPane -> CodeEditSourceEditor -> CodeEditLanguages
-                              +-> ImagePanel（当前图片，内容源 = 图片文件；品牌皮肤只换承载表面） -> ImageOpenPolicy 判定 -> GIF 走 AnimatedImageView（NSImageView 包装，按帧时长播放）；其余格式走 ImageIO 降采样
-                              +-> MarkdownPreviewView（预览模式，内容源 = 编辑缓冲区；品牌皮肤换 Folbi Markdown 主题与承载表面） -> FenceAwareChunker 分块（后台线程） -> 每块一个 MarkdownUI 视图（LazyVStack 懒渲染） -> PreviewImageProvider -> ImagePathResolver（本地）/ MarkdownUI 默认网络加载（http(s)）
-                              +-> GitHistoryView（历史模式，内容源 = GitHistoryModel） -> GitRepositoryReader -> GitOutputParser -> /usr/bin/git log/diff-tree（只读）
+    FolbiApp -> WindowSurfaceBridge -> NSWindow 背景与标题栏投影
+      |
+      +-> ContentView / FolderTreeView -> WorkspaceModel -> FileManager / FSEvents -> 本地文件夹
+                                      |
+                                      +-> EditorPane -> CodeEditSourceEditor -> CodeEditLanguages
+                                      +-> ImagePanel（当前图片，内容源 = 图片文件；品牌皮肤只换承载表面） -> ImageOpenPolicy 判定 -> GIF 走 AnimatedImageView（NSImageView 包装，按帧时长播放）；其余格式走 ImageIO 降采样
+                                      +-> MarkdownPreviewView（预览模式，内容源 = 编辑缓冲区；品牌皮肤换 Folbi Markdown 主题与承载表面） -> FenceAwareChunker 分块（后台线程） -> 每块一个 MarkdownUI 视图（LazyVStack 懒渲染） -> PreviewImageProvider -> ImagePathResolver（本地）/ MarkdownUI 默认网络加载（http(s)）
+                                      +-> GitHistoryView（历史模式，内容源 = GitHistoryModel） -> GitRepositoryReader -> GitOutputParser -> /usr/bin/git log/diff-tree（只读）
 
 ## 模块
 
 | Module | Owns | Does not own | Public interface | Verification |
 | --- | --- | --- | --- | --- |
+| `FolbiApp` / `WindowSurfaceBridge` | `appearanceMode` UserDefaults 偏好、单窗口入口与窗口壳层投影 | 工作区、编辑器主题、内容状态、第二份外观状态 | `FolbiApp` scene、`WindowSurfaceBridge.update` | `AppearanceModeTests` + repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
 | `WorkspaceModel` | 根文件夹、最近文件夹、启动恢复、当前文档、当前图片、编辑缓冲区、编辑器主题偏好、选中分流、保存和冲突裁决、Git 历史模型句柄（`openRootFolder` 重建） | 编辑器颜色与图片渲染、Git 会话状态 | 用户动作方法（`openFile` 分流）与可观察状态 | `FolbiCoreTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
 | `RecentFolderList` | 最近文件夹的路径标准化、MRU 去重、10 条上限、移除、清空和菜单条目投影 | 持久读写与根文件夹打开 | `record`、`remove`、`clear`、`paths`、`menuItems` | `RecentFolderListTests` |
 | `RecentFoldersStore` | UserDefaults 键 `recentFolderPaths` 的路径数组读写与损坏容错 | MRU 规则与工作区状态 | `load`、`save` | `RecentFoldersStoreTests` |

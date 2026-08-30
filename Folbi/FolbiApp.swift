@@ -1,10 +1,16 @@
 import AppKit
 import SwiftUI
 
+/// COORD: repo://Folbi/FolbiApp.swift
+/// INPUT: 唯一外观选择、工作区模型、BrandPalette 和 SwiftUI Window scene
+/// OUTPUT: 主窗口、菜单命令及奶油色窗口壳层的 AppKit 投影
+/// POS: 持有外观偏好并配置窗口入口；不拥有工作区、编辑器主题或内容状态
+/// TEST: repo://FolbiTests/AppearanceModeTests.swift；repo://docs/qa/2026-08-30-brand-upgrade-smoke.md
 @main
 struct FolbiApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = WorkspaceModel.shared
+    /// PARAM: `appearanceMode` 是跨启动稳定的 UserDefaults 键，默认跟随系统。
     @AppStorage("appearanceMode") private var appearanceMode: AppearanceMode = .system
 
     var body: some Scene {
@@ -13,6 +19,7 @@ struct FolbiApp: App {
                 .frame(minWidth: 720, minHeight: 480)
                 .preferredColorScheme(appearanceMode.colorScheme)
                 .environment(\.appearanceMode, appearanceMode)
+                .background(WindowSurfaceBridge(appearanceMode: appearanceMode))
         }
         .defaultSize(width: 1_100, height: 720)
         .windowResizability(.contentMinSize)
@@ -20,6 +27,33 @@ struct FolbiApp: App {
         .commands {
             FolbiCommands(model: model, appearanceMode: $appearanceMode)
         }
+    }
+}
+
+/// 把唯一外观模式投影到 SwiftUI 尚未覆盖的 AppKit 窗口壳层。
+struct WindowSurfaceBridge: NSViewRepresentable {
+    let appearanceMode: AppearanceMode
+
+    func makeNSView(context: Context) -> NSView {
+        NSView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            guard let window = nsView.window else { return }
+            Self.update(window: window, for: appearanceMode)
+        }
+    }
+
+    /// OUT: 奶油色让标题栏透出品牌窗口表面；其他外观恢复动态系统背景与原生标题栏。
+    /// INVARIANT: 只投影 `appearanceMode`，不持有第二份外观状态。
+    /// TEST: repo://FolbiTests/AppearanceModeTests.swift
+    static func update(window: NSWindow, for appearanceMode: AppearanceMode) {
+        let usesBrandSkin = appearanceMode.usesBrandSkin
+        window.backgroundColor = usesBrandSkin
+            ? NSColor(BrandPalette.window)
+            : .windowBackgroundColor
+        window.titlebarAppearsTransparent = usesBrandSkin
     }
 }
 

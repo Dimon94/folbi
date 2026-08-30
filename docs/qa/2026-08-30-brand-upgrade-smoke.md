@@ -15,10 +15,10 @@
 
 | 外观 | 持久证据 | 结论 |
 | --- | --- | --- |
-| 跟随系统 | [截图](2026-08-30-brand-appearance-system.jpg) | 通过 |
-| 浅色 | [截图](2026-08-30-brand-appearance-light.jpg) | 通过 |
-| 深色 | [截图](2026-08-30-brand-appearance-dark.jpg) | 通过 |
-| Folbi 奶油色 | [截图](2026-08-30-brand-appearance-cream.jpg) | 通过 |
+| 跟随系统 | [截图](2026-08-30-brand-appearance-system.jpg) | 通过；窗口壳层恢复系统表面 |
+| 浅色 | [截图](2026-08-30-brand-appearance-light.jpg) | 通过；窗口壳层恢复浅色系统表面 |
+| 深色 | [截图](2026-08-30-brand-appearance-dark.jpg) | 通过；窗口壳层恢复深色系统表面 |
+| Folbi 奶油色 | [截图](2026-08-30-brand-appearance-cream.jpg) | 通过；标题栏、toolbar 与内容表面连续 |
 
 ## 奶油色跨模块 smoke
 
@@ -33,6 +33,7 @@
 | 图片错误态 | 打开 `over-limit.png`（`10001 × 10000`）；稳定显示“图片像素超过 1 亿上限，无法显示。” | 通过 |
 | Git 增删语义 | 历史视图选择 #57 提交；新增测试文件显示绿色新增行，修改 `ContentView.swift` 同时显示绿色新增行和红色删除行 | 通过 |
 | 历史覆盖与恢复 | 修复前：图片错误态点击“历史”后工具栏已变“编辑”，内容仍停留图片错误；修复后：同一路径显示 Git 三栏，退出后恢复原图片错误态 | 先失败后通过 |
+| 窗口壳层与恢复 | 修复前：奶油色内容树已着色，但标题栏/toolbar 仍是独立近白色；修复后：同列顶栏与内容取样一致（侧栏约 `246/239/230`，主内容约 `253/250/243`），切到跟随系统、浅色、深色均恢复原生表面 | 先失败后通过 |
 | 最小窗口 | 连续缩小到系统实际夹紧值 `885 × 583`；Git 三栏仍可操作，长文本截断，无重叠 | 通过 |
 | 空态动效 | 正常环境实机显示两类空态；`EmptyStateEntrancePolicyTests` 证明每个空态实例只消费一次进入机会 | 通过 |
 | Reduce Motion | `EmptyStateEntrancePolicyTests.testEntryAnimationPlaysOnceAndReduceMotionConsumesEntry` 证明 Reduce Motion 下首次和后续都不启动动画 | 通过；系统设置为 true 的实机切换 Unknown |
@@ -47,16 +48,18 @@
 
 ## 自动验证
 
-- 稳定测试：`xcodebuild test -quiet -project Folbi.xcodeproj -scheme Folbi -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/DerivedData -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO`；100 项通过，0 失败，0 跳过。
+- 稳定测试：`xcodebuild test -quiet -project Folbi.xcodeproj -scheme Folbi -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/DerivedData -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO`；101 项通过，0 失败，0 跳过。
 - 本地构建与启动：`./script/build_and_run.sh --verify`；通过，当前 bundle 启动成功。
 - 静态检查：`git diff --check`；通过。
 
 ## 合同回环
 
-- L1：更新 repo://docs/architecture/current-system-map.md，记录历史覆盖、退出恢复和编辑器栈保持挂载的运行时事实。
-- L2：未命中。模块 owner 和依赖方向未变。
-- L3：更新 repo://Folbi/ContentView.swift 头部合同和 QA 坐标。
-- L4-L6：未命中。没有新增公开函数、复杂协议、持久 schema 或外部接口。
+- L1：更新 repo://docs/architecture/current-system-map.md，记录 `BrandPalette`、`AppearanceMode`、`EditorThemes`、历史覆盖、窗口壳层投影、退出恢复和编辑器栈保持挂载的运行时事实。
+- L2：命中。`BrandPalette` 模块与 `FolbiApp` / `WindowSurfaceBridge` 入口变化应更新最近模块地图；canonical 落点是本 repair 明确禁止修改的 repo://AGENTS.md，因此本次不写入。实际代码坐标为 repo://Folbi/BrandPalette.swift 与 repo://Folbi/FolbiApp.swift。
+- L3：repo://Folbi/ContentView.swift 记录历史覆盖合同；repo://Folbi/FolbiApp.swift 记录窗口入口、外观 owner 与窗口壳层输出。
+- L4：repo://Folbi/WorkspaceModel.swift 的 `selectedTheme` 属性记录 UserDefaults 持久写入与奶油色不修改偏好；repo://Folbi/FolbiApp.swift 的 `WindowSurfaceBridge.update` 记录窗口壳层投影与恢复不变量。
+- L5：repo://Folbi/WorkspaceModel.swift 的 `selectedThemeKey` 和 repo://Folbi/FolbiApp.swift 的 `@AppStorage("appearanceMode")` 记录稳定 UserDefaults 键。
+- L6：未命中。没有新增阶段顺序、fallback、恢复、取消或并发协议。
 
 ## 剩余风险与 Unknown
 
