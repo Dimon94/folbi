@@ -1,8 +1,8 @@
 import SwiftUI
 
 // COORD: repo://Folbi/InlineDiffView.swift
-// INPUT: 单文件 unified patch 文本（GitHistoryModel.patchResult 的 content）。
-// OUTPUT: InlineDiffParser（patch 文本 → 带双 gutter 行号的统一单列差异行）与 InlineDiffView（行级懒渲染）。
+// INPUT: 单文件 unified patch 文本（GitHistoryModel.patchResult 的 content）与 AppearanceMode 品牌皮肤投影。
+// OUTPUT: InlineDiffParser（patch 文本 → 带双 gutter 行号的统一单列差异行）与 InlineDiffView（行级懒渲染、品牌 hunk/gutter 表面）。
 // POS: 历史视图模块的差异渲染单元；不读 GitHistoryModel，不写 .git 或工作区。
 // TEST: repo://FolbiTests/GitHistoryViewTests.swift
 
@@ -146,6 +146,7 @@ struct InlineDiffView: View, Equatable {
 private struct InlineDiffRowView: View {
     let row: InlineDiffRow
     let minWidth: CGFloat
+    @Environment(\.appearanceMode) private var appearanceMode
 
     var body: some View {
         switch row {
@@ -157,7 +158,7 @@ private struct InlineDiffRowView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: .controlBackgroundColor))
+                .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
         case .noNewlineMarker:
             Text("行尾无换行符")
                 .font(.caption)
@@ -234,6 +235,7 @@ private struct InlineDiffRowView: View {
 
     private func gutterBackground(for kind: InlineDiffRow.Kind, hasLine: Bool) -> Color {
         if hasLine, let tint = tintColor(for: kind) { return tint.opacity(0.25) }
+        if appearanceMode.usesBrandSkin { return BrandPalette.layeredSurface }
         return Color.secondary.opacity(0.08)
     }
 }

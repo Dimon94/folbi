@@ -1,10 +1,44 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Folbi
 
-/// 历史视图模块测试锚点：品牌选择背景桥、统一单列内联差异行解析与列表选中绑定。
+/// 历史视图模块测试锚点：品牌选择与差异表面、统一单列内联差异行解析与列表选中绑定。
 /// 三栏布局的完整视觉打磨走 app build / 手工 smoke（沿历史视图模块的既有验证面）。
 final class GitHistoryViewTests: XCTestCase {
+    @MainActor
+    func testCreamDiffUsesBrandSurfaceForHunkAndContextGutter() throws {
+        let hostingView = NSHostingView(rootView:
+            VStack(spacing: 0) {
+                InlineDiffView(patchText: "@@ -1 +1 @@\n 上下文\n")
+                    .frame(height: 80)
+                BrandPalette.layeredSurface
+                    .frame(height: 10)
+            }
+                .environment(\.appearanceMode, .folbiCream)
+                .frame(width: 240, height: 90)
+                .background(BrandPalette.surface)
+        )
+        hostingView.frame = NSRect(x: 0, y: 0, width: 240, height: 90)
+        hostingView.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds))
+        hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
+        let expected = try XCTUnwrap(bitmap.colorAt(x: 200, y: 5)?.usingColorSpace(.deviceRGB))
+        let brandPixelsByRow = (0..<bitmap.pixelsHigh).map { y in
+            (0..<bitmap.pixelsWide).count { x in
+                bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) == expected
+            }
+        }
+        let referenceRows = bitmap.pixelsHigh / 9
+        let hunkRows = brandPixelsByRow.count { $0 >= bitmap.pixelsWide * 2 / 3 }
+        let hasGutterRow = brandPixelsByRow.contains {
+            $0 >= bitmap.pixelsWide / 4 && $0 < bitmap.pixelsWide / 2
+        }
+
+        XCTAssertGreaterThan(hunkRows, referenceRows)
+        XCTAssertTrue(hasGutterRow)
+    }
+
     @MainActor
     func testSelectionBackgroundReplacesAndRestoresNativeHighlight() throws {
         let row = NSTableRowView()
