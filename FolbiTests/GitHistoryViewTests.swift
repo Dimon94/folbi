@@ -1,10 +1,25 @@
-import SwiftUI
+import AppKit
 import XCTest
 @testable import Folbi
 
-/// 历史视图模块测试锚点：统一单列内联差异行解析的合同测试与列表选中绑定的行为测试。
-/// 三栏布局与视觉打磨走 app build / 手工 smoke（沿历史视图模块的既有验证面）。
+/// 历史视图模块测试锚点：品牌选择背景桥、统一单列内联差异行解析与列表选中绑定。
+/// 三栏布局的完整视觉打磨走 app build / 手工 smoke（沿历史视图模块的既有验证面）。
 final class GitHistoryViewTests: XCTestCase {
+    @MainActor
+    func testSelectionBackgroundReplacesAndRestoresNativeHighlight() throws {
+        let row = NSTableRowView()
+        let background = HistoryListSelectionBackgroundView()
+        row.addSubview(background)
+
+        background.update(isSelected: true, usesBrandSkin: true)
+        XCTAssertEqual(row.selectionHighlightStyle, .none)
+        XCTAssertEqual(background.layer?.backgroundColor, NSColor(BrandPalette.selection).cgColor)
+
+        background.update(isSelected: false, usesBrandSkin: false)
+        XCTAssertEqual(row.selectionHighlightStyle, .regular)
+        XCTAssertEqual(background.layer?.backgroundColor, NSColor.clear.cgColor)
+    }
+
     /// 删除行与新增行按 patch 顺序各占一行，不配对到同一行；上下文行同时带旧/新行号。
     /// 行号自 hunk 头起点逐行推进：删除推旧侧，新增推新侧。
     func testRowsEmitDeletionsThenAdditionsSequentially() {
