@@ -12,6 +12,7 @@ struct ContentView: View {
     /// 历史模式开关（spec #42 §2、#45）：视图层状态，值为进入历史视图时的 GitHistoryModel 句柄。
     /// 进入历史视图时由 model.gitHistory 重建并拉取第一页；切回编辑器时恢复进入前状态。
     @State private var historyModel: GitHistoryModel?
+    @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
 
     private var isPreviewing: Bool {
@@ -24,47 +25,59 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
-            if model.rootNode == nil {
-                EmptySidebar(model: model)
-            } else {
-                FolderTreeView(model: model)
-                    .accessibilityLabel("文件树")
-            }
-        } detail: {
-            // 三态分流（ADR 0001 决策 3）：当前图片 → 图片面板；当前文档 → 编辑器栈；否则 → 空态。
-            // 互斥不变量由 WorkspaceModel 持有，此处照读，不投影为局部枚举。
-            if let currentImageURL = model.currentImageURL {
-                ImagePanel(url: currentImageURL)
-                    .id(currentImageURL)
-            } else if let historyModel = historyModel {
-                GitHistoryView(model: historyModel)
-            } else if let documentURL = model.documentURL {
-                VStack(spacing: 0) {
-                    ZStack {
-                        // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
-                        EditorPane(model: model, documentURL: documentURL)
-                            .id(documentURL)
-                            .opacity(isPreviewing || isShowingHistory ? 0 : 1)
-                            .allowsHitTesting(!isPreviewing && !isShowingHistory)
-                            .accessibilityHidden(isPreviewing || isShowingHistory)
-                        if isPreviewing {
-                            MarkdownPreviewView(
-                                text: model.text,
-                                background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background)
-                            )
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    Divider()
-
-                    DocumentStatusBar(model: model, documentURL: documentURL)
+            Group {
+                if model.rootNode == nil {
+                    EmptySidebar(model: model)
+                } else {
+                    FolderTreeView(model: model)
+                        .accessibilityLabel("文件树")
                 }
-            } else {
-                EmptyEditor(model: model)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color.clear)
+        } detail: {
+            Group {
+                // 三态分流（ADR 0001 决策 3）：当前图片 → 图片面板；当前文档 → 编辑器栈；否则 → 空态。
+                // 互斥不变量由 WorkspaceModel 持有，此处照读，不投影为局部枚举。
+                if let currentImageURL = model.currentImageURL {
+                    ImagePanel(url: currentImageURL)
+                        .id(currentImageURL)
+                } else if let historyModel = historyModel {
+                    GitHistoryView(model: historyModel)
+                } else if let documentURL = model.documentURL {
+                    VStack(spacing: 0) {
+                        ZStack {
+                            // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
+                            EditorPane(model: model, documentURL: documentURL)
+                                .id(documentURL)
+                                .opacity(isPreviewing || isShowingHistory ? 0 : 1)
+                                .allowsHitTesting(!isPreviewing && !isShowingHistory)
+                                .accessibilityHidden(isPreviewing || isShowingHistory)
+                            if isPreviewing {
+                                MarkdownPreviewView(
+                                    text: model.text,
+                                    background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background)
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        Divider()
+                            .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+
+                        DocumentStatusBar(model: model, documentURL: documentURL)
+                    }
+                } else {
+                    EmptyEditor(model: model)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
         }
         .navigationSplitViewStyle(.balanced)
+        .background(appearanceMode.usesBrandSkin ? BrandPalette.window : Color.clear)
+        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+        .tint(appearanceMode.usesBrandSkin ? BrandPalette.primaryAction : nil)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button {
@@ -167,12 +180,13 @@ struct ContentView: View {
 
 private struct EmptySidebar: View {
     @ObservedObject var model: WorkspaceModel
+    @Environment(\.appearanceMode) private var appearanceMode
 
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "folder")
                 .font(.title)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
                 .accessibilityHidden(true)
             Button("打开文件夹…") {
                 model.chooseFolder()
@@ -185,12 +199,13 @@ private struct EmptySidebar: View {
 
 private struct EmptyEditor: View {
     @ObservedObject var model: WorkspaceModel
+    @Environment(\.appearanceMode) private var appearanceMode
 
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: model.rootNode == nil ? "folder.badge.plus" : "doc.text")
                 .font(.system(size: 38))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
                 .accessibilityHidden(true)
             Text(model.rootNode == nil ? "打开一个文件夹开始" : "从左侧选择一个文件")
                 .font(.title3)
@@ -209,6 +224,7 @@ private struct EmptyEditor: View {
 private struct DocumentStatusBar: View {
     @ObservedObject var model: WorkspaceModel
     let documentURL: URL
+    @Environment(\.appearanceMode) private var appearanceMode
 
     var body: some View {
         HStack(spacing: 8) {
@@ -222,7 +238,7 @@ private struct DocumentStatusBar: View {
                     .foregroundStyle(.orange)
             } else if model.isDirty {
                 Text("未保存")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
             }
         }
         .font(.caption)

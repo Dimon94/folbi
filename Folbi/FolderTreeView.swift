@@ -17,6 +17,7 @@ enum FileTreeIcon {
 
 struct FolderTreeView: NSViewRepresentable {
     @ObservedObject var model: WorkspaceModel
+    @Environment(\.appearanceMode) private var appearanceMode
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model)
@@ -36,6 +37,9 @@ struct FolderTreeView: NSViewRepresentable {
         outlineView.target = context.coordinator
         outlineView.doubleAction = #selector(Coordinator.handleDoubleClick)
         outlineView.contextMenuProvider = context.coordinator.contextMenu(for:)
+        outlineView.backgroundColor = appearanceMode.usesBrandSkin
+            ? NSColor(BrandPalette.layeredSurface)
+            : .controlBackgroundColor
 
         let scrollView = NSScrollView()
         scrollView.documentView = outlineView
@@ -43,13 +47,26 @@ struct FolderTreeView: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         context.coordinator.outlineView = outlineView
-        context.coordinator.update(root: model.rootNode, revision: model.treeRevision, selectedURL: model.treeSelectionURL)
+        context.coordinator.update(
+            root: model.rootNode,
+            revision: model.treeRevision,
+            selectedURL: model.treeSelectionURL,
+            usesBrandSkin: appearanceMode.usesBrandSkin
+        )
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.model = model
-        context.coordinator.update(root: model.rootNode, revision: model.treeRevision, selectedURL: model.treeSelectionURL)
+        (scrollView.documentView as? NSOutlineView)?.backgroundColor = appearanceMode.usesBrandSkin
+            ? NSColor(BrandPalette.layeredSurface)
+            : .controlBackgroundColor
+        context.coordinator.update(
+            root: model.rootNode,
+            revision: model.treeRevision,
+            selectedURL: model.treeSelectionURL,
+            usesBrandSkin: appearanceMode.usesBrandSkin
+        )
     }
 
     final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
@@ -59,17 +76,19 @@ struct FolderTreeView: NSViewRepresentable {
         private var lastRevision = -1
         private var lastRootPath: String?
         private var isSynchronizingSelection = false
+        private var usesBrandSkin = false
 
         init(model: WorkspaceModel) {
             self.model = model
         }
 
-        func update(root: FileNode?, revision: Int, selectedURL: URL?) {
+        func update(root: FileNode?, revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
             self.root = root
             let rootPath = root?.url.path
-            if revision != lastRevision || rootPath != lastRootPath {
+            if revision != lastRevision || rootPath != lastRootPath || usesBrandSkin != self.usesBrandSkin {
                 lastRevision = revision
                 lastRootPath = rootPath
+                self.usesBrandSkin = usesBrandSkin
                 outlineView?.reloadData()
                 if let root {
                     outlineView?.expandItem(root)
@@ -111,12 +130,22 @@ struct FolderTreeView: NSViewRepresentable {
                 ?? makeCell(identifier: identifier)
             cell.textField?.stringValue = node.name
             cell.textField?.toolTip = node.url.path
+            cell.textField?.textColor = usesBrandSkin ? NSColor(BrandPalette.primaryText) : .labelColor
             cell.imageView?.image = NSImage(
                 systemSymbolName: FileTreeIcon.symbolName(for: node.url, isDirectory: node.isDirectory),
                 accessibilityDescription: nil
             )
+            cell.imageView?.contentTintColor = usesBrandSkin
+                ? NSColor(node.isDirectory ? BrandPalette.folderGreen : BrandPalette.secondaryText)
+                : nil
             cell.setAccessibilityLabel(node.name)
             return cell
+        }
+
+        func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+            let row = ContextRowView()
+            row.selectionColor = usesBrandSkin ? NSColor(BrandPalette.selection) : nil
+            return row
         }
 
         func outlineViewSelectionDidChange(_ notification: Notification) {
@@ -236,5 +265,18 @@ private final class ContextOutlineView: NSOutlineView {
         guard clickedRow >= 0, let node = item(atRow: clickedRow) as? FileNode else { return nil }
         selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
         return contextMenuProvider?(node)
+    }
+}
+
+private final class ContextRowView: NSTableRowView {
+    var selectionColor: NSColor?
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard let selectionColor else {
+            super.drawSelection(in: dirtyRect)
+            return
+        }
+        selectionColor.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 5, yRadius: 5).fill()
     }
 }

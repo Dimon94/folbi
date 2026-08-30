@@ -12,6 +12,7 @@ struct FolbiApp: App {
             ContentView(model: model)
                 .frame(minWidth: 720, minHeight: 480)
                 .preferredColorScheme(appearanceMode.colorScheme)
+                .environment(\.appearanceMode, appearanceMode)
         }
         .defaultSize(width: 1_100, height: 720)
         .windowResizability(.contentMinSize)
