@@ -238,8 +238,9 @@ private struct EmptyEditor: View {
                   ? "OpenFolderEmptyStateIllustration"
                   : "ContentEmptyStateIllustration")
                 .resizable()
-                .scaledToFit()
-                .frame(width: 220, height: 220)
+                .scaledToFill()
+                .frame(width: 220, height: 120)
+                .clipped()
                 .opacity(isIllustrationVisible ? 1 : 0)
                 .offset(y: isIllustrationVisible ? 0 : 4)
                 .accessibilityHidden(true)
