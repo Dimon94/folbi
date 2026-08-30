@@ -35,6 +35,7 @@ enum MarkdownPreviewability {
 /// 图片（#16）：imageBaseURL = 当前文档 URL，相对路径按文档所在目录解析；
 /// 加载走 PreviewImageProvider——本地限根文件夹边界内（fail closed 占位），
 /// 远程 http(s) 由 MarkdownUI 默认网络加载；相对文件链接不做 app 内跳转（死点击已知）。
+/// 品牌皮肤只替换 MarkdownUI 主题与承载表面；内容源和渲染时机不变。
 struct MarkdownPreviewView: View {
     private struct RenderChunk: Identifiable {
         let id: UUID
@@ -43,8 +44,10 @@ struct MarkdownPreviewView: View {
 
     /// 内容源 = 编辑缓冲区文本。
     let text: String
-    /// 页面背景：取编辑器主题背景，编辑/预览切换时底色不跳变。
+    /// 页面背景：原生外观取编辑器主题背景；品牌皮肤固定使用正常表面。
     let background: Color
+    /// `AppearanceMode` 的只读投影，不持有第二份外观状态。
+    let brandSkinEnabled: Bool
     /// 图片解析基准（#16）：相对路径以其所在目录为基准（GitHub 惯例）。
     let documentURL: URL?
     /// 图片加载边界（#16）：本地图片只加载根文件夹内的文件。
@@ -55,13 +58,20 @@ struct MarkdownPreviewView: View {
     /// 读写在主线程，经 @State 存储，跨任务捕获比较的是最新值。
     @State private var renderSequence = 0
 
-    /// ContentView 调用点不传 documentURL/rootURL（本 ticket 不改 ContentView）：
+    /// ContentView 调用点不传 documentURL/rootURL：
     /// 缺省快照工作区模型当前状态。文档或根文件夹一切换即退出预览、本视图销毁
     /// 重建，存续期间两值不变，快照安全；测试可显式传参。
     @MainActor
-    init(text: String, background: Color, documentURL: URL? = nil, rootURL: URL? = nil) {
+    init(
+        text: String,
+        background: Color,
+        brandSkinEnabled: Bool,
+        documentURL: URL? = nil,
+        rootURL: URL? = nil
+    ) {
         self.text = text
         self.background = background
+        self.brandSkinEnabled = brandSkinEnabled
         let model = WorkspaceModel.shared
         self.documentURL = documentURL ?? model.documentURL
         self.rootURL = rootURL ?? model.rootNode?.url
@@ -72,10 +82,10 @@ struct MarkdownPreviewView: View {
             if let chunks {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(chunks) { chunk in
-                        // 固定 .gitHub 渲染主题；BackgroundColor(nil) 清掉它自带的页面底色
-                        // （亮色白/暗色 #18191D），页面背景统一由编辑器主题背景给出。
+                        // 原生外观保持 .gitHub；品牌皮肤只换语义颜色。BackgroundColor(nil)
+                        // 清掉主题页面底色，页面背景统一由本视图承载。
                         Markdown(chunk.text, imageBaseURL: documentURL)
-                            .markdownTheme(.gitHub)
+                            .markdownTheme(brandSkinEnabled ? .folbi : .gitHub)
                             .markdownImageProvider(PreviewImageProvider(documentURL: documentURL, rootURL: rootURL))
                             .markdownTextStyle {
                                 BackgroundColor(nil)
@@ -88,7 +98,7 @@ struct MarkdownPreviewView: View {
                 .padding(.vertical)
             }
         }
-        .background(background)
+        .background(brandSkinEnabled ? BrandPalette.surface : background)
         .onAppear(perform: startRender)
         .onChange(of: text) { _ in startRender() }
     }
@@ -108,4 +118,111 @@ struct MarkdownPreviewView: View {
             }
         }
     }
+}
+
+private extension Theme {
+    static let folbi = Theme.gitHub
+        .text {
+            ForegroundColor(BrandPalette.primaryText)
+            BackgroundColor(nil)
+            FontSize(16)
+        }
+        .code {
+            FontFamilyVariant(.monospaced)
+            FontSize(.em(0.85))
+            BackgroundColor(BrandPalette.layeredSurface)
+        }
+        .link {
+            ForegroundColor(BrandPalette.primaryAction)
+        }
+        .heading1 { configuration in
+            VStack(alignment: .leading, spacing: 0) {
+                configuration.label
+                    .relativePadding(.bottom, length: .em(0.3))
+                    .relativeLineSpacing(.em(0.125))
+                    .markdownMargin(top: 24, bottom: 16)
+                    .markdownTextStyle {
+                        FontWeight(.semibold)
+                        FontSize(.em(2))
+                    }
+                Divider().overlay(BrandPalette.divider)
+            }
+        }
+        .heading2 { configuration in
+            VStack(alignment: .leading, spacing: 0) {
+                configuration.label
+                    .relativePadding(.bottom, length: .em(0.3))
+                    .relativeLineSpacing(.em(0.125))
+                    .markdownMargin(top: 24, bottom: 16)
+                    .markdownTextStyle {
+                        FontWeight(.semibold)
+                        FontSize(.em(1.5))
+                    }
+                Divider().overlay(BrandPalette.divider)
+            }
+        }
+        .heading6 { configuration in
+            configuration.label
+                .relativeLineSpacing(.em(0.125))
+                .markdownMargin(top: 24, bottom: 16)
+                .markdownTextStyle {
+                    FontWeight(.semibold)
+                    FontSize(.em(0.85))
+                    ForegroundColor(BrandPalette.secondaryText)
+                }
+        }
+        .blockquote { configuration in
+            HStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(BrandPalette.divider)
+                    .relativeFrame(width: .em(0.2))
+                configuration.label
+                    .markdownTextStyle { ForegroundColor(BrandPalette.secondaryText) }
+                    .relativePadding(.horizontal, length: .em(1))
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .codeBlock { configuration in
+            ScrollView(.horizontal) {
+                configuration.label
+                    .fixedSize(horizontal: false, vertical: true)
+                    .relativeLineSpacing(.em(0.225))
+                    .markdownTextStyle {
+                        FontFamilyVariant(.monospaced)
+                        FontSize(.em(0.85))
+                    }
+                    .padding(16)
+            }
+            .background(BrandPalette.layeredSurface)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .markdownMargin(top: 0, bottom: 16)
+        }
+        .table { configuration in
+            configuration.label
+                .fixedSize(horizontal: false, vertical: true)
+                .markdownTableBorderStyle(.init(color: BrandPalette.divider))
+                .markdownTableBackgroundStyle(
+                    .alternatingRows(BrandPalette.surface, BrandPalette.layeredSurface)
+                )
+                .markdownMargin(top: 0, bottom: 16)
+        }
+        .tableCell { configuration in
+            configuration.label
+                .markdownTextStyle {
+                    if configuration.row == 0 {
+                        FontWeight(.semibold)
+                    }
+                    BackgroundColor(nil)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 13)
+                .relativeLineSpacing(.em(0.25))
+        }
+        .thematicBreak {
+            Divider()
+                .relativeFrame(height: .em(0.25))
+                .overlay(BrandPalette.divider)
+                .markdownMargin(top: 24, bottom: 24)
+        }
 }

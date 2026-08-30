@@ -1,7 +1,16 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Folbi
 
 final class ImagePanelTests: XCTestCase {
+    @MainActor
+    func testBrandSkinUsesCreamSurfaceAroundImage() throws {
+        let image = ImagePanel(url: fixtureURL("png-no-extension"), brandSkinEnabled: true)
+
+        try assertRenderedBackground(of: image, equals: BrandPalette.surface, "图片面板")
+    }
+
     func testDisplayableImageDownsamplesWithoutUpscaling() {
         // 16×16 PNG，maxPixelSize=512：不得放大，产出停在原始像素尺寸。
         guard case .image(_, let pixelSize) = ImagePanel.load(url: fixtureURL("png-no-extension"), maxPixelSize: 512) else {
@@ -55,5 +64,23 @@ final class ImagePanelTests: XCTestCase {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures/ImageOpenPolicy/\(name)")
+    }
+
+    @MainActor
+    private func assertRenderedBackground<Content: View>(
+        of content: Content,
+        equals expected: Color,
+        _ name: String
+    ) throws {
+        let renderer = ImageRenderer(content: content.frame(width: 20, height: 20))
+        let image = try XCTUnwrap(renderer.nsImage)
+        let data = try XCTUnwrap(image.tiffRepresentation)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+        let actualColor = try XCTUnwrap(bitmap.colorAt(x: 1, y: 1)?.usingColorSpace(.sRGB))
+        let expectedColor = try XCTUnwrap(NSColor(expected).usingColorSpace(.sRGB))
+
+        XCTAssertEqual(actualColor.redComponent, expectedColor.redComponent, accuracy: 0.02, name)
+        XCTAssertEqual(actualColor.greenComponent, expectedColor.greenComponent, accuracy: 0.02, name)
+        XCTAssertEqual(actualColor.blueComponent, expectedColor.blueComponent, accuracy: 0.02, name)
     }
 }

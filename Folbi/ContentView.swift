@@ -40,7 +40,7 @@ struct ContentView: View {
                 // 三态分流（ADR 0001 决策 3）：当前图片 → 图片面板；当前文档 → 编辑器栈；否则 → 空态。
                 // 互斥不变量由 WorkspaceModel 持有，此处照读，不投影为局部枚举。
                 if let currentImageURL = model.currentImageURL {
-                    ImagePanel(url: currentImageURL)
+                    ImagePanel(url: currentImageURL, brandSkinEnabled: appearanceMode.usesBrandSkin)
                         .id(currentImageURL)
                 } else if let historyModel = historyModel {
                     GitHistoryView(model: historyModel)
@@ -56,7 +56,8 @@ struct ContentView: View {
                             if isPreviewing {
                                 MarkdownPreviewView(
                                     text: model.text,
-                                    background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background)
+                                    background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background),
+                                    brandSkinEnabled: appearanceMode.usesBrandSkin
                                 )
                             }
                         }

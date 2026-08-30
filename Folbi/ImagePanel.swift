@@ -10,8 +10,10 @@ import UniformTypeIdentifiers
 /// 显示路径按内容类型分流：GIF 由 `AnimatedImageView`（NSImageView 包装）按帧时长播放（#28）；
 /// 其余格式恒走 ImageIO 降采样（WWDC18-219 配方，repo://docs/research/2026-08-24-image-decoding-facts.md §3.1），
 /// 不做全尺寸解码上屏。外部改动不自动刷新，重新选中即最新（既有 FSEvents 行为不扩展）。
+/// 品牌皮肤只改变面板承载表面；图片像素与解码路径保持不变。
 struct ImagePanel: View {
     let url: URL
+    let brandSkinEnabled: Bool
     @Environment(\.displayScale) private var displayScale
     @State private var content: Content = .loading
 
@@ -21,7 +23,7 @@ struct ImagePanel: View {
             let maxPixelSize = max(1, Int((max(geometry.size.width, geometry.size.height) * displayScale).rounded()))
             view(for: content)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(brandSkinEnabled ? BrandPalette.surface : Color(nsColor: .windowBackgroundColor))
                 .task(id: TaskKey(path: url.path, maxPixelSize: maxPixelSize)) {
                     content = Self.load(url: url, maxPixelSize: maxPixelSize)
                 }

@@ -19,8 +19,8 @@ Status: active
     用户 -> ContentView / FolderTreeView -> WorkspaceModel -> FileManager / FSEvents -> 本地文件夹
                               |
                               +-> EditorPane -> CodeEditSourceEditor -> CodeEditLanguages
-                              +-> ImagePanel（当前图片，内容源 = 图片文件） -> ImageOpenPolicy 判定 -> GIF 走 AnimatedImageView（NSImageView 包装，按帧时长播放）；其余格式走 ImageIO 降采样
-                              +-> MarkdownPreviewView（预览模式，内容源 = 编辑缓冲区） -> FenceAwareChunker 分块（后台线程） -> 每块一个 MarkdownUI 视图（LazyVStack 懒渲染） -> PreviewImageProvider -> ImagePathResolver（本地）/ MarkdownUI 默认网络加载（http(s)）
+                              +-> ImagePanel（当前图片，内容源 = 图片文件；品牌皮肤只换承载表面） -> ImageOpenPolicy 判定 -> GIF 走 AnimatedImageView（NSImageView 包装，按帧时长播放）；其余格式走 ImageIO 降采样
+                              +-> MarkdownPreviewView（预览模式，内容源 = 编辑缓冲区；品牌皮肤换 Folbi Markdown 主题与承载表面） -> FenceAwareChunker 分块（后台线程） -> 每块一个 MarkdownUI 视图（LazyVStack 懒渲染） -> PreviewImageProvider -> ImagePathResolver（本地）/ MarkdownUI 默认网络加载（http(s)）
                               +-> GitHistoryView（历史模式，内容源 = GitHistoryModel） -> GitRepositoryReader -> GitOutputParser -> /usr/bin/git log/diff-tree（只读）
 
 ## 模块
@@ -37,11 +37,11 @@ Status: active
 | `FolderTreeView` | `NSOutlineView` 展示和右键菜单 | 文件树真相 | SwiftUI representable | app build / 手工交互 |
 | `ContentView` / `EditorPane` | 窗口布局、工具栏、基础品牌表面投影、编辑器绑定、主题选择器可见性、编辑/预览/历史模式切换与预览状态、detail 三态分流（当前图片/当前文档/空态/历史视图） | 外观选择、主题偏好、磁盘状态、互斥不变量 | SwiftUI views | app build / 手工交互 |
 | `GitHistoryView` | 三栏历史视图布局（HSplitView 可拖分隔线）与选中联动（提交 → 变更文件 → 单文件差异，List 原生选中）、提交列表滚动分页（List 末项 anchor 触发）、变更文件状态徽标（新增/修改/删除/重命名）、统一单列内联差异行解析与双 gutter 行号、行级懒渲染（`InlineDiffView`）、合并/二进制/超限/失败内联占位 | Git 会话状态、Git 写操作 | `GitHistoryView`、`InlineDiffView` | `GitHistoryViewTests` + app build / 手工交互 |
-| `MarkdownPreviewView` | Markdown 预览的分块懒渲染与「是否可预览」判定 | 磁盘状态、编辑缓冲区内容 | `MarkdownPreviewView`、`MarkdownPreviewability.isPreviewable` | `MarkdownPreviewabilityTests` + app build / 手工交互 |
+| `MarkdownPreviewView` | Markdown 预览的分块懒渲染、「是否可预览」判定与品牌主题投影 | 磁盘状态、编辑缓冲区内容、外观选择 | `MarkdownPreviewView`、`MarkdownPreviewability.isPreviewable` | `MarkdownPreviewabilityTests` + app build / 手工设计 QA |
 | `FenceAwareChunker` | Markdown 源文本按顶层块边界的 fence 感知切分（纯函数） | 磁盘状态、缓冲区状态 | `FenceAwareChunker.split` | `FenceAwareChunkerTests` |
 | `ImagePathResolver` | Markdown 本地图片路径的文档目录解析、根文件夹边界与可读性判定 | 网络加载、图片解码与渲染 | `ImagePathResolver.resolve` | `ImagePathResolverTests` |
 | `ImageOpenPolicy` | 图片打开策略的内容白名单与 1 亿像素上限 | 图片解码、展示与选中分流 | `ImageOpenPolicy.evaluate` | `ImageOpenPolicyTests` |
-| `ImagePanel` | 当前图片的 GIF 动画播放（`AnimatedImageView` 包装 `NSImageView`）、非 GIF 的 ImageIO 降采样、适应窗口布局与超限/解码失败占位 | 白名单与像素上限（复用 `ImageOpenPolicy`）、选中分流 | `ImagePanel`、`ImagePanel.load` | `ImagePanelTests` + app build / 手工交互 |
+| `ImagePanel` | 当前图片的 GIF 动画播放（`AnimatedImageView` 包装 `NSImageView`）、非 GIF 的 ImageIO 降采样、适应窗口布局、品牌承载表面与超限/解码失败占位 | 白名单与像素上限（复用 `ImageOpenPolicy`）、选中分流、图片像素语义 | `ImagePanel`、`ImagePanel.load` | `ImagePanelTests` + app build / 手工设计 QA |
 | `PreviewImageProvider` | 预览图片的本地、http(s) 与占位分支；本地图片解码 | 本地路径边界规则、远程网络传输 | `PreviewImageProvider.makeImage`、`PreviewImageProvider.classify` | `PreviewImageProviderTests` + app build / 手工交互 |
 | `EditorThemes` | Default、GitHub、Solarized 明暗映射，以及奶油色固定 Folbi 编辑器主题 | 主题偏好、文档内容 | `EditorThemes.effectiveTheme`、`EditorThemes.theme` | `EditorThemesTests` + app build / 手工设计 QA |
 | `AppearanceMode` | 外观模式四态、到 `ColorScheme` 的映射、菜单展示名和品牌皮肤判定；持久 owner 为 `FolbiApp` 的 `@AppStorage("appearanceMode")` | 具体品牌配色、工作区与磁盘状态 | `AppearanceMode` enum、SwiftUI environment 只读投影 | `AppearanceModeTests` |
