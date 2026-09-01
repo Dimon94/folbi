@@ -27,7 +27,7 @@
 | 打开空态 | 清空最近文件夹后启动当前 bundle；出现打开文件夹角色图、说明和“打开文件夹”按钮 | 通过 |
 | 内容空态 | 打开当前仓库且未选文件；出现内容空态角色图和“从左侧选择一个文件” | 通过 |
 | 编辑器与语法 | 打开 `Folbi/ContentView.swift`；奶油色代码表面与 Swift 语法颜色可读 | 通过 |
-| 固定主题与恢复 | 浅色选择 Solarized 后进入奶油色；主题选择器隐藏且编辑器切到固定 Folbi 主题；离开奶油色后选择器与 Solarized 恢复 | 通过 |
+| 固定主题与恢复 | 浅色选择 Solarized 后进入奶油色；主题选择器隐藏且编辑器切到固定 Folbi 主题；当前会话离开奶油色后恢复 Solarized，重新启动后浅色与深色回到 Default | 通过 |
 | Markdown | 打开 `README.md` 并切换预览；标题、正文、列表和代码块使用奶油色承载表面 | 通过 |
 | 图片像素 | 打开 `FolbiTests/Fixtures/ImageOpenPolicy/jpeg.png`；源图为 `16 × 16`，界面不放大位图；`ImagePanelTests.testDisplayableImageDownsamplesWithoutUpscaling` 覆盖同一不变量 | 通过 |
 | 图片错误态 | 打开 `over-limit.png`（`10001 × 10000`）；稳定显示“图片像素超过 1 亿上限，无法显示。” | 通过 |
@@ -57,8 +57,8 @@
 - L1：更新 repo://docs/architecture/current-system-map.md，记录 `BrandPalette`、`AppearanceMode`、`EditorThemes`、历史覆盖、窗口壳层投影、退出恢复和编辑器栈保持挂载的运行时事实。
 - L2：命中。`BrandPalette` 模块与 `FolbiApp` / `WindowSurfaceBridge` 入口变化应更新最近模块地图；canonical 落点是本 repair 明确禁止修改的 repo://AGENTS.md，因此本次不写入。实际代码坐标为 repo://Folbi/BrandPalette.swift 与 repo://Folbi/FolbiApp.swift。
 - L3：repo://Folbi/ContentView.swift 记录历史覆盖合同；repo://Folbi/FolbiApp.swift 记录窗口入口、外观 owner 与窗口壳层输出。
-- L4：repo://Folbi/WorkspaceModel.swift 的 `selectedTheme` 属性记录 UserDefaults 持久写入与奶油色不修改偏好；repo://Folbi/FolbiApp.swift 的 `WindowSurfaceBridge.update` 记录窗口壳层投影与恢复不变量。
-- L5：repo://Folbi/WorkspaceModel.swift 的 `selectedThemeKey` 和 repo://Folbi/FolbiApp.swift 的 `@AppStorage("appearanceMode")` 记录稳定 UserDefaults 键。
+- L4：repo://Folbi/FolbiApp.swift 的 `WindowSurfaceBridge.update` 记录窗口壳层投影与恢复不变量；编辑器主题改回当前会话状态，不再命中持久写入合同。
+- L5：repo://Folbi/FolbiApp.swift 的 `@AppStorage("appearanceMode")` 继续记录唯一稳定的外观 UserDefaults 键；已删除编辑器主题持久化键。
 - L6：未命中。没有新增阶段顺序、fallback、恢复、取消或并发协议。
 
 ## 剩余风险与 Unknown

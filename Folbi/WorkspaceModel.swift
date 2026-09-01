@@ -151,14 +151,7 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var currentImageURL: URL?
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
-    /// OUT: 用户选择变化时，把稳定 rawValue 写入 UserDefaults。
-    /// INVARIANT: 奶油色只覆盖实际主题，不修改本偏好。
-    /// TEST: repo://FolbiTests/EditorThemesTests.swift
-    @Published var selectedTheme: EditorThemeName {
-        didSet {
-            userDefaults.set(selectedTheme.rawValue, forKey: Self.selectedThemeKey)
-        }
-    }
+    @Published var selectedTheme = EditorThemeName.default
     @Published var text = "" {
         didSet {
             guard !isApplyingDiskContent else { return }
@@ -174,20 +167,11 @@ final class WorkspaceModel: ObservableObject {
     private var fingerprint: FileFingerprint?
     private var isApplyingDiskContent = false
     private var hasAttemptedLaunchRestoration = false
-    /// PARAM: `selectedTheme` 是跨启动稳定的 UserDefaults 键。
-    private static let selectedThemeKey = "selectedTheme"
     private let recentFoldersStore: RecentFoldersStore
-    private let userDefaults: UserDefaults
     private let watcher = FSEventsWatcher()
 
-    init(
-        recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
-        userDefaults: UserDefaults = .standard
-    ) {
+    init(recentFoldersStore: RecentFoldersStore = RecentFoldersStore()) {
         self.recentFoldersStore = recentFoldersStore
-        self.userDefaults = userDefaults
-        selectedTheme = userDefaults.string(forKey: Self.selectedThemeKey)
-            .flatMap(EditorThemeName.init(rawValue:)) ?? .default
         recentFolders = recentFoldersStore.load()
     }
 

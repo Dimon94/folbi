@@ -4,12 +4,8 @@ import XCTest
 
 @MainActor
 final class EditorThemesTests: XCTestCase {
-    func testCreamUsesFixedThemeAndLeavingRestoresPersistedSelection() {
-        let suiteName = "EditorThemesTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let model = WorkspaceModel(userDefaults: defaults)
+    func testCreamUsesFixedThemeAndRelaunchRestoresDefaultTheme() {
+        let model = WorkspaceModel()
         model.selectedTheme = .solarized
 
         let creamTheme = EditorThemes.effectiveTheme(
@@ -23,14 +19,15 @@ final class EditorThemesTests: XCTestCase {
             colorScheme: .light
         ))
 
-        let relaunchedModel = WorkspaceModel(userDefaults: defaults)
-        XCTAssertEqual(relaunchedModel.selectedTheme, .solarized)
         let restoredTheme = EditorThemes.effectiveTheme(
-            selected: relaunchedModel.selectedTheme,
+            selected: model.selectedTheme,
             appearanceMode: .dark,
             colorScheme: .dark
         )
         XCTAssertEqual(restoredTheme, EditorThemes.theme(.solarized, colorScheme: .dark))
         XCTAssertNotEqual(restoredTheme, creamTheme)
+
+        let relaunchedModel = WorkspaceModel()
+        XCTAssertEqual(relaunchedModel.selectedTheme, .default)
     }
 }
