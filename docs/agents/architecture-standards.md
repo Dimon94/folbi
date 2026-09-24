@@ -21,15 +21,17 @@ Status: canonical architecture standard
 
 | 词汇 | 含义 |
 | --- | --- |
-| Module | 具有一个 public interface 和一套 implementation 的能力单元。 |
-| Interface | Caller 正确使用 module 必须知道的全部事实。 |
+| Module | 具有一个 public interface 和一套 implementation 的能力单元，尺度不限：函数、类、包或跨层切片。 |
+| Interface | Caller 正确使用 module 必须知道的全部事实：类型签名，加不变量、调用顺序、错误模式、必需配置和性能特征。不等于语言的 interface 关键字或 public 方法列表。 |
 | Implementation | Module 内部实现。它不因测试需要自动公开。 |
 | Ownership | 对规则或状态拥有唯一写权和最终解释权。 |
-| Depth | Interface 为 caller 隐藏正确行为和复杂度的程度。 |
-| Seam | 不编辑 caller 即可替换行为的位置。 |
+| Depth | Caller 每学一单位 interface 能用到的行为量。Depth 是 interface 的属性，不是代码行数之比。 |
+| Seam | 不编辑该处即可替换行为的位置，即 interface 所在处。External seam 在 public interface；internal seam 只供 implementation 和自身测试使用。 |
 | Adapter | 位于 seam 并翻译具体协议的实现。 |
 | Leverage | Caller 学习少量 interface 即获得更多正确行为。 |
-| Locality | 规则、修改、失败和验证集中在 owner。 |
+| Locality | 规则、修改、失败和验证集中在 owner：修一次，处处生效。 |
+
+讨论设计时只用上表词汇，不以 component、service、API 替代。
 
 ## 3. Ownership Gates
 
@@ -41,6 +43,7 @@ Status: canonical architecture standard
 4. 低层 owner 是否反向依赖 transport、UI 或投影层？
 5. 外部副作用是否经过明确 seam？
 6. Caller 是否绕过 public interface 导入内部实现？
+7. 数据属于哪个租户和用户？认证、授权和隔离在哪一层执行，权限是否为最小集？
 
 Owner 为 Unknown 时，先把 Unknown 写进 System Map。不要用目录位置或现有调用次数猜所有权。
 
@@ -57,9 +60,11 @@ Owner 为 Unknown 时，先把 Unknown 写进 System Map。不要用目录位置
 
 无法回答时，不要先建目录、class 或 interface。先找最近 owner。
 
+难回退的 public interface 至少设计两版差异显著的方案（如最少入口、最常见 caller 最简、ports & adapters），按 depth、locality 和 seam 位置对比后推荐一版。
+
 ## 5. Deep Module
 
-优先使用小而完整的 interface 隐藏 caller 不应重复知道的复杂度。
+优先使用小而完整的 interface 隐藏 caller 不应重复知道的复杂度。设计 interface 时依次压缩：更少入口、更简单参数、更多复杂度藏进 implementation。Deep module 内部可以由小的可替换部件组成，它们不进入 interface。
 
 未解释的复杂度必须自证：问 helper、layer、特例或抽象被删除、内联、重命名或简化后会出现什么具体问题。答不出具体问题时，优先简单、自解释的代码和少量连贯抽象。
 
@@ -91,17 +96,20 @@ Owner 为 Unknown 时，先把 Unknown 写进 System Map。不要用目录位置
 
 Adapter 只处理协议、鉴权、校验、序列化和错误映射。业务规则留在 owner。
 
+Owner 接收外部依赖，不在内部构造外部客户端；计算返回结果，不就地修改入参。
+
 ## 8. Interface 就是测试面
 
-- Caller 和主要行为测试穿过同一 public interface。
+- 端到端测试穿过真实公开入口，是主测试面，证明层间合同和业务行为。
 - 测试断言 observable outcome、错误和不变量。
-- Transport adapter 测试只覆盖 transport 职责。
-- Owner module 测试覆盖业务行为。
-- 关键端到端测试证明层间合同。
+- 隔离测试只用于端到端够不到的边界：transport adapter 测试只覆盖 transport 职责，owner 测试只覆盖业务行为。
 - 不 mock 私有 helper 来证明公开行为。
+- 测试描述行为，内部重构后不需修改；implementation 一变测试就得改，说明它穿过了 interface。
+- 合并 shallow module 为 deep module 后，在新 interface 写测试，并删除旧 shallow module 上的测试：替换，不叠加。
 
 ## 9. 状态与副作用
 
+- 协议模型、领域模型、持久化模型和视图模型各自独立，只在边界处校验并转换。跨层只传不可变值。
 - 计算 module 返回 typed result。明确 owner 执行持久写入和外部副作用。
 - 读模型只投影，不反向拥有状态。
 - UI 只消费后端或 owner 给出的资格和状态。它不重建业务规则。
