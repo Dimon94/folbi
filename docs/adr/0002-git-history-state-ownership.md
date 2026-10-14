@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Related: #33、#34、#36、repo://CONTEXT.md、repo://docs/architecture/current-system-map.md、repo://docs/research/2026-08-24-git-library-selection.md、ADR 0001
+Related: #33、#34、#36、repo://GLOSSARY.md、repo://docs/architecture/current-system-map.md、repo://docs/research/2026-08-24-git-library-selection.md、ADR 0001
 
 ## Context
 
@@ -24,7 +24,7 @@ Wayfinder 地图 #33 要交付「Git 历史查看」spec：识别根文件夹所
 
 被否方案 A（扩展 WorkspaceModel，沿 ADR 0001 先例）：ADR 0001 的论证基础是链路复用，Git 状态与保存/脏检查/冲突零交互，先例不适用；合入会让已最大的文件再长一个内聚子系统，并稀释「磁盘副作用唯一 owner」不变量。被否方案 B'（FolbiApp/ContentView 层持兄弟节点）：把组装逻辑散进视图层，与单例 composition root 格局相悖。
 
-不变量修订：「WorkspaceModel 是工作区状态与磁盘写副作用的唯一 owner；Git 会话状态归 Git 历史模型，只读且无磁盘副作用」（已同步 current-system-map.md 与 CONTEXT.md「工作区模型」）。
+不变量修订：「WorkspaceModel 是工作区状态与磁盘写副作用的唯一 owner；Git 会话状态归 Git 历史模型，只读且无磁盘副作用」（已同步 current-system-map.md 与 GLOSSARY.md「工作区模型」）。
 
 ### 2. 依赖方向四条边
 

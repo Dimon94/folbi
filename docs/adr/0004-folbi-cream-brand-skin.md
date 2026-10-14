@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Related: #49、repo://CONTEXT.md、repo://docs/architecture/current-system-map.md
+Related: #49、repo://GLOSSARY.md、repo://docs/architecture/current-system-map.md
 
 ## Context
 

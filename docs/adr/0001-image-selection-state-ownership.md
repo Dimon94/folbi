@@ -2,17 +2,17 @@
 
 Status: accepted
 
-Related: #18、#20、repo://CONTEXT.md、repo://docs/research/2026-08-24-image-decoding-facts.md
+Related: #18、#20、repo://GLOSSARY.md、repo://docs/research/2026-08-24-image-decoding-facts.md
 
 ## Context
 
-图片预览（map #18）要求：文件树中选中 PNG/JPEG/GIF 图片时，内容区选中即显示图片面板（无 toggle），仅适应窗口。此前「文档（Document）」定义为当前选中的普通 UTF-8 文本文件，绑定编辑缓冲区、显式保存、脏检查与外部冲突检测一整套文本语义（repo://CONTEXT.md）。
+图片预览（map #18）要求：文件树中选中 PNG/JPEG/GIF 图片时，内容区选中即显示图片面板（无 toggle），仅适应窗口。此前「文档（Document）」定义为当前选中的普通 UTF-8 文本文件，绑定编辑缓冲区、显式保存、脏检查与外部冲突检测一整套文本语义（repo://GLOSSARY.md）。
 
 已锁定的事实锚点：
 
 - `documentURL` 是当前文档唯一身份；`save()` 无条件把编辑缓冲区写回 `documentURL`（repo://Folbi/WorkspaceModel.swift）。若让 `documentURL` 指向图片而缓冲区为空，⌘S 将把图片写成空文件。
 - 打开入口、失败回滚树选中、脏检查守卫、FSEvents 外部修改检测四条链路现状全部在工作区模型（repo://Folbi/WorkspaceModel.swift、repo://Folbi/FolderTreeView.swift）。
-- 预览开关是 ContentView 的视图层状态（repo://CONTEXT.md「预览模式」、repo://Folbi/ContentView.swift）。该归属成立的前提是预览不改变内容源 owner——预览内容源始终是编辑缓冲区。
+- 预览开关是 ContentView 的视图层状态（repo://GLOSSARY.md「预览模式」、repo://Folbi/ContentView.swift）。该归属成立的前提是预览不改变内容源 owner——预览内容源始终是编辑缓冲区。
 
 未知项：图片格式白名单与大小上限（Unknown，归 #21）；图片面板行为细节（归 #23）。
 
@@ -37,7 +37,7 @@ detail 区由「`documentURL` 非 nil 二选一」原位展开为三态：当前
 - 打开、错误回滚、脏检查守卫三条链路对图片复用现状路径，不分叉。
 - FSEvents 对图片可达（工作区模型持有当前图片）；外部改动首版不自动刷新、重新选中即最新（#23 裁决），本记录不承诺自动刷新。
 - `save()` 永远无法写入图片文件（fail-closed）。
-- 「图片面板」「当前图片」成为 canonical term（repo://CONTEXT.md）。
+- 「图片面板」「当前图片」成为 canonical term（repo://GLOSSARY.md）。
 
 ### 负面 / 成本
 
