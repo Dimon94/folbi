@@ -64,4 +64,4 @@ Status: active
 
 ## PROTOCOL
 
-根合同变化时同步更新 repo://CONTEXT.md、根 repo://AGENTS.md 和本文件。难回退且存在真实取舍的决定另写 repo://docs/adr/。
+根合同变化时同步更新 repo://GLOSSARY.md、根 repo://AGENTS.md 和本文件。难回退且存在真实取舍的决定另写 repo://docs/adr/。

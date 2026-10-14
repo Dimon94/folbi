@@ -14,13 +14,14 @@ Status: canonical coding standard
 - SHOULD：默认执行。偏离时提供当前需求、测试或合同证据。
 - HEURISTIC：坏味道信号。必须结合具体代码和扩散风险判断。
 
-冲突优先级：
+判断现状的事实证据顺序归根 repo://AGENTS.md `<project>`。工程规范冲突时按以下顺序裁决：
 
-1. 运行证据和真实持久状态。
-2. accepted 外部合同、ADR 和最近的 AGENTS.md。
-3. Architecture Standards。
-4. 本规范。
-5. 通用经验。
+1. accepted 外部合同、ADR 和最近的 AGENTS.md。
+2. Architecture Standards。
+3. 本规范。
+4. 通用经验。
+
+事实与已接受合同不一致时，报告偏差和证据，不把现有行为自动当作正确行为。任务授权与 skill 冲突按 repo://docs/agents/development-workflow.md 第 8 节处理；修改已接受合同仍需相应授权。
 
 规范只约束当前变更和会阻断当前正确性的既有问题。
 
@@ -49,7 +50,7 @@ DRY、SOLID、KISS 和 YAGNI 用来减少重复意义、特殊情况和无效间
 
 ## 3. 命名与语言
 
-- 使用 repo://CONTEXT.md 的 canonical term。
+- 使用 repo://GLOSSARY.md 的 canonical term。
 - 名称表达保存的事实或执行的动作。
 - 身份、展示名、外部 ID 和内部引用使用不同类型或明确后缀。
 - 布尔名表达可判定事实。避免 status、data、item、handle 等无边界名称。
@@ -170,4 +171,4 @@ DRY、SOLID、KISS 和 YAGNI 用来减少重复意义、特殊情况和无效间
 - [ ] 注释和公开 API 文档满足第 8 节。
 - [ ] 测试走端到端入口，并会在错误实现下失败；隔离测试先写失败方式再写代码。
 - [ ] 没有引入平行机制或假想扩展点。
-- [ ] 已继续执行 Architecture Standards 审核。
+- [ ] 变更命中根 repo://AGENTS.md `<architecture>` 触发面时，已检查 Architecture Standards 中所有适用规则。

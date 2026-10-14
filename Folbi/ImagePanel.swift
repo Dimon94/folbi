@@ -3,7 +3,7 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 图片面板（spec #25 §3/§4/§5、CONTEXT.md「图片面板」）。
+/// 图片面板（spec #25 §3/§4/§5、GLOSSARY.md「图片面板」）。
 ///
 /// 内容源为图片文件本身，不是编辑缓冲区的投影。白名单与像素上限由 `ImageOpenPolicy`（#26）拥有，
 /// 本面板复用其判定，不复制阈值。超限与解码失败面板内占位、不回滚文件树选中。

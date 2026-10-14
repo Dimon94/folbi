@@ -10,7 +10,7 @@ https://github.com/Dimon94/folbi
 
 ## 约定
 
-- **建 issue**：走 GitHub Web UI；任务明确授权自动化时才用 `gh`。
+- **建 issue**：走 GitHub Web UI；任务明确授权自动化时才用 `gh`。用户已明确选定含建单和打标的调试或 wayfinding 工作流时，复用该授权；批量建票须覆盖实际目标集合。授权判断归 repo://docs/agents/development-workflow.md 第 8 节。
 - **读 issue**：按项目坐标打开对应 issue 页面。
 - **列 issue**：项目 issue 列表按 label 过滤。
 - **评论/关闭/打标**：用 GitHub issue 操作。
@@ -19,7 +19,7 @@ https://github.com/Dimon94/folbi
 
 ## 当 skill 说 "publish to the issue tracker"
 
-在本仓 issue tracker 创建 issue。
+当前任务已授权 issue 写入时，在本仓 issue tracker 创建 issue；否则先给可审阅正文。Skill 的发布步骤本身不授予写入权限。
 
 ## 当 skill 说 "fetch the relevant ticket"
 
@@ -31,7 +31,7 @@ https://github.com/Dimon94/folbi
 
 ## Wayfinding 编排
 
-/wayfinder 地图与 ticket 在 issue tracker 的表达约定：
+/wayfinder 地图与 ticket 在 issue tracker 的表达约定；以下写动作受当前任务授权约束，查询不授权认领或关闭：
 
 - **map（地图）**：一个 issue，label `wayfinder:map`。
 - **子 ticket**：普通 issue，label `wayfinder:map-<number>`（归属哪张图）+ `wayfinder:research|prototype|grilling|task`（类型）；body 首行写 `Map: #<number>`。
@@ -41,4 +41,4 @@ https://github.com/Dimon94/folbi
 
 ## 程序化访问
 
-只有任务明确授权远程写入时才使用 `gh`。创建仓库、issue、PR、label 或评论后必须回读目标确认；不要把命令退出码当成最终事实。
+任务范围内的 issue、GitHub Actions workflow run 与 job 日志查询可用 `gh`，不要求远程写入授权。创建或修改仓库、issue、PR、label、评论以及触发或重跑 Actions 都是写动作；Web UI 与 `gh` 同样按 repo://docs/agents/development-workflow.md 第 8 节判断授权。写后必须回读目标确认；不要把命令退出码当成最终事实。
