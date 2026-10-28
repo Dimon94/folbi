@@ -23,7 +23,7 @@
 记录：
 
 - 当前分支和工作区状态。
-- 最小相关检查及其基线结果；没有适用检查时说明缺口。
+- 最小相关检查及其基线结果；没有适用检查时说明缺口。diff 触及 `.agents/skills/verify-*` 的 feature map 功能或 `formal-verify-*` 的覆盖记录时，对应 skill 计入相关检查（repo://docs/agents/quality-standards.md 第 6 节「项目验证 skill」）。
 - 相关运行证据或复现输入。
 - 用户已有的无关修改。
 - 支撑结论的证据坐标：仓库结论来自实际检查的代码、测试、配置、当前状态和历史，关键处引用确切证据；第三方行为以匹配项目版本的官方一手文档为准，升级或全新选型用最新官方指南；来源冲突时点名。
@@ -94,6 +94,8 @@
 - 难回退决定：ADR。
 - 模块成员或入口变化：最近 AGENTS.md。
 - 公开参数和流程约束：最近代码合同或专用合同文档。
+- 用户可见功能新增、改名或移除：更新 verify skill 的 feature map 对应文件。
+- 被形式化验证的行为有意改变：同次更新模型或性质，复跑通过后推进该 formal-verify skill 的 sync commit。漂移的周期校正由用户触发 `/maintain-verification-skill` 或 `/maintain-formal-verification-skill`。
 
 完成标准：文档描述当前事实，不描述尚未落地的愿景。
 

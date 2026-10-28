@@ -94,6 +94,15 @@
 - 检查是否缺少关键负向路径。
 - 测试代码的注释和公开 API 文档遵循 repo://docs/agents/coding-standards.md 第 8 节。
 
+### 项目验证 skill
+
+`.agents/skills/` 下的项目验证 skill 是驱动真实应用和运行形式化检查的 canonical 入口。生成与周期维护由用户以 slash command 触发；agent 发现需要时在计划或交付说明里提议，不自行生成。是否属于本阶段工作按 repo://AGENTS.md `<stage>` 的链路判定。
+
+- **verify-<app>**：按用户路径启动并驱动真实应用。变更触及其 feature map 中的功能时，按该 skill 的 Launch、Doctor、Drive、Evidence、Cleanup 执行，作为「端到端优先」的执行方式；map 为同一功能列出多个入口时逐个覆盖。驱动走 skill 自带的可执行脚本，不用 browser MCP 或 computer use 逐轮点击代替（repo://docs/agents/visual-testing.md 第 1 节）。证据存放在 skill 指定的位置，Cleanup 后确认仍在。验收需要反复启动真实应用而项目尚无该 skill 时，提议 `/create-verification-skill`。
+- **formal-verify-<area>**：对一个承诺做穷举或有界验证。变更触及其覆盖记录列出的文件或函数时必须运行，失败按该 skill 区分代码缺陷与模型漂移；代码缺陷照常报告，不削弱性质求通过。核心链路上存在测试难以穷举、出错直接伤用户的承诺（并发、重试、幂等、状态机、资金与去重）且尚无覆盖时，提议 `/create-formal-verification-skill`。
+
+完成：触及的 feature map 功能和覆盖记录都已运行对应 skill；缺少 skill 的验收缺口写进交付说明。
+
 ## 7. 完成条件
 
 测试变更只有在第 6 节所有命中规则均已应用、端到端测试已产出证据产物，且每个新增或修改测试会在目标错误实现下失败时完成。验证命令的选择与停止条件归 repo://docs/agents/development-workflow.md 第 6 节。
