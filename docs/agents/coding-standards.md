@@ -6,7 +6,7 @@ Status: canonical coding standard
 
 ## 1. 适用范围与优先级
 
-本规范适用于新增或修改的应用代码、脚本、配置和测试。第三方代码、生成产物和冻结样本按最近的 AGENTS.md 处理。
+本规范适用于新增或修改的应用代码、脚本、配置和测试，执行受根 repo://AGENTS.md `<execution_priority>` 约束。第三方代码、生成产物和冻结样本按最近的 AGENTS.md 处理。
 
 规则强度：
 
@@ -14,7 +14,7 @@ Status: canonical coding standard
 - SHOULD：默认执行。偏离时提供当前需求、测试或合同证据。
 - HEURISTIC：坏味道信号。必须结合具体代码和扩散风险判断。
 
-判断现状的事实证据顺序归根 repo://AGENTS.md `<project>`。工程规范冲突时按以下顺序裁决：
+判断现状的事实证据顺序归根 repo://AGENTS.md `<project>`。先执行其 `<execution_priority>`；其余工程规范冲突时按以下顺序裁决：
 
 1. accepted 外部合同、ADR 和最近的 AGENTS.md。
 2. Architecture Standards。
@@ -46,6 +46,8 @@ Status: canonical coding standard
 
 DRY、SOLID、KISS 和 YAGNI 用来减少重复意义、特殊情况和无效间接层。它们不授权预建扩展点。
 
+直接实现已确认的输入、状态和失败路径。内部代码信任责任边界已校验的合同；假想的空值、类型漂移或依赖故障不构成新增分支、捕获、fallback、重试或兼容代码的理由。
+
 抽象在第二个真实 caller 出现时提取；单一场景直接实现。保留的相似代码注释说明它为何独立演进。
 
 ## 3. 命名与语言
@@ -69,7 +71,7 @@ DRY、SOLID、KISS 和 YAGNI 用来减少重复意义、特殊情况和无效间
 
 - 不可信输入在 transport 或持久化 seam 解析一次。
 - 解析后的 typed value 进入内部 module。Caller 不重复猜字段。
-- 执行动作前，owner 仍需重查权限、身份、当前状态和业务不变量。
+- 权限、身份、当前状态和业务不变量由执行动作的 owner 校验；内部 caller 复用该责任边界，不逐层重复校验。
 - Schema 用于跨进程、跨语言、外部输入、持久数据或有污染风险的边界。
 - 同一合同只有一个 canonical type/schema owner。
 - 禁止用 Any、any、unchecked cast、宽松 coercion 或双重断言绕过关键校验。
@@ -162,6 +164,8 @@ DRY、SOLID、KISS 和 YAGNI 用来减少重复意义、特殊情况和无效间
 | Middle Man | 删除转发层后复杂度是否不会扩散？ |
 
 ## 12. Checklist
+
+仅按当前 diff 的实际影响选择适用项；已有结果直接复用，不把本表变成逐项运行或重复验证的流程。
 
 - [ ] 当前变更是满足需求的最小实现。
 - [ ] 每个新增实体均有必要性证据。
