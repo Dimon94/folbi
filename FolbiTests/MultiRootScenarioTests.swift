@@ -257,6 +257,21 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTAssertNil(coordinator.contextMenu(for: childNode).item(withTitle: "从侧边栏移除"))
     }
 
+    func testNewItemInDeletedRootReportsMissingFolder() throws {
+        let fixture = try makeFixture()
+        let a = try fixture.folder("A")
+        let b = try fixture.folder("B")
+        let model = fixture.makeModel()
+        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        XCTAssertTrue(model.addRootFolder(b, presentsError: false))
+        try FileManager.default.removeItem(at: b)
+
+        XCTAssertThrowsError(try model.directoryForNewItem(from: b, rootURL: b)) { error in
+            XCTAssertEqual(error as? FolbiError, .missingFolder(b))
+            XCTAssertTrue(error.localizedDescription.contains("已不存在"))
+        }
+    }
+
     private func makeFixture() throws -> Fixture {
         let directory = try GitTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         let suiteName = "MultiRootScenarioTests.\(UUID().uuidString)"

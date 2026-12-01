@@ -9,6 +9,7 @@ enum FolbiError: Error, Equatable, LocalizedError {
     case itemAlreadyExists
     case invalidRootFolder(URL)
     case overlappingRootFolder(URL)
+    case missingFolder(URL)
     case notRegularFile
     case notUTF8
 
@@ -24,6 +25,8 @@ enum FolbiError: Error, Equatable, LocalizedError {
             return "“\(url.path)”不是可用的文件夹。请选择一个存在的文件夹。"
         case .overlappingRootFolder(let url):
             return "所选文件夹与侧边栏中的“\(url.path)”互相包含。请选择一个独立的文件夹。"
+        case .missingFolder(let url):
+            return "文件夹“\(url.path)”已不存在。请从侧边栏移除它，或重新添加。"
         case .notRegularFile:
             return "首版只支持普通文本文件。"
         case .notUTF8:
@@ -617,13 +620,13 @@ final class WorkspaceModel: ObservableObject {
         automaticSaveError = nil
     }
 
-    private func directoryForNewItem(from selectedURL: URL, rootURL: URL) throws -> URL {
+    func directoryForNewItem(from selectedURL: URL, rootURL: URL) throws -> URL {
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: selectedURL.path, isDirectory: &isDirectory)
         let parent = exists && isDirectory.boolValue ? selectedURL : selectedURL.deletingLastPathComponent()
         let rootComponents = rootURL.resolvingSymlinksInPath().pathComponents
         guard parent.resolvingSymlinksInPath().pathComponents.starts(with: rootComponents) else {
-            throw CocoaError(.fileWriteNoPermission, userInfo: [NSURLErrorKey: parent])
+            throw FolbiError.missingFolder(rootURL)
         }
         return parent
     }

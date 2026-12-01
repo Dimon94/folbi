@@ -30,14 +30,14 @@ Status: active
 | Module | Owns | Does not own | Public interface | Verification |
 | --- | --- | --- | --- | --- |
 | `FolbiApp` / `WindowSurfaceBridge` | `appearanceMode` UserDefaults 偏好、单窗口入口与窗口壳层投影 | 工作区、编辑器主题、内容状态、第二份外观状态 | `FolbiApp` scene、`WindowSurfaceBridge.update` | `AppearanceModeTests` + repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
-| `WorkspaceModel` | 有序根文件夹组（`roots`，由模型集中写入）、最近文件夹、启动恢复、当前文档、当前图片、编辑缓冲区、当前会话的编辑器主题选择、选中分流、自动保存与显式保存、冲突裁决、Git 历史模型句柄（`openRootFolder` 重建） | 编辑器颜色与图片渲染、Git 会话状态 | `roots`、`openRootFolder`、`restoreRootFoldersAtLaunch`、`addRootFolder`、`chooseFolderToAdd`、`removeRootFolder`、`root(containing:)`、`openFile` 与可观察状态 | `MultiRootScenarioTests`、`FolbiCoreTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
+| `WorkspaceModel` | 有序根文件夹组（`roots`，由模型集中写入）、最近文件夹、启动恢复、当前文档、当前图片、编辑缓冲区、当前会话的编辑器主题选择、选中分流、自动保存与显式保存、冲突裁决、Git 历史模型句柄（活动根 URL 变化时重建，活动根 = 选中项所在根，无选中时为首个根） | 编辑器颜色与图片渲染、Git 会话状态 | `roots`、`openRootFolder`、`restoreRootFoldersAtLaunch`、`addRootFolder`、`chooseFolderToAdd`、`removeRootFolder`、`root(containing:)`、`openFile` 与可观察状态 | `MultiRootScenarioTests`、`FolbiCoreTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
 | `RecentFolderList` | 最近文件夹的路径标准化、MRU 去重、10 条上限、移除、清空和菜单条目投影 | 持久读写与根文件夹打开 | `record`、`remove`、`clear`、`paths`、`menuItems` | `RecentFolderListTests` |
 | `RecentFoldersStore` | 分别读写 UserDefaults 的 `recentFolderPaths` 和 `rootFolderPaths`。后者保存有序路径，区分缺少记录（`nil`）和空组（`[]`） | MRU 规则与工作区状态 | `load`、`save`、`loadRootFolderPaths`、`saveRootFolderPaths` | `RecentFoldersStoreTests`、`MultiRootScenarioTests` |
 | `FileNode` | 一个目录的惰性子节点快照 | 全局选择、磁盘写入 | `loadChildren`、`refreshLoadedSubtree` | `FolbiCoreTests` |
 | `GitHistoryModel` | 当前 Git 仓库、提交列表分页、选中提交、选中文件与该文件 patch 结果 | 工作区状态、UI、Git 写操作 | `enterHistory`、`loadNextPage`、`selectCommit`、`selectFile` 与可观察状态 | `GitHistoryModelTests` |
 | `GitRepositoryReader` | git CLI 四个只读命令的进程起停与错误映射 | Git 会话状态、UI、Git 写操作 | `repositoryTopLevel`、`commits`、`changedFiles`、`patch` | `GitRepositoryReaderTests` |
 | `GitOutputParser` | stdout Data 与退出码到 Git 领域值的纯函数解析 | 进程起停、Git 会话状态 | 四类机器格式解析函数 | `GitOutputParserTests` |
-| `FolderTreeView` | `NSOutlineView` 展示和右键菜单，当前投影 `roots` 的首项 | 文件树真相 | SwiftUI representable | `MultiRootScenarioTests` S10–S11 / 手工交互 |
+| `FolderTreeView` | `NSOutlineView` 按顺序把 `roots` 全部投影为顶层项，以及右键菜单（仅根节点有「从侧边栏移除」） | 文件树真相 | SwiftUI representable | `MultiRootScenarioTests` S10–S11 / 手工交互 |
 | `ContentView` / `EditorPane` | 窗口布局、工具栏、基础品牌表面投影、编辑器绑定（提交已确认正文）、主题选择器可见性、编辑/预览/历史模式切换与预览状态、历史模式覆盖当前内容并在退出后恢复图片/文档/空态、历史期间保持文档编辑器栈挂载、两类空态角色图与一次性进入动效 | 外观选择、主题偏好、磁盘状态、互斥不变量 | SwiftUI views | `EmptyStateEntrancePolicyTests` + app build / repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
 | `GitHistoryView` | 三栏历史视图布局（HSplitView 可拖分隔线）与选中联动（提交 → 变更文件 → 单文件差异，List 原生选中）、提交列表滚动分页（List 末项 anchor 触发）、品牌皮肤的三栏容器、表头、列表选中态、分隔线与差异 hunk/gutter 表面投影、变更文件状态徽标（新增/修改/删除/重命名）、统一单列内联差异行解析与双 gutter 行号、行级懒渲染（`InlineDiffView`）、合并/二进制/超限/失败内联占位 | Git 会话状态、Git 写操作、外观选择 | `GitHistoryView`、`InlineDiffView` | `GitHistoryViewTests` + app build / 手工交互 |
 | `MarkdownPreviewView` | Markdown 预览的分块懒渲染、「是否可预览」判定与品牌主题投影 | 磁盘状态、编辑缓冲区内容、外观选择 | `MarkdownPreviewView`、`MarkdownPreviewability.isPreviewable` | `MarkdownPreviewabilityTests` + app build / 手工设计 QA |
@@ -50,7 +50,7 @@ Status: active
 | `AppearanceMode` | 外观模式四态、到 `ColorScheme` 的映射、菜单展示名和品牌皮肤判定；持久 owner 为 `FolbiApp` 的 `@AppStorage("appearanceMode")` | 具体品牌配色、工作区与磁盘状态 | `AppearanceMode` enum、SwiftUI environment 只读投影 | `AppearanceModeTests` |
 | `BrandPalette` | 已确认奶油色品牌色板的 canonical 语义颜色 | 外观选择、代码/Git/错误语义颜色 | `BrandPalette` 静态颜色 | app build / 手工设计 QA |
 
-在 [#61](https://github.com/Dimon94/folbi/issues/61) 的合同交付中，`openRootFolder` 成功时以单个新根替换 `roots`，`restoreRootFoldersAtLaunch` 仍只尝试最近文件夹首条。根文件夹组的持久化入口已定义。添加、移除、按 URL 查找、整组恢复及多根文件树由 #62–#65 接续实现。
+多根文件夹（[#60](https://github.com/Dimon94/folbi/issues/60)）：`openRootFolder` 以单个新根替换 `roots`，`addRootFolder` 追加不重叠的根，`removeRootFolder` 只移出侧边栏不动磁盘。`restoreRootFoldersAtLaunch` 按 `rootFolderPaths` 整组恢复并丢弃已失效的根；无该记录时沿用最近文件夹首条。相对路径、预览图片边界和新建落点都按 `root(containing:)` 找到的所在根计算。
 
 ## 不变量
 
