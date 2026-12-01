@@ -179,18 +179,20 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         XCTAssertEqual(store.load(), RecentFolderList())
     }
 
-    func testLaunchRestorationOpensFirstValidFolderWithoutReordering() throws {
+    func testLaunchRestorationPrefersStoredRootWithoutReorderingRecentFolders() throws {
         let first = try makeTemporaryDirectory()
         let second = try makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: first)
             try? FileManager.default.removeItem(at: second)
         }
-        let model = makeModel(paths: [first.path, second.path])
+        let store = makeStore(paths: [first.path, second.path])
+        store.saveRootFolderPaths([second.path])
+        let model = WorkspaceModel(recentFoldersStore: store)
 
         model.restoreRootFoldersAtLaunch()
 
-        XCTAssertEqual(model.roots.map(\.url), [first.standardizedFileURL])
+        XCTAssertEqual(model.roots.map(\.url), [second.standardizedFileURL])
         XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [first.path, second.path]).paths)
     }
 
@@ -209,16 +211,21 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         XCTAssertEqual(store.load(), model.recentFolders)
     }
 
-    func testLaunchRestorationWithEmptyHistoryKeepsEmptyWorkspace() {
-        let model = makeModel()
+    func testLaunchRestorationWithStoredEmptySetDoesNotReopenRecentFolder() throws {
+        let folder = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = makeStore(paths: [folder.path])
+        store.saveRootFolderPaths([])
+        let model = WorkspaceModel(recentFoldersStore: store)
 
         model.restoreRootFoldersAtLaunch()
 
         XCTAssertTrue(model.roots.isEmpty)
-        XCTAssertTrue(model.recentFolders.paths.isEmpty)
+        XCTAssertEqual(store.loadRootFolderPaths(), [])
+        XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [folder.path]).paths)
     }
 
-    private func makeModel(paths: [String] = []) -> WorkspaceModel {
+    private func makeModel(paths: [String]) -> WorkspaceModel {
         WorkspaceModel(recentFoldersStore: makeStore(paths: paths))
     }
 

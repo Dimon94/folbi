@@ -273,8 +273,10 @@ final class WorkspaceModel: ObservableObject {
 
     private func replaceRoots(with newRoots: [FileNode]) {
         roots = newRoots
+        let rootURLs = newRoots.map(\.url)
+        recentFoldersStore.saveRootFolderPaths(rootURLs.map(\.path))
         treeRevision += 1
-        watcher.start(rootURLs: newRoots.map(\.url)) { [weak self] in
+        watcher.start(rootURLs: rootURLs) { [weak self] in
             self?.handleFileSystemChange()
         }
     }
@@ -311,11 +313,24 @@ final class WorkspaceModel: ObservableObject {
         recentFoldersStore.save(recentFolders)
     }
 
-    /// CHAIN: 窗口内容首次出现且当前无根文件夹时，只尝试最近文件夹首条。
-    /// FAIL: 首条失效时静默移除并持久化；本次启动不尝试次条。
     func restoreRootFoldersAtLaunch() {
-        guard !hasAttemptedLaunchRestoration, roots.isEmpty else { return }
+        guard !hasAttemptedLaunchRestoration else { return }
         hasAttemptedLaunchRestoration = true
+        guard roots.isEmpty else { return }
+
+        if let paths = recentFoldersStore.loadRootFolderPaths() {
+            let restoredRoots = paths.compactMap { path -> FileNode? in
+                let url = URL(fileURLWithPath: path, isDirectory: true)
+                guard Self.isExistingDirectory(url) else { return nil }
+                return FileNode(url: url, isDirectory: true)
+            }
+            replaceRoots(with: restoredRoots)
+            let firstRootURL = restoredRoots.first?.url
+            gitHistory = firstRootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
+            treeSelectionURL = firstRootURL
+            return
+        }
+
         guard let path = recentFolders.paths.first else { return }
 
         let url = URL(fileURLWithPath: path, isDirectory: true)
