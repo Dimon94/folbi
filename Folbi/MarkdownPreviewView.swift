@@ -70,7 +70,7 @@ struct MarkdownPreviewView: View {
         self.brandSkinEnabled = brandSkinEnabled
         let model = WorkspaceModel.shared
         self.documentURL = documentURL ?? model.documentURL
-        self.rootURL = rootURL ?? model.rootNode?.url
+        self.rootURL = rootURL ?? model.roots.first?.url
     }
 
     var body: some View {

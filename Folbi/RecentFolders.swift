@@ -64,6 +64,7 @@ extension RecentFolderList {
 
 struct RecentFoldersStore {
     private static let key = "recentFolderPaths"
+    private static let rootFolderPathsKey = "rootFolderPaths"
 
     private let userDefaults: UserDefaults
 
@@ -81,5 +82,13 @@ struct RecentFoldersStore {
 
     func save(_ list: RecentFolderList) {
         userDefaults.set(list.paths, forKey: Self.key)
+    }
+
+    func loadRootFolderPaths() -> [String]? {
+        userDefaults.stringArray(forKey: Self.rootFolderPathsKey)
+    }
+
+    func saveRootFolderPaths(_ paths: [String]) {
+        userDefaults.set(paths, forKey: Self.rootFolderPathsKey)
     }
 }

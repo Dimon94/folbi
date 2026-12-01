@@ -72,6 +72,23 @@ final class RecentFoldersStoreTests: XCTestCase {
         XCTAssertEqual(defaults.stringArray(forKey: "recentFolderPaths"), list.paths)
     }
 
+    func testRootFolderPathsKeepOrderAndDistinguishMissingFromEmpty() {
+        let defaults = makeUserDefaults()
+        let store = RecentFoldersStore(userDefaults: defaults)
+        let recent = RecentFolderList(paths: ["/recent"])
+        let roots = (0...10).map { "/root-\($0)" }
+        store.save(recent)
+
+        XCTAssertNil(store.loadRootFolderPaths())
+        store.saveRootFolderPaths(roots)
+        XCTAssertEqual(RecentFoldersStore(userDefaults: defaults).loadRootFolderPaths(), roots)
+        XCTAssertEqual(defaults.stringArray(forKey: "rootFolderPaths"), roots)
+
+        store.saveRootFolderPaths([])
+        XCTAssertEqual(store.loadRootFolderPaths(), [])
+        XCTAssertEqual(store.load(), recent)
+    }
+
     func testCorruptValueLoadsAsEmptyList() {
         let defaults = makeUserDefaults()
         defaults.set("not-an-array", forKey: "recentFolderPaths")
@@ -123,7 +140,7 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
 
         model.openRecentFolder(at: second.path, presentsError: false)
 
-        XCTAssertEqual(model.rootNode?.url, second.standardizedFileURL)
+        XCTAssertEqual(model.roots.map(\.url), [second.standardizedFileURL])
         XCTAssertEqual(model.recentFolders.paths.first, second.standardizedFileURL.resolvingSymlinksInPath().path)
     }
 
@@ -145,7 +162,7 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         model.openRecentFolder(at: missing.path, presentsError: false)
         model.openRecentFolder(at: regularFile.path, presentsError: false)
 
-        XCTAssertEqual(model.rootNode?.url, current.standardizedFileURL)
+        XCTAssertEqual(model.roots.map(\.url), [current.standardizedFileURL])
         XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [current.path, surviving.path]).paths)
         XCTAssertEqual(store.load(), model.recentFolders)
     }
@@ -171,9 +188,9 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         }
         let model = makeModel(paths: [first.path, second.path])
 
-        model.restoreRootFolderAtLaunch()
+        model.restoreRootFoldersAtLaunch()
 
-        XCTAssertEqual(model.rootNode?.url, first.standardizedFileURL)
+        XCTAssertEqual(model.roots.map(\.url), [first.standardizedFileURL])
         XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [first.path, second.path]).paths)
     }
 
@@ -184,10 +201,10 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         let store = makeStore(paths: [missing.path, validSecond.path])
         let model = WorkspaceModel(recentFoldersStore: store)
 
-        model.restoreRootFolderAtLaunch()
-        model.restoreRootFolderAtLaunch()
+        model.restoreRootFoldersAtLaunch()
+        model.restoreRootFoldersAtLaunch()
 
-        XCTAssertNil(model.rootNode)
+        XCTAssertTrue(model.roots.isEmpty)
         XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [validSecond.path]).paths)
         XCTAssertEqual(store.load(), model.recentFolders)
     }
@@ -195,9 +212,9 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     func testLaunchRestorationWithEmptyHistoryKeepsEmptyWorkspace() {
         let model = makeModel()
 
-        model.restoreRootFolderAtLaunch()
+        model.restoreRootFoldersAtLaunch()
 
-        XCTAssertNil(model.rootNode)
+        XCTAssertTrue(model.roots.isEmpty)
         XCTAssertTrue(model.recentFolders.paths.isEmpty)
     }
 

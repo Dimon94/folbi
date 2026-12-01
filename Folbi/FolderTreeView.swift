@@ -48,7 +48,7 @@ struct FolderTreeView: NSViewRepresentable {
         scrollView.drawsBackground = false
         context.coordinator.outlineView = outlineView
         context.coordinator.update(
-            root: model.rootNode,
+            root: model.roots.first,
             revision: model.treeRevision,
             selectedURL: model.treeSelectionURL,
             usesBrandSkin: appearanceMode.usesBrandSkin
@@ -62,7 +62,7 @@ struct FolderTreeView: NSViewRepresentable {
             ? NSColor(BrandPalette.layeredSurface)
             : .controlBackgroundColor
         context.coordinator.update(
-            root: model.rootNode,
+            root: model.roots.first,
             revision: model.treeRevision,
             selectedURL: model.treeSelectionURL,
             usesBrandSkin: appearanceMode.usesBrandSkin

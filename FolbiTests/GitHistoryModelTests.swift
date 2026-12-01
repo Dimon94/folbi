@@ -13,11 +13,17 @@ final class GitHistoryModelTests: XCTestCase {
         let child = repository.appendingPathComponent("Sources", isDirectory: true)
         try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
 
-        let model = WorkspaceModel()
+        let suiteName = "GitHistoryModelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+
         model.openRootFolder(child)
+        XCTAssertEqual(model.roots.map(\.url), [child.standardizedFileURL])
         XCTAssertEqual(model.gitHistory?.repositoryURL, repository.standardizedFileURL)
 
         model.openRootFolder(nonRepository)
+        XCTAssertEqual(model.roots.map(\.url), [nonRepository.standardizedFileURL])
         XCTAssertNil(model.gitHistory)
     }
 

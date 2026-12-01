@@ -37,7 +37,7 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             Group {
-                if model.rootNode == nil {
+                if model.roots.isEmpty {
                     EmptySidebar(model: model)
                 } else {
                     FolderTreeView(model: model)
@@ -88,7 +88,7 @@ struct ContentView: View {
                         .id(currentImageURL)
                 } else {
                     EmptyEditor(model: model)
-                        .id(model.rootNode == nil)
+                        .id(model.roots.isEmpty)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -168,7 +168,7 @@ struct ContentView: View {
             historyModel = nil
         }
         .onAppear {
-            model.restoreRootFolderAtLaunch()
+            model.restoreRootFoldersAtLaunch()
         }
         .onReceive(NotificationCenter.default.publisher(for: .toggleMarkdownPreview)) { _ in
             togglePreview()
@@ -227,7 +227,7 @@ private struct EmptyEditor: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(model.rootNode == nil
+            Image(model.roots.isEmpty
                   ? "OpenFolderEmptyStateIllustration"
                   : "ContentEmptyStateIllustration")
                 .resizable()
@@ -237,9 +237,9 @@ private struct EmptyEditor: View {
                 .opacity(isIllustrationVisible ? 1 : 0)
                 .offset(y: isIllustrationVisible ? 0 : 4)
                 .accessibilityHidden(true)
-            Text(model.rootNode == nil ? "打开一个文件夹开始" : "从左侧选择一个文件")
+            Text(model.roots.isEmpty ? "打开一个文件夹开始" : "从左侧选择一个文件")
                 .font(.title3)
-            if model.rootNode == nil {
+            if model.roots.isEmpty {
                 Button("打开文件夹…") {
                     model.chooseFolder()
                 }

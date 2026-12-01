@@ -105,13 +105,13 @@ private struct FolbiCommands: Commands {
                 model.createItem(isDirectory: false)
             }
             .keyboardShortcut("n", modifiers: .command)
-            .disabled(model.rootNode == nil)
+            .disabled(model.roots.isEmpty)
 
             Button("新建文件夹…") {
                 model.createItem(isDirectory: true)
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
-            .disabled(model.rootNode == nil)
+            .disabled(model.roots.isEmpty)
         }
 
         CommandGroup(replacing: .saveItem) {

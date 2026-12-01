@@ -141,7 +141,7 @@ final class FileNode: NSObject {
 final class WorkspaceModel: ObservableObject {
     static let shared = WorkspaceModel()
 
-    @Published private(set) var rootNode: FileNode?
+    @Published private(set) var roots: [FileNode] = []
     @Published private(set) var recentFolders: RecentFolderList
     @Published private(set) var gitHistory: GitHistoryModel?
     @Published private(set) var treeRevision = 0
@@ -208,7 +208,7 @@ final class WorkspaceModel: ObservableObject {
         }
 
         let root = FileNode(url: url, isDirectory: true)
-        rootNode = root
+        replaceRoots(with: [root])
         gitHistory = GitHistoryModel(rootFolderURL: root.url)
         treeSelectionURL = root.url
         clearDocument()
@@ -219,6 +219,26 @@ final class WorkspaceModel: ObservableObject {
         recentFolders.record(root.url)
         recentFoldersStore.save(recentFolders)
         return true
+    }
+
+    @discardableResult
+    func addRootFolder(_ url: URL, presentsError: Bool = true) -> Bool {
+        false
+    }
+
+    func chooseFolderToAdd() {}
+
+    @discardableResult
+    func removeRootFolder(_ url: URL) -> Bool {
+        false
+    }
+
+    func root(containing url: URL) -> FileNode? {
+        nil
+    }
+
+    private func replaceRoots(with newRoots: [FileNode]) {
+        roots = newRoots
     }
 
     /// IN: 最近文件夹列表中的路径（File 菜单「打开最近」点选入口，spec #38 §5/§6）。
@@ -250,8 +270,8 @@ final class WorkspaceModel: ObservableObject {
 
     /// CHAIN: 窗口内容首次出现且当前无根文件夹时，只尝试最近文件夹首条。
     /// FAIL: 首条失效时静默移除并持久化；本次启动不尝试次条。
-    func restoreRootFolderAtLaunch() {
-        guard !hasAttemptedLaunchRestoration, rootNode == nil else { return }
+    func restoreRootFoldersAtLaunch() {
+        guard !hasAttemptedLaunchRestoration, roots.isEmpty else { return }
         hasAttemptedLaunchRestoration = true
         guard let path = recentFolders.paths.first else { return }
 
@@ -364,9 +384,9 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func createItem(isDirectory: Bool, relativeTo itemURL: URL? = nil) {
-        guard let rootURL = rootNode?.url else { return }
-        let selectedURL = itemURL ?? treeSelectionURL ?? rootURL
-        let parentURL = directoryForNewItem(from: selectedURL, rootURL: rootURL)
+        guard let root = roots.first else { return }
+        let selectedURL = itemURL ?? treeSelectionURL ?? root.url
+        let parentURL = directoryForNewItem(from: selectedURL, rootURL: root.url)
 
         let alert = NSAlert()
         alert.messageText = isDirectory ? "新建文件夹" : "新建文件"
@@ -393,7 +413,7 @@ final class WorkspaceModel: ObservableObject {
                 }
             }
 
-            rootNode?.loadedNode(at: parentURL)?.invalidateChildren()
+            root.loadedNode(at: parentURL)?.invalidateChildren()
             treeRevision += 1
             if isDirectory {
                 treeSelectionURL = newURL
@@ -410,7 +430,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func copyRootRelativePath(_ url: URL) {
-        guard let rootURL = rootNode?.url else { return }
+        guard let rootURL = roots.first?.url else { return }
         let rootComponents = rootURL.standardizedFileURL.pathComponents
         let targetComponents = url.standardizedFileURL.pathComponents
         guard targetComponents.starts(with: rootComponents) else { return }
@@ -527,7 +547,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func handleFileSystemChange() {
         do {
-            try rootNode?.refreshLoadedSubtree()
+            try roots.first?.refreshLoadedSubtree()
             treeRevision += 1
         } catch {
             // The next explicit expansion reports the exact inaccessible directory.
