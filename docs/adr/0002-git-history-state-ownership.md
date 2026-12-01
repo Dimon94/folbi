@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Related: #33、#34、#36、repo://GLOSSARY.md、repo://docs/architecture/current-system-map.md、repo://docs/research/2026-08-24-git-library-selection.md、ADR 0001
+Related: #33、#34、#36、#65、repo://GLOSSARY.md、repo://docs/architecture/current-system-map.md、repo://docs/research/2026-08-24-git-library-selection.md、ADR 0001
 
 ## Context
 
@@ -20,7 +20,9 @@ Wayfinder 地图 #33 要交付「Git 历史查看」spec：识别根文件夹所
 
 ### 1. Git 会话状态归新模块 Git 历史模型，不归 WorkspaceModel
 
-新建 `GitHistoryModel`（`@MainActor ObservableObject`）作为 Git 会话状态（当前仓库、提交列表分页、选中提交、选中提交的差异）的唯一 owner。WorkspaceModel 只在 `openRootFolder` 时重建它并持有实例句柄（`gitHistory: GitHistoryModel?`，根文件夹不在仓库中时为 nil），不持有任何 Git 状态字段。UI 经 `model.gitHistory` 观察。
+`GitHistoryModel`（`@MainActor ObservableObject`）是 Git 会话状态（当前仓库、提交列表分页、选中提交、选中提交的差异）的唯一 owner。WorkspaceModel 持有实例句柄 `gitHistory: GitHistoryModel?`，供 UI 观察。
+
+**#65 修订重建时机。** 根文件夹组或文件树选中项变化时，WorkspaceModel 取选中项所在的根作为活动根，找不到所在根时取根组首项。仅当活动根的 URL 变化时才重建实例。没有活动根，或活动根不在 Git 仓库中时，句柄为 nil。同一根内切换选中项会保留分页和选择状态。
 
 被否方案 A（扩展 WorkspaceModel，沿 ADR 0001 先例）：ADR 0001 的论证基础是链路复用，Git 状态与保存/脏检查/冲突零交互，先例不适用；合入会让已最大的文件再长一个内聚子系统，并稀释「磁盘副作用唯一 owner」不变量。被否方案 B'（FolbiApp/ContentView 层持兄弟节点）：把组装逻辑散进视图层，与单例 composition root 格局相悖。
 
@@ -28,8 +30,8 @@ Wayfinder 地图 #33 要交付「Git 历史查看」spec：识别根文件夹所
 
 ### 2. 依赖方向四条边
 
-- 引用方向：WorkspaceModel → GitHistoryModel 单向持有；GitHistoryModel 不反向引用，唯一输入是打开时传入的根文件夹 URL 值。仓库识别自根文件夹向上（`git rev-parse --show-toplevel`），仓库顶层可能是根文件夹的祖先。
-- 刷新时机：`openRootFolder` 重建；FSEvents 不触发 Git 状态自动刷新（沿用 ADR 0001 对图片外部改动的先例：重新进入即最新）。
+- 引用方向：WorkspaceModel → GitHistoryModel 单向持有。文件夹输入是活动根的 URL。仓库识别自该根向上（`git rev-parse --show-toplevel`），仓库顶层可能是活动根的祖先。
+- 刷新时机：实例重建见决策 1。每次进入历史视图时重新读取提交列表。
 - 与文件树：零改动，文件树不读 Git 状态、不显示 Git 标记（#33 已把工作区未提交状态划出范围）。
 - 与编辑缓冲区：零交互；选中提交/查看差异不改变当前文档与当前图片；差异面板内容源是 Git 历史模型的差异模型，不是编辑缓冲区的投影。
 

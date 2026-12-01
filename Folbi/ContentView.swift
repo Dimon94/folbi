@@ -62,7 +62,9 @@ struct ContentView: View {
                                     MarkdownPreviewView(
                                         text: model.text,
                                         background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background),
-                                        brandSkinEnabled: appearanceMode.usesBrandSkin
+                                        brandSkinEnabled: appearanceMode.usesBrandSkin,
+                                        documentURL: documentURL,
+                                        rootURL: model.root(containing: documentURL)?.url
                                     )
                                 }
                             }
@@ -164,7 +166,7 @@ struct ContentView: View {
                 historyModel = nil
             }
         }
-        .onChange(of: model.gitHistory?.repositoryURL) { _ in
+        .onChange(of: model.gitHistory.map { ObjectIdentifier($0) }) { _ in
             historyModel = nil
         }
         .onAppear {

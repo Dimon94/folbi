@@ -78,7 +78,7 @@ Folbi 是个人使用的 macOS 轻量文件夹编辑器。它打开一个本地�
 : 应用界面的整体外观设置：跟随系统、浅色、深色或 Folbi 奶油色。默认跟随系统；选择持久化在 UserDefaults（键 `appearanceMode`），切换即时生效。Folbi 奶油色固定使用浅色配色，并启用品牌皮肤。
 
 **工作区模型（Workspace Model）**
-: 根文件夹组、文件树、当前文档、当前图片、编辑缓冲区和冲突状态的唯一 owner，也是磁盘写副作用的唯一 owner。Git 会话状态不归它（归 Git 历史模型）；它只在打开根文件夹时重建并持有 Git 历史模型的实例句柄。
+: 根文件夹组、文件树、当前文档、当前图片、编辑缓冲区和冲突状态的唯一 owner，也是磁盘写副作用的唯一 owner。它持有 Git 历史模型的实例句柄，在活动根的 URL 变化时更新。活动根取文件树选中项所在的根，找不到所在根时取根组首项。
 
 **Git 仓库（Git Repository）**
 : 根文件夹所属的 Git 仓库，自根文件夹向上识别（`git rev-parse --show-toplevel`）。仓库顶层可能是根文件夹的祖先目录。识别与使用全程只读。根文件夹不在仓库中时，工作区模型上的 Git 历史模型为 nil。
@@ -90,7 +90,7 @@ Folbi 是个人使用的 macOS 轻量文件夹编辑器。它打开一个本地�
 : 一个提交相对其父提交的变更集：变更文件列表（新增/修改/删除/重命名状态）与逐文件 unified patch。根提交视为对空树的创建事件。
 
 **Git 历史模型（Git History Model）**
-: Git 会话状态的唯一 owner：当前 Git 仓库、提交列表（分页）、选中提交、选中提交的差异。只读，不产生任何磁盘副作用。由工作区模型在打开根文件夹时重建并持有；根文件夹不在 Git 仓库中时为 nil。其读取来源（工作名 GitRepositoryReader，git CLI 子进程门面）归实现票定名。
+: Git 会话状态的唯一 owner，负责当前 Git 仓库、提交列表（分页）、选中提交和提交差异。它通过 `GitRepositoryReader` 只读访问仓库。工作区模型在活动根的 URL 变化时重建实例。没有活动根，或活动根不在 Git 仓库中时，句柄为 nil。
 
 **Markdown 预览（Markdown Preview）**
 : Markdown 文档的单面板渲染查看功能。渲染走 MarkdownUI（固定 .gitHub 主题）；只认 6 个扩展名（`md / mkd / mkdn / mdwn / mdown / markdown`，小写不敏感），无扩展名文件不启用；入口为工具栏 toggle 按钮与 View 菜单「切换预览」（⌘⇧V 单一绑定在菜单项上）。

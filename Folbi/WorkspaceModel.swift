@@ -151,7 +151,11 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var recentFolders: RecentFolderList
     @Published private(set) var gitHistory: GitHistoryModel?
     @Published private(set) var treeRevision = 0
-    @Published var treeSelectionURL: URL?
+    @Published var treeSelectionURL: URL? {
+        didSet {
+            refreshGitHistory(previousRootURL: activeRootURL(for: oldValue))
+        }
+    }
     @Published private(set) var documentURL: URL?
     @Published private(set) var documentRevision = 0
     // 当前图片（spec #25 §1、ADR 0001 决策 2）：与 documentURL 互斥的选中图片。
@@ -219,7 +223,6 @@ final class WorkspaceModel: ObservableObject {
 
         let root = FileNode(url: url, isDirectory: true)
         replaceRoots(with: [root])
-        gitHistory = GitHistoryModel(rootFolderURL: root.url)
         treeSelectionURL = root.url
         clearDocument()
         recordRecentFolder(root.url)
@@ -284,13 +287,27 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func root(containing url: URL) -> FileNode? {
-        nil
+        guard url.isFileURL else { return nil }
+        let components = url.standardizedFileURL.pathComponents
+        return roots.first { components.starts(with: $0.url.pathComponents) }
+    }
+
+    private func activeRootURL(for selection: URL?) -> URL? {
+        selection.flatMap { root(containing: $0) }?.url ?? roots.first?.url
+    }
+
+    private func refreshGitHistory(previousRootURL: URL?) {
+        let rootURL = activeRootURL(for: treeSelectionURL)
+        guard rootURL != previousRootURL else { return }
+        gitHistory = rootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
     }
 
     private func replaceRoots(with newRoots: [FileNode]) {
+        let previousRootURL = activeRootURL(for: treeSelectionURL)
         roots = newRoots
         let rootURLs = newRoots.map(\.url)
         recentFoldersStore.saveRootFolderPaths(rootURLs.map(\.path))
+        refreshGitHistory(previousRootURL: previousRootURL)
         treeRevision += 1
         watcher.start(rootURLs: rootURLs) { [weak self] in
             self?.handleFileSystemChange()
@@ -341,9 +358,7 @@ final class WorkspaceModel: ObservableObject {
                 return FileNode(url: url, isDirectory: true)
             }
             replaceRoots(with: restoredRoots)
-            let firstRootURL = restoredRoots.first?.url
-            gitHistory = firstRootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
-            treeSelectionURL = firstRootURL
+            treeSelectionURL = restoredRoots.first?.url
             return
         }
 
@@ -458,9 +473,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func createItem(isDirectory: Bool, relativeTo itemURL: URL? = nil) {
-        guard let root = roots.first else { return }
-        let selectedURL = itemURL ?? treeSelectionURL ?? root.url
-        let parentURL = directoryForNewItem(from: selectedURL, rootURL: root.url)
+        guard let selectedURL = itemURL ?? treeSelectionURL ?? roots.first?.url,
+              let root = root(containing: selectedURL) else { return }
 
         let alert = NSAlert()
         alert.messageText = isDirectory ? "新建文件夹" : "新建文件"
@@ -475,6 +489,7 @@ final class WorkspaceModel: ObservableObject {
 
         do {
             try DocumentIO.validateNewItemName(nameField.stringValue)
+            let parentURL = try directoryForNewItem(from: selectedURL, rootURL: root.url)
             let newURL = parentURL.appendingPathComponent(nameField.stringValue, isDirectory: isDirectory)
             guard !FileManager.default.fileExists(atPath: newURL.path) else {
                 throw FolbiError.itemAlreadyExists
@@ -504,11 +519,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func copyRootRelativePath(_ url: URL) {
-        guard let rootURL = roots.first?.url else { return }
-        let rootComponents = rootURL.standardizedFileURL.pathComponents
-        let targetComponents = url.standardizedFileURL.pathComponents
-        guard targetComponents.starts(with: rootComponents) else { return }
-        let relativeComponents = targetComponents.dropFirst(rootComponents.count)
+        guard let root = root(containing: url) else { return }
+        let relativeComponents = url.standardizedFileURL.pathComponents.dropFirst(root.url.pathComponents.count)
         copyToPasteboard(relativeComponents.isEmpty ? "." : relativeComponents.joined(separator: "/"))
     }
 
@@ -605,13 +617,15 @@ final class WorkspaceModel: ObservableObject {
         automaticSaveError = nil
     }
 
-    private func directoryForNewItem(from selectedURL: URL, rootURL: URL) -> URL {
+    private func directoryForNewItem(from selectedURL: URL, rootURL: URL) throws -> URL {
         var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: selectedURL.path, isDirectory: &isDirectory), isDirectory.boolValue {
-            return selectedURL
+        let exists = FileManager.default.fileExists(atPath: selectedURL.path, isDirectory: &isDirectory)
+        let parent = exists && isDirectory.boolValue ? selectedURL : selectedURL.deletingLastPathComponent()
+        let rootComponents = rootURL.resolvingSymlinksInPath().pathComponents
+        guard parent.resolvingSymlinksInPath().pathComponents.starts(with: rootComponents) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSURLErrorKey: parent])
         }
-        let parent = selectedURL.deletingLastPathComponent()
-        return parent.path.hasPrefix(rootURL.path) ? parent : rootURL
+        return parent
     }
 
     private func copyToPasteboard(_ string: String) {

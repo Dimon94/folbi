@@ -46,7 +46,7 @@ struct MarkdownPreviewView: View {
     let background: Color
     let brandSkinEnabled: Bool
     /// 图片解析基准（#16）：相对路径以其所在目录为基准（GitHub 惯例）。
-    let documentURL: URL?
+    let documentURL: URL
     /// 图片加载边界（#16）：本地图片只加载根文件夹内的文件。
     let rootURL: URL?
 
@@ -54,24 +54,6 @@ struct MarkdownPreviewView: View {
     /// 渲染序号：切分在后台线程，外部修改连发时晚到的旧结果不得覆盖新结果。
     /// 读写在主线程，经 @State 存储，跨任务捕获比较的是最新值。
     @State private var renderSequence = 0
-
-    /// 缺省快照工作区模型当前状态。文档或根文件夹一切换即退出预览、本视图销毁
-    /// 重建，存续期间两值不变，快照安全；测试可显式传参。
-    @MainActor
-    init(
-        text: String,
-        background: Color,
-        brandSkinEnabled: Bool,
-        documentURL: URL? = nil,
-        rootURL: URL? = nil
-    ) {
-        self.text = text
-        self.background = background
-        self.brandSkinEnabled = brandSkinEnabled
-        let model = WorkspaceModel.shared
-        self.documentURL = documentURL ?? model.documentURL
-        self.rootURL = rootURL ?? model.roots.first?.url
-    }
 
     var body: some View {
         ScrollView {
