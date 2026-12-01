@@ -2,11 +2,6 @@ import AppKit
 import CodeEditSourceEditor
 import SwiftUI
 
-/// COORD: repo://Folbi/EditorThemes.swift
-/// INPUT: 编辑器主题偏好、外观模式、有效色彩方案与 `BrandPalette`
-/// OUTPUT: Default、GitHub、Solarized 明暗主题，以及奶油色固定 Folbi 主题
-/// POS: 只拥有编辑器颜色映射；不拥有主题偏好、文档内容或编辑缓冲区
-/// TEST: repo://FolbiTests/EditorThemesTests.swift
 enum EditorThemeName: String, CaseIterable, Identifiable {
     case `default` = "Default"
     case github = "GitHub"
@@ -16,10 +11,6 @@ enum EditorThemeName: String, CaseIterable, Identifiable {
 }
 
 enum EditorThemes {
-    /// IN: 用户主题偏好、唯一外观模式与当前有效色彩方案。
-    /// OUT: 奶油色返回固定 Folbi 主题；其他外观返回用户主题的明暗映射。
-    /// INVARIANT: 外观投影只裁决实际主题，不修改用户主题偏好。
-    /// TEST: repo://FolbiTests/EditorThemesTests.swift
     static func effectiveTheme(
         selected name: EditorThemeName,
         appearanceMode: AppearanceMode,

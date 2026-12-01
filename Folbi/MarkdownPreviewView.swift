@@ -35,7 +35,6 @@ enum MarkdownPreviewability {
 /// 图片（#16）：imageBaseURL = 当前文档 URL，相对路径按文档所在目录解析；
 /// 加载走 PreviewImageProvider——本地限根文件夹边界内（fail closed 占位），
 /// 远程 http(s) 由 MarkdownUI 默认网络加载；相对文件链接不做 app 内跳转（死点击已知）。
-/// 品牌皮肤只替换 MarkdownUI 主题与承载表面；内容源和渲染时机不变。
 struct MarkdownPreviewView: View {
     private struct RenderChunk: Identifiable {
         let id: UUID
@@ -44,9 +43,7 @@ struct MarkdownPreviewView: View {
 
     /// 内容源 = 编辑缓冲区文本。
     let text: String
-    /// 页面背景：原生外观取编辑器主题背景；品牌皮肤固定使用正常表面。
     let background: Color
-    /// `AppearanceMode` 的只读投影，不持有第二份外观状态。
     let brandSkinEnabled: Bool
     /// 图片解析基准（#16）：相对路径以其所在目录为基准（GitHub 惯例）。
     let documentURL: URL?
@@ -58,7 +55,6 @@ struct MarkdownPreviewView: View {
     /// 读写在主线程，经 @State 存储，跨任务捕获比较的是最新值。
     @State private var renderSequence = 0
 
-    /// ContentView 调用点不传 documentURL/rootURL：
     /// 缺省快照工作区模型当前状态。文档或根文件夹一切换即退出预览、本视图销毁
     /// 重建，存续期间两值不变，快照安全；测试可显式传参。
     @MainActor
@@ -82,8 +78,6 @@ struct MarkdownPreviewView: View {
             if let chunks {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(chunks) { chunk in
-                        // 原生外观保持 .gitHub；品牌皮肤只换语义颜色。BackgroundColor(nil)
-                        // 清掉主题页面底色，页面背景统一由本视图承载。
                         Markdown(chunk.text, imageBaseURL: documentURL)
                             .markdownTheme(brandSkinEnabled ? .folbi : .gitHub)
                             .markdownImageProvider(PreviewImageProvider(documentURL: documentURL, rootURL: rootURL))

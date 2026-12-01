@@ -1,10 +1,5 @@
 import SwiftUI
 
-/// COORD: repo://Folbi/BrandPalette.swift
-/// INPUT: ticket #50 已确认色板；repo://docs/adr/0004-folbi-cream-brand-skin.md
-/// OUTPUT: Folbi 奶油色品牌皮肤的 canonical 语义颜色
-/// POS: 只拥有品牌颜色，不拥有外观选择、内容状态或语义状态颜色
-/// TEST: app build；颜色值由已确认视觉基线做手工设计 QA
 enum BrandPalette {
     static let window = color(0xEEDFCC)
     static let surface = color(0xFFF9EF)

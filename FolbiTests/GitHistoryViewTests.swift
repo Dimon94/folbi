@@ -3,8 +3,6 @@ import SwiftUI
 import XCTest
 @testable import Folbi
 
-/// 历史视图模块测试锚点：品牌选择与差异表面、统一单列内联差异行解析与列表选中绑定。
-/// 三栏布局的完整视觉打磨走 app build / 手工 smoke（沿历史视图模块的既有验证面）。
 final class GitHistoryViewTests: XCTestCase {
     @MainActor
     func testCreamDiffUsesBrandSurfaceForHunkAndContextGutter() throws {

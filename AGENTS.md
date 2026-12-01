@@ -80,7 +80,7 @@
 
 <layer_contracts>
 合同分 L1-L6，逐层披露。变更命中哪层更新哪层，未命中不动。
-落点：L1 = repo://docs/architecture/current-system-map.md；L2 = 最近的模块 AGENTS.md；L3 = 核心文件头部注释块；L4-L6 = 代码内注释块。
+L3 文件职责查模块地图，L4–L6 的行为、参数和过程约束查实现与测试。遗留注释块逐步清理；提交门禁 `tools/comment-lint/pre-commit` 按暂存区拒绝新增或改写的普通注释。
 规则、读写触发与模板见 repo://docs/agents/layer-contracts.md；改目标、结构、模块职责、公开导出、CLI/API/schema、状态写入或关键流程前必读。
 删除或移动文件时，更新最近的模块地图。
 新增 AGENTS.md 时，同目录创建 CLAUDE.md，内容只写 @AGENTS.md。
@@ -120,6 +120,34 @@ Standards 轴先审 Coding，再审 Architecture。Spec 轴独立核对需求。
 只报告能由代码、测试、运行证据或合同证明的问题。
 测试与审查规范见 repo://docs/agents/quality-standards.md。触发：新增、修改或删除测试，评估覆盖面，代码审查、重构、自检或发现坏味道。测试变更完整应用第 6 节；审查完成第 7 节。
 </review_standard>
+
+<principle_index>
+原则叶子是用户级 Skill（principle-*，存在性由 tools/check-skills.sh 按本节检查），命中触发时先完整读叶子再动手。完整入口是用户级 Skill dimon-mode（仅显式调用）。
+- principle-model-the-domain：写有状态逻辑；新需求要给分支链再加一支或加一个要同步的标志位。
+- principle-redesign-from-first-principles：把新需求接进现有设计。
+- principle-foundational-thinking：写逻辑前定核心类型和数据结构；排脚手架与功能的顺序。
+- principle-exhaust-the-design-space：没有先例的交互或架构决定；做 2-3 个形状不同的原型并排比，再定；已有模式和 bug 修复不适用。
+- principle-experience-first：产品、体验或功能范围取舍；选用户体验，少做做好；下一个维护者也是用户。
+- principle-boundary-discipline：写校验、错误处理或框架适配；外部输入在边界校验一次，内部信任已校验的类型。
+- principle-type-system-discipline：设计类型或审函数签名；让非法状态写不出来。
+- principle-make-operations-idempotent：设计会崩溃、重启或重试的命令、步骤和循环。
+- principle-fix-root-causes：调试；要用防护挡住症状前。
+- principle-attack-the-premise：共享同一前提的两次修复栽在同一关口；先写下并验证前提，再写下一个修复。
+- principle-separate-before-serializing-shared-state：多个并发方可能写同一个文件、分支、键或状态对象。
+- principle-migrate-callers-then-delete-legacy-apis：引入新的内部 API，旧调用方还在。
+- principle-laziness-protocol：重构、评估 diff 大小，或想加抽象、分层、层层传参。
+- principle-subtract-before-you-add：安排新增、重构或重写的顺序。
+- principle-minimize-reader-load：审阅或整理难追的代码；想加一层或一个状态前。
+- principle-guard-the-context-window：大输出、长文件、反复读或扇出规划；大块交给子代理，主线只留摘要；子代理在当前任务的树里跑，同一时刻一个写者。
+- principle-test-behavior-not-implementation：写、改或保留一条测试。
+- principle-prove-it-works：宣告完成前。
+- principle-sequence-verifiable-units：多步工作、批量改动或排提交顺序；先交付可端到端验证的最小切片，每步检查绿了再走。
+- principle-explain-the-number：测量前，以及信任、报告或依据一个测出来的数字行动前。
+- principle-outcome-oriented-execution：计划好的重写或迁移；中间可以坏，终点全量验证。
+- principle-build-the-lever：非琐碎的编辑、迁移、分析或验证，准备手工逐处做时。
+- principle-encode-lessons-in-structure：第二次写同一条指令，或同一个纠正反复出现。
+- principle-never-block-on-the-human：想问“要不要做 X”，而 X 是可逆的。
+</principle_index>
 
 <principles>
 用最小充分方案完成当前任务：不能证明必要的设计不做，不能证明必要的测试不加。

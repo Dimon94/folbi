@@ -3,14 +3,12 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 图片面板（spec #25 §3/§4/§5、GLOSSARY.md「图片面板」）。
 ///
 /// 内容源为图片文件本身，不是编辑缓冲区的投影。白名单与像素上限由 `ImageOpenPolicy`（#26）拥有，
 /// 本面板复用其判定，不复制阈值。超限与解码失败面板内占位、不回滚文件树选中。
 /// 显示路径按内容类型分流：GIF 由 `AnimatedImageView`（NSImageView 包装）按帧时长播放（#28）；
 /// 其余格式恒走 ImageIO 降采样（WWDC18-219 配方，repo://docs/research/2026-08-24-image-decoding-facts.md §3.1），
 /// 不做全尺寸解码上屏。外部改动不自动刷新，重新选中即最新（既有 FSEvents 行为不扩展）。
-/// 品牌皮肤只改变面板承载表面；图片像素与解码路径保持不变。
 struct ImagePanel: View {
     let url: URL
     let brandSkinEnabled: Bool

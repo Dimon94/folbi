@@ -2,8 +2,6 @@ import AppKit
 import SwiftUI
 
 // COORD: repo://Folbi/GitHistoryView.swift
-// INPUT: GitHistoryModel 的只读可观察状态，以及 AppearanceMode 的品牌皮肤投影。
-// OUTPUT: 三栏历史视图（HSplitView：提交列表｜变更文件｜差异）、List 原生选中联动、品牌表面、占位与错误呈现。
 // POS: 历史视图模块；只读 GitHistoryModel，不写 .git 或工作区。剪贴板写入只来自右键菜单动作。
 // TEST: repo://FolbiTests/GitHistoryViewTests.swift
 
@@ -41,8 +39,6 @@ struct HistoryColumnPlaceholder: View {
     }
 }
 
-/// macOS 原生 List 不读取 SwiftUI tint 作为行选中底色；只在品牌皮肤下关闭原生高亮，
-/// 由行背景覆盖品牌选择色。List 的选择、键盘导航与辅助功能仍由系统承担。
 private struct HistoryListSelectionBackground: NSViewRepresentable {
     let isSelected: Bool
     let usesBrandSkin: Bool

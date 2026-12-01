@@ -5,7 +5,6 @@ import Foundation
 // OUTPUT: 标准化 MRU 路径列表、菜单条目投影及其持久读写。
 // POS: WorkspaceModel 的确定性列表规则和 UserDefaults 薄壳，不负责打开文件夹。
 // TEST: repo://FolbiTests/RecentFoldersTests.swift
-// PROTOCOL: 路径格式、上限或持久键变化时同步 spec #38、GLOSSARY.md 与系统地图。
 struct RecentFolderList: Equatable {
     static let maximumCount = 10
 

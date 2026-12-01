@@ -3,11 +3,6 @@ import CodeEditSourceEditor
 import Combine
 import SwiftUI
 
-// COORD: repo://Folbi/ContentView.swift
-// INPUT: `WorkspaceModel` 的内容状态、`AppearanceMode`、两张空态角色图和 Reduce Motion
-// OUTPUT: 窗口布局、历史覆盖与内容恢复、空态一次性进入动效与用户动作
-// POS: 只拥有视图层状态；不拥有工作区、外观选择或磁盘状态
-// TEST: repo://FolbiTests/EmptyStateEntrancePolicyTests.swift；repo://docs/qa/2026-08-30-brand-upgrade-smoke.md
 
 struct EmptyStateEntrancePolicy {
     private var hasConsumedEntry = false
@@ -53,8 +48,6 @@ struct ContentView: View {
             .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color.clear)
         } detail: {
             Group {
-                // 内容分流（ADR 0001 决策 3）：历史模式覆盖当前内容；退出后恢复图片、文档或空态。
-                // WorkspaceModel 继续持有图片/文档互斥不变量；历史模式只属于 ContentView。
                 if let documentURL = model.documentURL {
                     ZStack {
                         VStack(spacing: 0) {
