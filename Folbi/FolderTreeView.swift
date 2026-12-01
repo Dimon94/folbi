@@ -48,7 +48,7 @@ struct FolderTreeView: NSViewRepresentable {
         scrollView.drawsBackground = false
         context.coordinator.outlineView = outlineView
         context.coordinator.update(
-            root: model.roots.first,
+            roots: model.roots,
             revision: model.treeRevision,
             selectedURL: model.treeSelectionURL,
             usesBrandSkin: appearanceMode.usesBrandSkin
@@ -62,7 +62,7 @@ struct FolderTreeView: NSViewRepresentable {
             ? NSColor(BrandPalette.layeredSurface)
             : .controlBackgroundColor
         context.coordinator.update(
-            root: model.roots.first,
+            roots: model.roots,
             revision: model.treeRevision,
             selectedURL: model.treeSelectionURL,
             usesBrandSkin: appearanceMode.usesBrandSkin
@@ -72,9 +72,8 @@ struct FolderTreeView: NSViewRepresentable {
     final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         var model: WorkspaceModel
         weak var outlineView: NSOutlineView?
-        private var root: FileNode?
+        private var roots: [FileNode] = []
         private var lastRevision = -1
-        private var lastRootPath: String?
         private var isSynchronizingSelection = false
         private var usesBrandSkin = false
 
@@ -82,23 +81,24 @@ struct FolderTreeView: NSViewRepresentable {
             self.model = model
         }
 
-        func update(root: FileNode?, revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
-            self.root = root
-            let rootPath = root?.url.path
-            if revision != lastRevision || rootPath != lastRootPath || usesBrandSkin != self.usesBrandSkin {
+        func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
+            let rootsChanged = roots != self.roots
+            if rootsChanged || revision != lastRevision || usesBrandSkin != self.usesBrandSkin {
+                self.roots = roots
                 lastRevision = revision
-                lastRootPath = rootPath
                 self.usesBrandSkin = usesBrandSkin
+                isSynchronizingSelection = true
                 outlineView?.reloadData()
-                if let root {
+                for root in roots {
                     outlineView?.expandItem(root)
                 }
+                isSynchronizingSelection = false
             }
             synchronizeSelection(to: selectedURL)
         }
 
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-            if item == nil { return root == nil ? 0 : 1 }
+            if item == nil { return roots.count }
             guard let node = item as? FileNode, node.isDirectory else { return 0 }
             do {
                 return try node.loadChildren().count
@@ -109,7 +109,7 @@ struct FolderTreeView: NSViewRepresentable {
         }
 
         func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-            if item == nil { return root as Any }
+            if item == nil { return roots[index] }
             guard let node = item as? FileNode else { return NSObject() }
             do {
                 return try node.loadChildren()[index]

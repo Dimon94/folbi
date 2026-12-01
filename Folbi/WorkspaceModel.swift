@@ -7,6 +7,8 @@ enum FolbiError: Error, Equatable, LocalizedError {
     case fileTooLarge(maximumBytes: Int)
     case invalidItemName
     case itemAlreadyExists
+    case invalidRootFolder(URL)
+    case overlappingRootFolder(URL)
     case notRegularFile
     case notUTF8
 
@@ -18,6 +20,10 @@ enum FolbiError: Error, Equatable, LocalizedError {
             return "名称不能为空、不能是 . 或 ..，也不能包含路径分隔符。"
         case .itemAlreadyExists:
             return "同名文件或文件夹已经存在。"
+        case .invalidRootFolder(let url):
+            return "“\(url.path)”不是可用的文件夹。请选择一个存在的文件夹。"
+        case .overlappingRootFolder(let url):
+            return "所选文件夹与侧边栏中的“\(url.path)”互相包含。请选择一个独立的文件夹。"
         case .notRegularFile:
             return "首版只支持普通文本文件。"
         case .notUTF8:
@@ -182,15 +188,19 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func chooseFolder() {
+        guard let url = chooseDirectory(title: "选择根文件夹", prompt: "打开") else { return }
+        openRootFolder(url)
+    }
+
+    private func chooseDirectory(title: String, prompt: String) -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "选择根文件夹"
-        panel.prompt = "打开"
+        panel.title = title
+        panel.prompt = prompt
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        openRootFolder(url)
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     /// IN: URL 可指向候选根文件夹；调用前由本方法统一处理未保存修改确认。
@@ -212,21 +222,45 @@ final class WorkspaceModel: ObservableObject {
         gitHistory = GitHistoryModel(rootFolderURL: root.url)
         treeSelectionURL = root.url
         clearDocument()
-        treeRevision += 1
-        watcher.start(rootURL: root.url) { [weak self] in
-            self?.handleFileSystemChange()
-        }
-        recentFolders.record(root.url)
-        recentFoldersStore.save(recentFolders)
+        recordRecentFolder(root.url)
         return true
     }
 
     @discardableResult
     func addRootFolder(_ url: URL, presentsError: Bool = true) -> Bool {
-        false
+        guard url.isFileURL, Self.isExistingDirectory(url) else {
+            if presentsError {
+                presentError(FolbiError.invalidRootFolder(url), title: "无法添加文件夹")
+            }
+            return false
+        }
+
+        let root = FileNode(url: url.resolvingSymlinksInPath(), isDirectory: true)
+        let components = root.url.pathComponents
+        for existingRoot in roots {
+            let existingComponents = existingRoot.url.resolvingSymlinksInPath().pathComponents
+            if components == existingComponents {
+                treeSelectionURL = existingRoot.url
+                return false
+            }
+            if components.starts(with: existingComponents) || existingComponents.starts(with: components) {
+                if presentsError {
+                    presentError(FolbiError.overlappingRootFolder(existingRoot.url), title: "无法添加文件夹")
+                }
+                return false
+            }
+        }
+
+        replaceRoots(with: roots + [root])
+        treeSelectionURL = root.url
+        recordRecentFolder(root.url)
+        return true
     }
 
-    func chooseFolderToAdd() {}
+    func chooseFolderToAdd() {
+        guard let url = chooseDirectory(title: "添加文件夹到侧边栏", prompt: "添加") else { return }
+        addRootFolder(url)
+    }
 
     @discardableResult
     func removeRootFolder(_ url: URL) -> Bool {
@@ -239,6 +273,15 @@ final class WorkspaceModel: ObservableObject {
 
     private func replaceRoots(with newRoots: [FileNode]) {
         roots = newRoots
+        treeRevision += 1
+        watcher.start(rootURLs: newRoots.map(\.url)) { [weak self] in
+            self?.handleFileSystemChange()
+        }
+    }
+
+    private func recordRecentFolder(_ url: URL) {
+        recentFolders.record(url)
+        recentFoldersStore.save(recentFolders)
     }
 
     /// IN: 最近文件夹列表中的路径（File 菜单「打开最近」点选入口，spec #38 §5/§6）。
@@ -546,11 +589,17 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func handleFileSystemChange() {
-        do {
-            try roots.first?.refreshLoadedSubtree()
+        var didRefreshTree = false
+        for root in roots {
+            do {
+                try root.refreshLoadedSubtree()
+                didRefreshTree = true
+            } catch {
+                continue
+            }
+        }
+        if didRefreshTree {
             treeRevision += 1
-        } catch {
-            // The next explicit expansion reports the exact inaccessible directory.
         }
 
         guard let documentURL else { return }
@@ -577,8 +626,9 @@ private final class FSEventsWatcher {
         stop()
     }
 
-    func start(rootURL: URL, handler: @escaping () -> Void) {
+    func start(rootURLs: [URL], handler: @escaping () -> Void) {
         stop()
+        guard !rootURLs.isEmpty else { return }
         self.handler = handler
 
         var context = FSEventStreamContext(
@@ -600,7 +650,7 @@ private final class FSEventsWatcher {
             kCFAllocatorDefault,
             callback,
             &context,
-            [rootURL.path] as CFArray,
+            rootURLs.map(\.path) as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             0.25,
             flags

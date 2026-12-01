@@ -82,6 +82,10 @@ private struct FolbiCommands: Commands {
             }
             .keyboardShortcut("o", modifiers: .command)
 
+            Button("添加文件夹到侧边栏…") {
+                model.chooseFolderToAdd()
+            }
+
             // 「打开最近」子菜单：条目与置灰由工作区模型发布状态驱动，无第二真相源（spec #38 §5）。
             Menu("打开最近") {
                 ForEach(model.recentFolders.menuItems) { folder in

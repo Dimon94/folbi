@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class MultiRootScenarioTests: XCTestCase {
-    func testS1AddsRootWithoutInterruptingEditingAndRestoresBothRoots() throws {
+    func testS1AddsRootWithoutInterruptingEditing() throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
@@ -23,7 +23,17 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTAssertEqual(model.documentURL, document)
         XCTAssertEqual(model.text, "尚未保存")
         XCTAssertTrue(model.isDirty)
+        XCTAssertEqual(model.treeSelectionURL, b)
         XCTAssertEqual(model.recentFolders.paths.first, b.path)
+    }
+
+    func testS1RestoresBothRootsAfterRelaunch() throws {
+        let fixture = try makeFixture()
+        let a = try fixture.folder("A")
+        let b = try fixture.folder("B")
+        let model = fixture.makeModel()
+        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        XCTAssertTrue(model.addRootFolder(b, presentsError: false))
         let restored = fixture.makeModel()
         restored.restoreRootFoldersAtLaunch()
         XCTAssertEqual(restored.roots.map(\.url), [a, b])
@@ -33,6 +43,7 @@ final class MultiRootScenarioTests: XCTestCase {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let subfolder = try fixture.folder("A/sub")
+        let file = try fixture.file("file.txt", in: a)
         let model = fixture.makeModel()
         XCTAssertTrue(model.openRootFolder(a, presentsError: false))
         let recentBefore = model.recentFolders
@@ -42,6 +53,8 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTAssertEqual(model.treeSelectionURL, a, "S2：重复添加应选中侧边栏中已有的根 A")
         XCTAssertFalse(model.addRootFolder(subfolder, presentsError: false))
         XCTAssertFalse(model.addRootFolder(fixture.directory, presentsError: false))
+        XCTAssertFalse(model.addRootFolder(file, presentsError: false))
+        XCTAssertEqual(model.treeSelectionURL, a)
         XCTAssertEqual(model.roots.map(\.url), [a])
         XCTAssertEqual(model.recentFolders, recentBefore)
     }
@@ -168,22 +181,24 @@ final class MultiRootScenarioTests: XCTestCase {
         let b = try fixture.folder("B")
         let model = fixture.makeModel()
         XCTAssertTrue(model.openRootFolder(a, presentsError: false))
-        model.addRootFolder(b, presentsError: false)
         let coordinator = FolderTreeView.Coordinator(model: model)
         let outline = NSOutlineView()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("File"))
         outline.addTableColumn(column)
         outline.outlineTableColumn = column
         outline.dataSource = coordinator
+        outline.delegate = coordinator
         coordinator.outlineView = outline
-        coordinator.update(root: model.roots.first, revision: model.treeRevision,
+        coordinator.update(roots: model.roots, revision: model.treeRevision,
+                           selectedURL: model.treeSelectionURL, usesBrandSkin: false)
+        XCTAssertTrue(model.addRootFolder(b, presentsError: false))
+        coordinator.update(roots: model.roots, revision: model.treeRevision,
                            selectedURL: model.treeSelectionURL, usesBrandSkin: false)
         guard coordinator.outlineView(outline, numberOfChildrenOfItem: nil) == 2 else {
             return XCTFail("S10：数据源应显示可展开的第二个根 B")
         }
         let secondRoot = try XCTUnwrap(coordinator.outlineView(outline, child: 1, ofItem: nil) as? FileNode)
         XCTAssertEqual(secondRoot.url, b)
-        outline.expandItem(secondRoot)
         XCTAssertTrue(outline.isItemExpanded(secondRoot))
         XCTAssertEqual(coordinator.outlineView(outline, numberOfChildrenOfItem: secondRoot), 0)
         let newFile = try fixture.file("new.txt", in: b)
@@ -202,17 +217,16 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTFail("S10：FSEvents 应让已展开的根 B 列出 new.txt")
     }
 
-    func testS11OutlineDataSourceAndRootOnlyRemoveMenu() throws {
+    func testS11OutlineDataSourceListsEveryRoot() throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
-        let child = try fixture.file("b.txt", in: b)
         let model = fixture.makeModel()
         XCTAssertTrue(model.openRootFolder(a, presentsError: false))
-        model.addRootFolder(b, presentsError: false)
+        XCTAssertTrue(model.addRootFolder(b, presentsError: false))
         let coordinator = FolderTreeView.Coordinator(model: model)
         let outline = NSOutlineView()
-        coordinator.update(root: model.roots.first, revision: model.treeRevision,
+        coordinator.update(roots: model.roots, revision: model.treeRevision,
                            selectedURL: model.treeSelectionURL, usesBrandSkin: false)
 
         guard coordinator.outlineView(outline, numberOfChildrenOfItem: nil) == 2 else {
@@ -220,6 +234,21 @@ final class MultiRootScenarioTests: XCTestCase {
         }
         let nodes = try (0..<2).map { try XCTUnwrap(coordinator.outlineView(outline, child: $0, ofItem: nil) as? FileNode) }
         XCTAssertEqual(nodes.map(\.url), [a, b])
+    }
+
+    func testS11RootOnlyRemoveMenu() throws {
+        let fixture = try makeFixture()
+        let a = try fixture.folder("A")
+        let b = try fixture.folder("B")
+        let child = try fixture.file("b.txt", in: b)
+        let model = fixture.makeModel()
+        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        XCTAssertTrue(model.addRootFolder(b, presentsError: false))
+        let coordinator = FolderTreeView.Coordinator(model: model)
+        let outline = NSOutlineView()
+        coordinator.update(roots: model.roots, revision: model.treeRevision,
+                           selectedURL: model.treeSelectionURL, usesBrandSkin: false)
+        let nodes = try (0..<2).map { try XCTUnwrap(coordinator.outlineView(outline, child: $0, ofItem: nil) as? FileNode) }
         for root in nodes {
             XCTAssertNotNil(coordinator.contextMenu(for: root).item(withTitle: "从侧边栏移除"))
         }
