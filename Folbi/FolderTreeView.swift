@@ -177,7 +177,17 @@ struct FolderTreeView: NSViewRepresentable {
             menu.addItem(menuItem("复制绝对路径", action: #selector(copyAbsolutePath(_:)), node: node))
             menu.addItem(menuItem("复制相对路径", action: #selector(copyRelativePath(_:)), node: node))
             menu.addItem(menuItem("在 Finder 中显示", action: #selector(revealInFinder(_:)), node: node))
+            if roots.contains(node) {
+                menu.addItem(.separator())
+                menu.addItem(menuItem("从侧边栏移除", action: #selector(removeRootFolder(_:)), node: node))
+            }
             return menu
+        }
+
+        @MainActor @objc private func removeRootFolder(_ sender: NSMenuItem) {
+            if let node = sender.representedObject as? FileNode {
+                model.removeRootFolder(node.url)
+            }
         }
 
         @MainActor @objc private func createFile(_ sender: NSMenuItem) {

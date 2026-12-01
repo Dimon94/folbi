@@ -264,7 +264,23 @@ final class WorkspaceModel: ObservableObject {
 
     @discardableResult
     func removeRootFolder(_ url: URL) -> Bool {
-        false
+        let rootURL = url.standardizedFileURL
+        guard let rootIndex = roots.firstIndex(where: { $0.url == rootURL }) else { return false }
+
+        let rootComponents = rootURL.pathComponents
+        let currentContentURL = documentURL ?? currentImageURL
+        if currentContentURL?.pathComponents.starts(with: rootComponents) == true {
+            guard confirmCanAbandonCurrentDocument() else { return false }
+            clearDocument()
+        }
+
+        if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
+            treeSelectionURL = nil
+        }
+        var remainingRoots = roots
+        remainingRoots.remove(at: rootIndex)
+        replaceRoots(with: remainingRoots)
+        return true
     }
 
     func root(containing url: URL) -> FileNode? {
