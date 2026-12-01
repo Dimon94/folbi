@@ -1,3 +1,6 @@
+import AppKit
+import Combine
+import SwiftUI
 import XCTest
 @testable import Folbi
 
@@ -31,6 +34,74 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertThrowsError(try DocumentIO.validateNewItemName("../secret"))
         XCTAssertThrowsError(try DocumentIO.validateNewItemName("a/b"))
         XCTAssertNoThrow(try DocumentIO.validateNewItemName("notes.md"))
+    }
+
+    @MainActor
+    func testAutomaticSaveKeepsBothEditsWhenDiskChangesBeforeTheWatcherReportsIt() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("notes.md")
+        try "# Original\n".write(to: file, atomically: true, encoding: .utf8)
+        let model = WorkspaceModel()
+        XCTAssertTrue(model.openDocument(at: file))
+
+        let conflict = expectation(description: "自动保存发现外部修改")
+        let observation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
+            if hasConflict { conflict.fulfill() }
+        }
+        model.text = "# Local edit\n"
+        try "# External edit\n".write(to: file, atomically: true, encoding: .utf8)
+
+        await fulfillment(of: [conflict], timeout: 2)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# External edit\n")
+        XCTAssertEqual(model.text, "# Local edit\n")
+        XCTAssertTrue(model.isDirty)
+        withExtendedLifetime(observation) {}
+    }
+
+    @MainActor
+    func testEditorSavesCommittedInputWithoutSavingMarkedText() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("notes.md")
+        let original = "# 笔记\n"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        XCTAssertTrue(model.openDocument(at: file))
+
+        let window = NSWindow(contentViewController: NSHostingController(rootView: ContentView(model: model)))
+        defer { window.orderOut(nil) }
+        window.setContentSize(NSSize(width: 800, height: 600))
+        window.orderFront(nil)
+        let contentView = try XCTUnwrap(window.contentView)
+        contentView.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(findEditor(in: contentView))
+        let input = try XCTUnwrap(editor as? NSTextInputClient)
+        editor.setAccessibilitySelectedTextRange(NSRange(location: original.utf16.count, length: 0))
+        let selection = NSRange(location: NSNotFound, length: 0)
+
+        input.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: selection)
+        let unexpectedWrite = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: file, encoding: .utf8)) != original
+        }, object: nil)
+        unexpectedWrite.isInverted = true
+        await fulfillment(of: [unexpectedWrite], timeout: 0.9)
+
+        input.insertText("你", replacementRange: selection)
+        let committedWrite = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: file, encoding: .utf8)) == "# 笔记\n你"
+        }, object: nil)
+        await fulfillment(of: [committedWrite], timeout: 2)
+    }
+
+    @MainActor
+    private func findEditor(in view: NSView) -> NSView? {
+        if view is NSTextInputClient, view.accessibilityRole() == .textArea { return view }
+        for subview in view.subviews {
+            if let editor = findEditor(in: subview) { return editor }
+        }
+        return nil
     }
 
     private func makeTemporaryDirectory() throws -> URL {

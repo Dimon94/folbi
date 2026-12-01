@@ -59,11 +59,13 @@ enum DocumentIO {
 struct FileFingerprint: Equatable {
     let modificationDate: Date?
     let fileSize: Int?
+    let fileNumber: UInt64?
 
     init(url: URL) throws {
-        let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-        modificationDate = values.contentModificationDate
-        fileSize = values.fileSize
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        modificationDate = attributes[.modificationDate] as? Date
+        fileSize = (attributes[.size] as? NSNumber)?.intValue
+        fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
     }
 }
 
@@ -145,17 +147,20 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var treeRevision = 0
     @Published var treeSelectionURL: URL?
     @Published private(set) var documentURL: URL?
+    @Published private(set) var documentRevision = 0
     // 当前图片（spec #25 §1、ADR 0001 决策 2）：与 documentURL 互斥的选中图片。
     // 互斥只由集中的打开/清空方法维持——openImage 置值前先 clearDocument，
     // loadDocument/clearDocument 反向清空；视图照读，不投影为局部枚举。
     @Published private(set) var currentImageURL: URL?
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
+    @Published private(set) var automaticSaveError: String?
     @Published var selectedTheme = EditorThemeName.default
     @Published var text = "" {
         didSet {
             guard !isApplyingDiskContent else { return }
             isDirty = text != savedText
+            scheduleAutomaticSave()
         }
     }
 
@@ -165,6 +170,7 @@ final class WorkspaceModel: ObservableObject {
 
     private var savedText = ""
     private var fingerprint: FileFingerprint?
+    private var pendingAutomaticSave: Task<Void, Never>?
     private var isApplyingDiskContent = false
     private var hasAttemptedLaunchRestoration = false
     private let recentFoldersStore: RecentFoldersStore
@@ -299,8 +305,9 @@ final class WorkspaceModel: ObservableObject {
 
     @discardableResult
     func save() -> Bool {
-        guard let documentURL else { return true }
-        if hasExternalConflict {
+        cancelAutomaticSave()
+        guard isDirty, let documentURL else { return true }
+        if detectExternalConflict(at: documentURL) {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "磁盘内容已经变化"
@@ -326,11 +333,7 @@ final class WorkspaceModel: ObservableObject {
         }
 
         do {
-            try Data(text.utf8).write(to: documentURL, options: .atomic)
-            savedText = text
-            isDirty = false
-            hasExternalConflict = false
-            fingerprint = try FileFingerprint(url: documentURL)
+            try writeDocument(at: documentURL)
             return true
         } catch {
             presentError(error, title: "保存失败")
@@ -340,6 +343,8 @@ final class WorkspaceModel: ObservableObject {
 
     func confirmCanAbandonCurrentDocument() -> Bool {
         guard isDirty else { return true }
+        if pendingAutomaticSave != nil, saveAutomatically() { return true }
+
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "保存对“\(documentDisplayName)”的修改吗？"
@@ -429,20 +434,71 @@ final class WorkspaceModel: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
+    private func scheduleAutomaticSave() {
+        cancelAutomaticSave()
+        guard isDirty, !hasExternalConflict else { return }
+
+        pendingAutomaticSave = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            _ = self?.saveAutomatically()
+        }
+    }
+
+    private func cancelAutomaticSave() {
+        pendingAutomaticSave?.cancel()
+        pendingAutomaticSave = nil
+    }
+
+    private func saveAutomatically() -> Bool {
+        cancelAutomaticSave()
+        guard isDirty, let documentURL, !detectExternalConflict(at: documentURL) else { return false }
+        do {
+            try writeDocument(at: documentURL)
+            return true
+        } catch {
+            automaticSaveError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func detectExternalConflict(at url: URL) -> Bool {
+        if (try? FileFingerprint(url: url)) != fingerprint {
+            hasExternalConflict = true
+        }
+        return hasExternalConflict
+    }
+
+    private func writeDocument(at url: URL) throws {
+        try Data(text.utf8).write(to: url, options: .atomic)
+        fingerprint = try FileFingerprint(url: url)
+        savedText = text
+        isDirty = false
+        hasExternalConflict = false
+        automaticSaveError = nil
+    }
+
     private func loadDocument(at url: URL) throws {
+        let loadedFingerprint = try FileFingerprint(url: url)
         let loadedText = try DocumentIO.readUTF8Text(at: url)
+        cancelAutomaticSave()
+        if documentURL != url || text != loadedText {
+            documentRevision += 1
+        }
         isApplyingDiskContent = true
         text = loadedText
         isApplyingDiskContent = false
         savedText = loadedText
         documentURL = url
         currentImageURL = nil
-        fingerprint = try FileFingerprint(url: url)
+        fingerprint = loadedFingerprint
         isDirty = false
         hasExternalConflict = false
+        automaticSaveError = nil
     }
 
     private func clearDocument() {
+        cancelAutomaticSave()
         isApplyingDiskContent = true
         text = ""
         isApplyingDiskContent = false
@@ -452,6 +508,7 @@ final class WorkspaceModel: ObservableObject {
         fingerprint = nil
         isDirty = false
         hasExternalConflict = false
+        automaticSaveError = nil
     }
 
     private func directoryForNewItem(from selectedURL: URL, rootURL: URL) -> URL {

@@ -61,7 +61,7 @@ struct ContentView: View {
                             ZStack {
                                 // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
                                 EditorPane(model: model, documentURL: documentURL)
-                                    .id(documentURL)
+                                    .id(model.documentRevision)
                                     .opacity(isPreviewing ? 0 : 1)
                                     .allowsHitTesting(!isPreviewing)
                                     .accessibilityHidden(isPreviewing)
@@ -283,8 +283,14 @@ private struct DocumentStatusBar: View {
                 Label("磁盘内容已变化", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
             } else if model.isDirty {
-                Text("未保存")
-                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                if let error = model.automaticSaveError {
+                    Label("自动保存失败", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .help("\(error) 按 ⌘S 手动保存。")
+                } else {
+                    Text("未保存")
+                        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                }
             }
         }
         .font(.caption)
@@ -300,19 +306,35 @@ private struct EditorPane: View {
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
     @State private var editorState = SourceEditorState()
+    @State private var editorInput = EditorInput()
 
     var body: some View {
         SourceEditor(
-            $model.text,
+            committedText,
             language: .detectLanguageFrom(
                 url: documentURL,
                 prefixBuffer: String(model.text.prefix(1_024)),
                 suffixBuffer: String(model.text.suffix(1_024))
             ),
             configuration: configuration,
-            state: $editorState
+            state: $editorState,
+            coordinators: [editorInput]
         )
         .accessibilityLabel("\(model.documentDisplayName) 编辑器")
+    }
+
+    private var committedText: Binding<String> {
+        let revision = model.documentRevision
+        return Binding(get: { model.text }, set: { _ in
+            DispatchQueue.main.async {
+                guard model.documentURL == documentURL, model.documentRevision == revision,
+                      let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
+                let text = textView.string
+                if model.text != text {
+                    model.text = text
+                }
+            }
+        })
     }
 
     private var configuration: SourceEditorConfiguration {
@@ -340,5 +362,17 @@ private struct EditorPane: View {
                 showFoldingRibbon: false
             )
         )
+    }
+}
+
+private final class EditorInput: TextViewCoordinator {
+    private(set) weak var controller: TextViewController?
+
+    func prepareCoordinator(controller: TextViewController) {
+        self.controller = controller
+    }
+
+    func destroy() {
+        controller = nil
     }
 }
