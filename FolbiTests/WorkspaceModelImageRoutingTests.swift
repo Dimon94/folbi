@@ -3,31 +3,35 @@ import XCTest
 
 @MainActor
 final class WorkspaceModelImageRoutingTests: XCTestCase {
-    func testSelectingImageSetsCurrentImageAndClearsDocument() {
+    func testSelectingImageSetsCurrentImageAndClearsDocument() async {
         let model = WorkspaceModel()
-        XCTAssertTrue(model.openFile(at: fixtureURL("png-no-extension")))
+        let opened = await model.openFile(at: fixtureURL("png-no-extension"))
+        XCTAssertTrue(opened)
         XCTAssertEqual(model.currentContent, .image(fixtureURL("png-no-extension").standardizedFileURL))
         XCTAssertNil(model.documentURL)
     }
 
-    func testOverLimitImageStillRoutesToImageNotDocument() {
+    func testOverLimitImageStillRoutesToImageNotDocument() async {
         // 超限是可显示图片选中态，占位由面板承担；不落文本路径。
         let model = WorkspaceModel()
-        XCTAssertTrue(model.openFile(at: fixtureURL("over-limit.png")))
+        let opened = await model.openFile(at: fixtureURL("over-limit.png"))
+        XCTAssertTrue(opened)
         XCTAssertEqual(model.currentContent, .image(fixtureURL("over-limit.png").standardizedFileURL))
         XCTAssertNil(model.documentURL)
     }
 
-    func testSelectingTextSetsDocumentAndClearsImage() {
+    func testSelectingTextSetsDocumentAndClearsImage() async {
         let model = WorkspaceModel()
-        XCTAssertTrue(model.openFile(at: fixtureURL("png-no-extension")))
-        XCTAssertTrue(model.openFile(at: fixtureURL("notes.webp")))
+        let openedImage = await model.openFile(at: fixtureURL("png-no-extension"))
+        XCTAssertTrue(openedImage)
+        let openedText = await model.openFile(at: fixtureURL("notes.webp"))
+        XCTAssertTrue(openedText)
         XCTAssertEqual(model.documentURL, fixtureURL("notes.webp").standardizedFileURL)
         XCTAssertEqual(model.currentContent, .document(fixtureURL("notes.webp").standardizedFileURL))
     }
 
-    func testOpeningPDFSymlinkToExecutableCommandIsRejected() throws {
-        let (root, model, cleanup) = try makeTemporaryWorkspace()
+    func testOpeningPDFSymlinkToExecutableCommandIsRejected() async throws {
+        let (root, model, cleanup) = try await makeTemporaryWorkspace()
         defer { cleanup() }
 
         let hiddenDir = root.appendingPathComponent(".hidden", isDirectory: true)
@@ -40,12 +44,13 @@ final class WorkspaceModelImageRoutingTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: commandURL)
 
         XCTAssertNil(FilePreviewFormat(fileURL: symlinkURL))
-        XCTAssertFalse(model.openFile(at: symlinkURL, presentsError: false))
+        let opened = await model.openFile(at: symlinkURL, presentsError: false)
+        XCTAssertFalse(opened)
         XCTAssertNil(model.currentContent)
     }
 
-    func testOpeningSymlinkAndFileOutsideWorkspaceRootIsRejected() throws {
-        let (root, model, cleanup) = try makeTemporaryWorkspace()
+    func testOpeningSymlinkAndFileOutsideWorkspaceRootIsRejected() async throws {
+        let (root, model, cleanup) = try await makeTemporaryWorkspace()
         defer { cleanup() }
 
         let outsideDir = FileManager.default.temporaryDirectory
@@ -60,15 +65,17 @@ final class WorkspaceModelImageRoutingTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: outsidePDF)
 
         XCTAssertNil(FilePreviewFormat(fileURL: symlinkURL))
-        XCTAssertFalse(model.openFile(at: symlinkURL, presentsError: false))
+        let openedSymlink = await model.openFile(at: symlinkURL, presentsError: false)
+        XCTAssertFalse(openedSymlink)
         XCTAssertNil(model.currentContent)
 
-        XCTAssertFalse(model.openFile(at: outsidePDF, presentsError: false))
+        let openedOutside = await model.openFile(at: outsidePDF, presentsError: false)
+        XCTAssertFalse(openedOutside)
         XCTAssertNil(model.currentContent)
     }
 
-    func testOpeningBrokenSymlinkAndBundleSymlinksAreRejected() throws {
-        let (root, model, cleanup) = try makeTemporaryWorkspace()
+    func testOpeningBrokenSymlinkAndBundleSymlinksAreRejected() async throws {
+        let (root, model, cleanup) = try await makeTemporaryWorkspace()
         defer { cleanup() }
 
         let brokenLink = root.appendingPathComponent("broken.pdf")
@@ -86,32 +93,35 @@ final class WorkspaceModelImageRoutingTests: XCTestCase {
 
         for candidate in [brokenLink, pdfBundleLink, docxBundleLink] {
             XCTAssertNil(FilePreviewFormat(fileURL: candidate))
-            XCTAssertFalse(model.openFile(at: candidate, presentsError: false))
+            let opened = await model.openFile(at: candidate, presentsError: false)
+            XCTAssertFalse(opened)
             XCTAssertNil(model.currentContent)
         }
     }
 
-    func testOpeningRegularPDFInWorkspaceRoutesToReadOnlyPreview() throws {
-        let (root, model, cleanup) = try makeTemporaryWorkspace()
+    func testOpeningRegularPDFInWorkspaceRoutesToReadOnlyPreview() async throws {
+        let (root, model, cleanup) = try await makeTemporaryWorkspace()
         defer { cleanup() }
 
         let pdfURL = root.appendingPathComponent("reference.pdf")
         try FileManager.default.copyItem(at: previewFixtureURL("reference.pdf"), to: pdfURL)
 
         XCTAssertEqual(FilePreviewFormat(fileURL: pdfURL), .pdf)
-        XCTAssertTrue(model.openFile(at: pdfURL, presentsError: false))
+        let opened = await model.openFile(at: pdfURL, presentsError: false)
+        XCTAssertTrue(opened)
         XCTAssertEqual(model.currentContent, .readOnlyPreview(pdfURL.standardizedFileURL, .pdf))
         XCTAssertNil(model.documentURL)
     }
 
-    private func makeTemporaryWorkspace() throws -> (URL, WorkspaceModel, () -> Void) {
+    private func makeTemporaryWorkspace() async throws -> (URL, WorkspaceModel, () -> Void) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         let suiteName = "WorkspaceModelImageRoutingTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
-        XCTAssertTrue(model.openRootFolder(root, presentsError: false))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
         return (root, model, {
             try? FileManager.default.removeItem(at: root)
             defaults.removePersistentDomain(forName: suiteName)

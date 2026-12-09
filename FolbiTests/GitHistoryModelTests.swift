@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class GitHistoryModelTests: XCTestCase {
-    func testWorkspaceRebuildsGitHistoryForRepositoryAndClearsItForNonRepository() throws {
+    func testWorkspaceRebuildsGitHistoryForRepositoryAndClearsItForNonRepository() async throws {
         let repository = try GitTestSupport.makeRepository()
         let nonRepository = try GitTestSupport.makeTemporaryDirectory()
         defer {
@@ -18,11 +18,11 @@ final class GitHistoryModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
 
-        model.openRootFolder(child)
+        await model.openRootFolder(child)
         XCTAssertEqual(model.roots.map(\.url), [child.standardizedFileURL])
         XCTAssertEqual(model.gitHistory?.repositoryURL, repository.standardizedFileURL)
 
-        model.openRootFolder(nonRepository)
+        await model.openRootFolder(nonRepository)
         XCTAssertEqual(model.roots.map(\.url), [nonRepository.standardizedFileURL])
         XCTAssertNil(model.gitHistory)
     }

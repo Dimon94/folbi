@@ -66,7 +66,7 @@ enum DocumentIO {
     }
 }
 
-struct FileFingerprint: Equatable {
+struct FileFingerprint: Equatable, Sendable {
     let modificationDate: Date?
     let fileSize: Int?
     let fileNumber: UInt64?
@@ -201,22 +201,36 @@ final class WorkspaceModel: ObservableObject {
         documentURL?.lastPathComponent ?? "未选择文件"
     }
 
+    var hasActiveWrite: Bool {
+        inFlightWriteTask != nil
+    }
+
     private var savedText = ""
     private var fingerprint: FileFingerprint?
     private var pendingAutomaticSave: Task<Void, Never>?
+    private var inFlightWriteTask: Task<Void, Never>?
+    private var pendingLoadTask: Task<DocumentLoadResult, Error>?
+    private var loadGeneration: UInt64 = 0
     private var isApplyingDiskContent = false
     private var hasAttemptedLaunchRestoration = false
     private let recentFoldersStore: RecentFoldersStore
+    private let documentIO: DocumentIOActor
     private let watcher = FSEventsWatcher()
 
-    init(recentFoldersStore: RecentFoldersStore = RecentFoldersStore()) {
+    init(
+        recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
+        documentIODelay: Duration? = nil
+    ) {
         self.recentFoldersStore = recentFoldersStore
+        self.documentIO = DocumentIOActor(testDelay: documentIODelay)
         recentFolders = recentFoldersStore.load()
     }
 
     func chooseFolder() {
         guard let url = chooseDirectory(title: "选择根文件夹", prompt: "打开") else { return }
-        openRootFolder(url)
+        Task {
+            await openRootFolder(url)
+        }
     }
 
     private func chooseDirectory(title: String, prompt: String) -> URL? {
@@ -235,8 +249,8 @@ final class WorkspaceModel: ObservableObject {
     /// PARAM: presentsError 为 false 时只抑制无效目录弹框，供启动恢复静默失败使用。
     /// FAIL: 用户取消或目标不是目录时返回 false，且不改变最近文件夹。
     @discardableResult
-    func openRootFolder(_ url: URL, presentsError: Bool = true) -> Bool {
-        guard confirmCanAbandonCurrentDocument() else { return false }
+    func openRootFolder(_ url: URL, presentsError: Bool = true) async -> Bool {
+        guard await confirmCanAbandonCurrentDocument() else { return false }
         guard Self.isExistingDirectory(url) else {
             if presentsError {
                 presentError(FolbiError.notRegularFile, title: "无法打开文件夹")
@@ -289,16 +303,17 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func removeRootFolder(_ url: URL) -> Bool {
+    func removeRootFolder(_ url: URL) async -> Bool {
         let rootURL = url.standardizedFileURL
-        guard let rootIndex = roots.firstIndex(where: { $0.url == rootURL }) else { return false }
+        guard roots.contains(where: { $0.url == rootURL }) else { return false }
 
         let rootComponents = rootURL.pathComponents
         if currentContent?.url.pathComponents.starts(with: rootComponents) == true {
-            guard confirmCanAbandonCurrentDocument() else { return false }
+            guard await confirmCanAbandonCurrentDocument() else { return false }
             resetContent()
         }
 
+        guard let rootIndex = roots.firstIndex(where: { $0.url == rootURL }) else { return false }
         if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
             treeSelectionURL = nil
         }
@@ -348,7 +363,7 @@ final class WorkspaceModel: ObservableObject {
     /// PARAM: presentsError 为 false 时只抑制失效弹框，供测试与静默场景使用。
     /// NOTE: 先判失效再进入打开链路，失效条目不触发未保存修改确认；
     ///      确认停留期间路径失效的，openRootFolder 弹框后在此补做移除。
-    func openRecentFolder(at path: String, presentsError: Bool = true) {
+    func openRecentFolder(at path: String, presentsError: Bool = true) async {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         guard Self.isExistingDirectory(url) else {
             if presentsError {
@@ -358,7 +373,8 @@ final class WorkspaceModel: ObservableObject {
             recentFoldersStore.save(recentFolders)
             return
         }
-        guard !openRootFolder(url, presentsError: presentsError), !Self.isExistingDirectory(url) else { return }
+        let opened = await openRootFolder(url, presentsError: presentsError)
+        guard !opened, !Self.isExistingDirectory(url) else { return }
         recentFolders.remove(url)
         recentFoldersStore.save(recentFolders)
     }
@@ -369,7 +385,7 @@ final class WorkspaceModel: ObservableObject {
         recentFoldersStore.save(recentFolders)
     }
 
-    func restoreRootFoldersAtLaunch() {
+    func restoreRootFoldersAtLaunch() async {
         guard !hasAttemptedLaunchRestoration else { return }
         hasAttemptedLaunchRestoration = true
         guard roots.isEmpty else { return }
@@ -388,13 +404,14 @@ final class WorkspaceModel: ObservableObject {
         guard let path = recentFolders.paths.first else { return }
 
         let url = URL(fileURLWithPath: path, isDirectory: true)
-        guard !openRootFolder(url, presentsError: false) else { return }
+        let opened = await openRootFolder(url, presentsError: false)
+        guard !opened else { return }
         recentFolders.remove(url)
         recentFoldersStore.save(recentFolders)
     }
 
     @discardableResult
-    func openFile(at url: URL, presentsError: Bool = true) -> Bool {
+    func openFile(at url: URL, presentsError: Bool = true) async -> Bool {
         let standardizedURL = url.standardizedFileURL
         do {
             try validateOpenableFile(at: standardizedURL)
@@ -408,10 +425,13 @@ final class WorkspaceModel: ObservableObject {
         let content = WorkspaceContent(fileURL: standardizedURL)
         switch content {
         case .document(let url):
-            return openDocument(at: url, presentsError: presentsError)
+            return await openDocument(at: url, presentsError: presentsError)
         case .image, .readOnlyPreview:
-            guard currentContent != content else { return true }
-            guard confirmCanAbandonCurrentDocument() else { return false }
+            if currentContent == content {
+                cancelPendingLoad()
+                return true
+            }
+            guard await confirmCanAbandonCurrentDocument() else { return false }
             resetContent(to: content)
             treeSelectionURL = content.url
             return true
@@ -419,16 +439,22 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openDocument(at url: URL, presentsError: Bool = true) -> Bool {
+    func openDocument(at url: URL, presentsError: Bool = true) async -> Bool {
         let standardizedURL = url.standardizedFileURL
-        guard standardizedURL != documentURL else { return true }
-        guard confirmCanAbandonCurrentDocument() else { return false }
+        if standardizedURL == documentURL {
+            cancelPendingLoad()
+            return true
+        }
+        guard await confirmCanAbandonCurrentDocument() else { return false }
 
         do {
             try validateOpenableFile(at: standardizedURL)
-            try loadDocument(at: standardizedURL)
+            let applied = try await loadDocument(at: standardizedURL)
+            guard applied else { return false }
             treeSelectionURL = standardizedURL
             return true
+        } catch is CancellationError {
+            return false
         } catch {
             if presentsError {
                 presentError(error, title: "无法打开文件")
@@ -462,10 +488,13 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func save() -> Bool {
+    func save() async -> Bool {
         cancelAutomaticSave()
+        if let activeWrite = inFlightWriteTask {
+            await activeWrite.value
+        }
         guard isDirty, let documentURL else { return true }
-        if detectExternalConflict(at: documentURL) {
+        if await detectExternalConflict(at: documentURL) {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "磁盘内容已经变化"
@@ -479,7 +508,7 @@ final class WorkspaceModel: ObservableObject {
                 break
             case .alertSecondButtonReturn:
                 do {
-                    try loadDocument(at: documentURL)
+                    _ = try await loadDocument(at: documentURL)
                     return true
                 } catch {
                     presentError(error, title: "重新载入失败")
@@ -491,7 +520,7 @@ final class WorkspaceModel: ObservableObject {
         }
 
         do {
-            try writeDocument(at: documentURL)
+            try await writeDocument(at: documentURL)
             return true
         } catch {
             presentError(error, title: "保存失败")
@@ -499,9 +528,15 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func confirmCanAbandonCurrentDocument() -> Bool {
+    func confirmCanAbandonCurrentDocument() async -> Bool {
+        if let activeWrite = inFlightWriteTask {
+            await activeWrite.value
+        }
+        while isDirty, pendingAutomaticSave != nil {
+            let saved = await saveAutomatically()
+            if !saved { break }
+        }
         guard isDirty else { return true }
-        if pendingAutomaticSave != nil, saveAutomatically() { return true }
 
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -513,7 +548,7 @@ final class WorkspaceModel: ObservableObject {
 
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            return save()
+            return await save()
         case .alertSecondButtonReturn:
             return true
         default:
@@ -545,7 +580,9 @@ final class WorkspaceModel: ObservableObject {
             if isDirectory {
                 treeSelectionURL = newURL
             } else {
-                _ = openFile(at: newURL)
+                Task {
+                    _ = await openFile(at: newURL)
+                }
             }
         } catch {
             presentError(error, title: isDirectory ? "无法新建文件夹" : "无法新建文件")
@@ -624,8 +661,9 @@ final class WorkspaceModel: ObservableObject {
 
         pendingAutomaticSave = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled else { return }
-            _ = self?.saveAutomatically()
+            guard !Task.isCancelled, let self else { return }
+            self.pendingAutomaticSave = nil
+            _ = await self.saveAutomatically()
         }
     }
 
@@ -634,53 +672,158 @@ final class WorkspaceModel: ObservableObject {
         pendingAutomaticSave = nil
     }
 
-    private func saveAutomatically() -> Bool {
-        cancelAutomaticSave()
-        guard isDirty, let documentURL, !detectExternalConflict(at: documentURL) else { return false }
-        do {
-            try writeDocument(at: documentURL)
-            return true
-        } catch {
-            automaticSaveError = error.localizedDescription
-            return false
-        }
+    private func cancelPendingLoad() {
+        loadGeneration &+= 1
+        pendingLoadTask?.cancel()
+        pendingLoadTask = nil
     }
 
-    private func detectExternalConflict(at url: URL) -> Bool {
-        if (try? FileFingerprint(url: url)) != fingerprint {
+    private func saveAutomatically() async -> Bool {
+        cancelAutomaticSave()
+        if let activeWrite = inFlightWriteTask {
+            await activeWrite.value
+        }
+        guard isDirty, let url = documentURL, !hasExternalConflict else { return false }
+        let textSnapshot = text
+        let expectedFingerprint = fingerprint
+        let writeTask = Task<Bool, Never> {
+            do {
+                let result = try await documentIO.writeIfUnchanged(
+                    text: textSnapshot,
+                    to: url,
+                    expectedFingerprint: expectedFingerprint
+                )
+                switch result {
+                case .written(let updatedFingerprint):
+                    finishSuccessfulWrite(
+                        url: url,
+                        textSnapshot: textSnapshot,
+                        updatedFingerprint: updatedFingerprint
+                    )
+                    return true
+                case .conflict:
+                    if documentURL == url {
+                        hasExternalConflict = true
+                    }
+                    return false
+                }
+            } catch {
+                if documentURL == url {
+                    automaticSaveError = error.localizedDescription
+                }
+                return false
+            }
+        }
+        let trackedTask = Task<Void, Never> {
+            _ = await writeTask.value
+        }
+        inFlightWriteTask = trackedTask
+        let succeeded = await writeTask.value
+        if inFlightWriteTask == trackedTask {
+            inFlightWriteTask = nil
+        }
+        return succeeded
+    }
+
+    private func detectExternalConflict(at url: URL) async -> Bool {
+        let currentFingerprint = try? await documentIO.fingerprint(at: url)
+        guard documentURL == url else { return false }
+        if currentFingerprint != fingerprint {
             hasExternalConflict = true
         }
         return hasExternalConflict
     }
 
-    private func writeDocument(at url: URL) throws {
-        try Data(text.utf8).write(to: url, options: .atomic)
-        fingerprint = try FileFingerprint(url: url)
-        savedText = text
-        isDirty = false
-        hasExternalConflict = false
-        automaticSaveError = nil
+    private func writeDocument(at url: URL) async throws {
+        let textSnapshot = text
+        let writeTask = Task<Void, Error> {
+            let updatedFingerprint = try await documentIO.write(text: textSnapshot, to: url)
+            finishSuccessfulWrite(
+                url: url,
+                textSnapshot: textSnapshot,
+                updatedFingerprint: updatedFingerprint
+            )
+        }
+        let trackedTask = Task<Void, Never> {
+            _ = try? await writeTask.value
+        }
+        inFlightWriteTask = trackedTask
+        do {
+            try await writeTask.value
+            if inFlightWriteTask == trackedTask {
+                inFlightWriteTask = nil
+            }
+        } catch {
+            if inFlightWriteTask == trackedTask {
+                inFlightWriteTask = nil
+            }
+            throw error
+        }
     }
 
-    private func loadDocument(at url: URL) throws {
-        let loadedFingerprint = try FileFingerprint(url: url)
-        let loadedText = try DocumentIO.readUTF8Text(at: url)
+    private func finishSuccessfulWrite(url: URL, textSnapshot: String, updatedFingerprint: FileFingerprint) {
+        guard documentURL == url else { return }
+        fingerprint = updatedFingerprint
+        savedText = textSnapshot
+        isDirty = text != savedText
+        hasExternalConflict = false
+        automaticSaveError = nil
+        if isDirty {
+            scheduleAutomaticSave()
+        }
+    }
+
+    private func loadDocument(at url: URL, requiresCleanMatchingDocument: Bool = false) async throws -> Bool {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        pendingLoadTask?.cancel()
+        let task = Task { [documentIO] in
+            try await documentIO.load(at: url)
+        }
+        pendingLoadTask = task
+        let loaded: DocumentLoadResult
+        do {
+            loaded = try await task.value
+        } catch is CancellationError {
+            if loadGeneration == generation {
+                pendingLoadTask = nil
+            }
+            return false
+        } catch {
+            if loadGeneration == generation {
+                pendingLoadTask = nil
+            }
+            throw error
+        }
+        if loadGeneration == generation {
+            pendingLoadTask = nil
+        }
+        guard !Task.isCancelled, loadGeneration == generation else { return false }
+        if requiresCleanMatchingDocument {
+            guard documentURL == url else { return false }
+            if isDirty {
+                hasExternalConflict = true
+                return false
+            }
+        }
         cancelAutomaticSave()
-        if documentURL != url || text != loadedText {
+        if documentURL != url || text != loaded.text {
             documentRevision += 1
         }
         isApplyingDiskContent = true
-        text = loadedText
+        text = loaded.text
         isApplyingDiskContent = false
-        savedText = loadedText
+        savedText = loaded.text
         currentContent = .document(url)
-        fingerprint = loadedFingerprint
+        fingerprint = loaded.fingerprint
         isDirty = false
         hasExternalConflict = false
         automaticSaveError = nil
+        return true
     }
 
     private func resetContent(to content: WorkspaceContent? = nil) {
+        cancelPendingLoad()
         cancelAutomaticSave()
         isApplyingDiskContent = true
         text = ""
@@ -713,16 +856,29 @@ final class WorkspaceModel: ObservableObject {
         refreshFileTree(changes, watchedURLs: watchedURLs)
 
         guard let documentURL else { return }
+        Task { [weak self] in
+            await self?.reconcileExternalDocumentChange(at: documentURL)
+        }
+    }
+
+    private func reconcileExternalDocumentChange(at url: URL) async {
+        if let activeWrite = inFlightWriteTask {
+            await activeWrite.value
+        }
+        guard documentURL == url else { return }
         do {
-            let currentFingerprint = try FileFingerprint(url: documentURL)
+            let currentFingerprint = try await documentIO.fingerprint(at: url)
+            guard documentURL == url else { return }
             guard currentFingerprint != fingerprint else { return }
             if isDirty {
                 hasExternalConflict = true
             } else {
-                try loadDocument(at: documentURL)
+                _ = try await loadDocument(at: url, requiresCleanMatchingDocument: true)
             }
         } catch {
-            hasExternalConflict = true
+            if documentURL == url {
+                hasExternalConflict = true
+            }
         }
     }
 
@@ -868,5 +1024,63 @@ private final class FSEventsWatcher {
                 self?.handler?(changes)
             }
         }
+    }
+}
+
+private struct DocumentLoadResult: Sendable {
+    let text: String
+    let fingerprint: FileFingerprint
+}
+
+private enum ConditionalWriteResult: Sendable {
+    case written(FileFingerprint)
+    case conflict
+}
+
+private actor DocumentIOActor {
+    private let testDelay: Duration?
+
+    init(testDelay: Duration? = nil) {
+        self.testDelay = testDelay
+    }
+
+    func fingerprint(at url: URL) throws -> FileFingerprint {
+        try FileFingerprint(url: url)
+    }
+
+    func load(at url: URL, maximumBytes: Int = DocumentIO.maximumDocumentBytes) async throws -> DocumentLoadResult {
+        if let testDelay {
+            try await Task.sleep(for: testDelay)
+        }
+        try Task.checkCancellation()
+        let loadedFingerprint = try FileFingerprint(url: url)
+        let loadedText = try DocumentIO.readUTF8Text(at: url, maximumBytes: maximumBytes)
+        try Task.checkCancellation()
+        return DocumentLoadResult(text: loadedText, fingerprint: loadedFingerprint)
+    }
+
+    func write(text: String, to url: URL) async throws -> FileFingerprint {
+        if let testDelay {
+            try? await Task.sleep(for: testDelay)
+        }
+        try Data(text.utf8).write(to: url, options: .atomic)
+        return try FileFingerprint(url: url)
+    }
+
+    func writeIfUnchanged(
+        text: String,
+        to url: URL,
+        expectedFingerprint: FileFingerprint?
+    ) async throws -> ConditionalWriteResult {
+        if let testDelay {
+            try? await Task.sleep(for: testDelay)
+        }
+        let currentFingerprint = try? FileFingerprint(url: url)
+        guard currentFingerprint == expectedFingerprint else {
+            return .conflict
+        }
+        try Data(text.utf8).write(to: url, options: .atomic)
+        let updatedFingerprint = try FileFingerprint(url: url)
+        return .written(updatedFingerprint)
     }
 }

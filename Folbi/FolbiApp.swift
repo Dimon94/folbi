@@ -48,8 +48,26 @@ struct WindowSurfaceBridge: NSViewRepresentable {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        WorkspaceModel.shared.confirmCanAbandonCurrentDocument() ? .terminateNow : .terminateCancel
+        handleTermination(for: WorkspaceModel.shared) { shouldTerminate in
+            sender.reply(toApplicationShouldTerminate: shouldTerminate)
+        }
+    }
+
+    @MainActor
+    func handleTermination(
+        for model: WorkspaceModel,
+        reply: @escaping @MainActor (Bool) -> Void
+    ) -> NSApplication.TerminateReply {
+        guard model.isDirty || model.hasActiveWrite else {
+            return .terminateNow
+        }
+        Task { @MainActor in
+            let shouldTerminate = await model.confirmCanAbandonCurrentDocument()
+            reply(shouldTerminate)
+        }
+        return .terminateLater
     }
 }
 
@@ -90,7 +108,9 @@ private struct FolbiCommands: Commands {
             Menu("打开最近") {
                 ForEach(model.recentFolders.menuItems) { folder in
                     Button(folder.displayName) {
-                        model.openRecentFolder(at: folder.path)
+                        Task {
+                            await model.openRecentFolder(at: folder.path)
+                        }
                     }
                     .help(folder.path)
                 }
@@ -120,7 +140,9 @@ private struct FolbiCommands: Commands {
 
         CommandGroup(replacing: .saveItem) {
             Button("保存") {
-                _ = model.save()
+                Task {
+                    _ = await model.save()
+                }
             }
             .keyboardShortcut("s", modifiers: .command)
             .disabled(model.documentURL == nil || !model.isDirty)
