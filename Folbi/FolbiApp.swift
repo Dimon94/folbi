@@ -60,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for model: WorkspaceModel,
         reply: @escaping @MainActor (Bool) -> Void
     ) -> NSApplication.TerminateReply {
-        guard model.isDirty || model.hasActiveWrite else {
+        guard model.hasUnresolvedDocumentChanges || model.hasActiveWrite else {
             return .terminateNow
         }
         Task { @MainActor in
@@ -145,7 +145,7 @@ private struct FolbiCommands: Commands {
                 }
             }
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(model.documentURL == nil || !model.isDirty)
+            .disabled(!model.canSave)
         }
     }
 }
