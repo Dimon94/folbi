@@ -114,6 +114,8 @@ struct FolderTreeView: NSViewRepresentable {
         weak var outlineView: NSOutlineView?
         private var roots: [FileNode] = []
         private var lastRevision = -1
+        private var lastSelectedURL: URL?
+        private var hasSynchronizedSelection = false
         private var isSynchronizingSelection = false
         private var usesBrandSkin = false
         private var selectionTask: Task<Void, Never>?
@@ -154,6 +156,7 @@ struct FolderTreeView: NSViewRepresentable {
             let rootsChanged = roots != self.roots
             let skinChanged = usesBrandSkin != self.usesBrandSkin
             let revisionChanged = revision != lastRevision
+            let treeChanged = rootsChanged || skinChanged || revisionChanged
             if rootsChanged || skinChanged {
                 self.roots = roots
                 lastRevision = revision
@@ -171,7 +174,9 @@ struct FolderTreeView: NSViewRepresentable {
                     performTargetedReload(for: nodes)
                 }
             }
-            synchronizeSelection(to: selectedURL)
+            if treeChanged || !hasSynchronizedSelection || selectedURL != lastSelectedURL || !outlineViewMatchesSelection(selectedURL) {
+                synchronizeSelection(to: selectedURL)
+            }
         }
 
         private func flushDeferredUpdateIfNeeded() {
@@ -529,8 +534,23 @@ struct FolderTreeView: NSViewRepresentable {
             }
         }
 
+        private func outlineViewMatchesSelection(_ url: URL?) -> Bool {
+            guard let outlineView else { return true }
+            guard let url else {
+                return outlineView.selectedRowIndexes.isEmpty
+            }
+            let selectedRow = outlineView.selectedRow
+            guard selectedRow >= 0, outlineView.selectedRowIndexes.count == 1 else {
+                return false
+            }
+            return (outlineView.item(atRow: selectedRow) as? FileNode)?.url == url
+        }
+
         private func synchronizeSelection(to url: URL?) {
+            lastSelectedURL = url
+            hasSynchronizedSelection = true
             guard let outlineView else { return }
+            guard !outlineViewMatchesSelection(url) else { return }
             var row = findRow(for: url, in: outlineView)
             if row == nil, let url {
                 expandAncestorsIfNeeded(for: url)

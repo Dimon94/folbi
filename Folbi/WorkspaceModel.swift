@@ -189,6 +189,23 @@ struct TreeUpdate: Equatable {
     let kind: Kind
 }
 
+@propertyWrapper
+struct UnobservedPublished<Value> {
+    private let subject: CurrentValueSubject<Value, Never>
+    let projectedValue: AnyPublisher<Value, Never>
+
+    init(wrappedValue: Value) {
+        let subject = CurrentValueSubject<Value, Never>(wrappedValue)
+        self.subject = subject
+        self.projectedValue = subject.eraseToAnyPublisher()
+    }
+
+    var wrappedValue: Value {
+        get { subject.value }
+        nonmutating set { subject.send(newValue) }
+    }
+}
+
 @MainActor
 final class WorkspaceModel: ObservableObject {
     static let shared = WorkspaceModel()
@@ -210,10 +227,13 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var hasExternalConflict = false
     @Published private(set) var automaticSaveError: String?
     @Published var selectedTheme = EditorThemeName.default
-    @Published var text = "" {
+    @UnobservedPublished var text = "" {
         didSet {
             guard !isApplyingDiskContent else { return }
-            isDirty = text != savedText
+            let nextDirty = text.utf8.count != savedText.utf8.count || text != savedText
+            if isDirty != nextDirty {
+                isDirty = nextDirty
+            }
             scheduleAutomaticSave()
         }
     }
@@ -1274,7 +1294,10 @@ final class WorkspaceModel: ObservableObject {
         guard documentURL == url else { return }
         fingerprint = updatedFingerprint
         savedText = textSnapshot
-        isDirty = text != savedText
+        let nextDirty = text.utf8.count != savedText.utf8.count || text != savedText
+        if isDirty != nextDirty {
+            isDirty = nextDirty
+        }
         hasExternalConflict = false
         automaticSaveError = nil
         if isDirty {

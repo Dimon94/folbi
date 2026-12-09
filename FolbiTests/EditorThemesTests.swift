@@ -32,6 +32,30 @@ final class EditorThemesTests: XCTestCase {
         XCTAssertEqual(relaunchedModel.selectedTheme, .default)
     }
 
+    func testThemesReuseCachedColorInstancesAcrossCalls() {
+        for name in EditorThemeName.allCases {
+            for scheme in [ColorScheme.light, ColorScheme.dark] {
+                let first = EditorThemes.theme(name, colorScheme: scheme)
+                let second = EditorThemes.theme(name, colorScheme: scheme)
+                XCTAssertTrue(first.background === second.background)
+                XCTAssertTrue(first.text.color === second.text.color)
+            }
+        }
+
+        let firstFolbi = EditorThemes.effectiveTheme(
+            selected: .default,
+            appearanceMode: .folbiCream,
+            colorScheme: .light
+        )
+        let secondFolbi = EditorThemes.effectiveTheme(
+            selected: .solarized,
+            appearanceMode: .folbiCream,
+            colorScheme: .dark
+        )
+        XCTAssertTrue(firstFolbi.background === secondFolbi.background)
+        XCTAssertTrue(firstFolbi.text.color === secondFolbi.text.color)
+    }
+
     func testFolbiCreamThemeMapsBrandColorsPairingsAndFontFlags() {
         let syntaxOrange = srgbColor(0xA95300)
 

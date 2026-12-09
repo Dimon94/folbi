@@ -1,4 +1,5 @@
 import AppKit
+import CodeEditLanguages
 import CodeEditSourceEditor
 import Combine
 import SwiftUI
@@ -497,14 +498,15 @@ private struct EditorPane: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var editorState = SourceEditorState()
     @State private var editorInput = EditorInput()
+    @State private var languageCache = DetectedLanguageCache()
 
     var body: some View {
         SourceEditor(
             committedText,
-            language: .detectLanguageFrom(
-                url: documentURL,
-                prefixBuffer: String(model.text.prefix(1_024)),
-                suffixBuffer: String(model.text.suffix(1_024))
+            language: languageCache.language(
+                for: documentURL,
+                revision: model.documentRevision,
+                text: { model.text }
             ),
             configuration: configuration,
             state: $editorState,
@@ -520,7 +522,7 @@ private struct EditorPane: View {
                 guard isEditable, model.documentURL == documentURL, model.documentRevision == revision,
                       let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
                 let text = textView.string
-                if model.text != text {
+                if model.text.utf8.count != text.utf8.count || model.text != text {
                     model.text = text
                 }
             }
@@ -552,6 +554,30 @@ private struct EditorPane: View {
                 showFoldingRibbon: false
             )
         )
+    }
+}
+
+private final class DetectedLanguageCache {
+    private var cachedKey: (URL, Int)?
+    private var cachedLanguage: CodeLanguage?
+
+    func language(
+        for documentURL: URL,
+        revision: Int,
+        text: () -> String
+    ) -> CodeLanguage {
+        if let cachedKey, cachedKey.0 == documentURL, cachedKey.1 == revision, let cachedLanguage {
+            return cachedLanguage
+        }
+        let content = text()
+        let detected = CodeLanguage.detectLanguageFrom(
+            url: documentURL,
+            prefixBuffer: String(content.prefix(1_024)),
+            suffixBuffer: String(content.suffix(1_024))
+        )
+        cachedKey = (documentURL, revision)
+        cachedLanguage = detected
+        return detected
     }
 }
 
