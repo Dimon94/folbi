@@ -36,8 +36,7 @@ enum InlineDiffParser {
     ///      hunk 头无法解析时行号为 nil。
     /// TEST: repo://FolbiTests/GitHistoryViewTests.swift
     static func rows(from patchText: String) -> [InlineDiffRow] {
-        var lines = patchText.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.last?.isEmpty == true { lines.removeLast() }
+        let lines = splitLines(from: patchText)
 
         var rows: [InlineDiffRow] = []
         rows.reserveCapacity(lines.count)
@@ -100,6 +99,34 @@ enum InlineDiffParser {
         return rows
     }
 
+    static func hunkText(forRowID rowID: Int, in patchText: String) -> String? {
+        guard rowID >= 0 else { return nil }
+        let lines = splitLines(from: patchText)
+        guard let firstHunkIndex = lines.firstIndex(where: { $0.hasPrefix("@@") }) else {
+            return nil
+        }
+        let targetIndex = firstHunkIndex + rowID
+        guard targetIndex < lines.count else { return nil }
+
+        var hunkStart = targetIndex
+        while hunkStart > firstHunkIndex && !lines[hunkStart].hasPrefix("@@") {
+            hunkStart -= 1
+        }
+
+        var hunkEnd = targetIndex + 1
+        while hunkEnd < lines.count && !lines[hunkEnd].hasPrefix("@@") {
+            hunkEnd += 1
+        }
+
+        return lines[hunkStart..<hunkEnd].joined(separator: "\n")
+    }
+
+    private static func splitLines(from patchText: String) -> [Substring] {
+        var lines = patchText.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        return lines
+    }
+
     /// 从 hunk 头解析两侧起始行号：「@@ -旧起点[,行数] +新起点[,行数] @@」，行数可省略。
     /// 无法解析返回双 nil，该 hunk 的行 gutter 留空。
     private static func hunkStartLines(of header: Substring) -> (old: Int?, new: Int?) {
@@ -130,8 +157,23 @@ struct InlineDiffView: View, Equatable {
 struct InlineDiffPalette: Equatable {
     let appearanceMode: AppearanceMode
     let colorScheme: ColorScheme
+    let surfaceTheme: SurfaceTheme
 
-    var usesBrandSkin: Bool { appearanceMode.usesBrandSkin }
+    init(
+        appearanceMode: AppearanceMode,
+        colorScheme: ColorScheme,
+        surfaceTheme: SurfaceTheme? = nil
+    ) {
+        self.appearanceMode = appearanceMode
+        self.colorScheme = colorScheme
+        self.surfaceTheme = surfaceTheme ?? SurfaceTheme.resolve(
+            appearanceMode: appearanceMode,
+            selectedTheme: .default,
+            colorScheme: colorScheme
+        )
+    }
+
+    var usesBrandSkin: Bool { surfaceTheme.isBrandSkin }
 
     var effectiveAppearance: NSAppearance? {
         switch appearanceMode {
@@ -145,35 +187,35 @@ struct InlineDiffPalette: Equatable {
     }
 
     var background: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.surface) : .textBackgroundColor
+        usesBrandSkin ? NSColor(surfaceTheme.primarySurface) : .textBackgroundColor
     }
 
     var gutterBackground: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.layeredSurface) : NSColor.secondaryLabelColor.withAlphaComponent(0.08)
+        usesBrandSkin ? NSColor(surfaceTheme.layeredSurface) : NSColor.secondaryLabelColor.withAlphaComponent(0.08)
     }
 
     var hunkBackground: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.layeredSurface) : .controlBackgroundColor
+        usesBrandSkin ? NSColor(surfaceTheme.layeredSurface) : .controlBackgroundColor
     }
 
     var dividerColor: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.divider) : .separatorColor
+        usesBrandSkin ? NSColor(surfaceTheme.divider) : .separatorColor
     }
 
     var primaryText: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.primaryText) : .labelColor
+        usesBrandSkin ? NSColor(surfaceTheme.primaryText) : .labelColor
     }
 
     var secondaryText: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.secondaryText) : .secondaryLabelColor
+        usesBrandSkin ? NSColor(surfaceTheme.secondaryText) : .secondaryLabelColor
     }
 
     var tertiaryText: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.secondaryText).withAlphaComponent(0.75) : .tertiaryLabelColor
+        usesBrandSkin ? NSColor(surfaceTheme.secondaryText).withAlphaComponent(0.75) : .tertiaryLabelColor
     }
 
     var selectionBackground: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.selection) : .selectedTextBackgroundColor
+        usesBrandSkin ? NSColor(surfaceTheme.selection) : .selectedTextBackgroundColor
     }
 
     func signColor(for kind: InlineDiffRow.Kind) -> NSColor {
@@ -326,12 +368,17 @@ private struct InlineDiffCanvas: View {
     let rows: [InlineDiffRow]
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         InlineDiffTextViewRepresentable(
             patchText: patchText,
             rows: rows,
-            palette: InlineDiffPalette(appearanceMode: appearanceMode, colorScheme: colorScheme)
+            palette: InlineDiffPalette(
+                appearanceMode: appearanceMode,
+                colorScheme: colorScheme,
+                surfaceTheme: surfaceTheme
+            )
         )
     }
 }
@@ -605,6 +652,14 @@ final class InlineDiffTextView: NSTextView {
         copyLineItem.target = self
         menu.addItem(copyLineItem)
 
+        let copyHunkItem = NSMenuItem(
+            title: "复制当前 Hunk",
+            action: #selector(copyCurrentHunk(_:)),
+            keyEquivalent: ""
+        )
+        copyHunkItem.target = self
+        menu.addItem(copyHunkItem)
+
         let copyPatchItem = NSMenuItem(
             title: "复制完整补丁",
             action: #selector(copyFullPatch(_:)),
@@ -618,6 +673,9 @@ final class InlineDiffTextView: NSTextView {
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(copyCurrentLine(_:)) {
             return currentLineTextForCopy() != nil
+        }
+        if menuItem.action == #selector(copyCurrentHunk(_:)) {
+            return currentHunkTextForCopy() != nil
         }
         if menuItem.action == #selector(copyFullPatch(_:)) {
             return !rawPatchText.isEmpty
@@ -637,6 +695,18 @@ final class InlineDiffTextView: NSTextView {
         return diffDocument.lineText(atRowIndex: rowIndex)
     }
 
+    func currentHunkTextForCopy() -> String? {
+        if let rowIndex = contextMenuRowIndex,
+           let hunk = InlineDiffParser.hunkText(forRowID: rowIndex, in: rawPatchText) {
+            return hunk
+        }
+        let selection = selectedRange()
+        guard let rowIndex = diffDocument.rowIndex(forCharacterIndex: selection.location) else {
+            return nil
+        }
+        return InlineDiffParser.hunkText(forRowID: rowIndex, in: rawPatchText)
+    }
+
     func selectedCleanText() -> String {
         let range = selectedRange()
         guard range.length > 0 else { return "" }
@@ -648,6 +718,11 @@ final class InlineDiffTextView: NSTextView {
     @objc func copyCurrentLine(_ sender: Any?) {
         guard let line = currentLineTextForCopy() else { return }
         writeToPasteboard(line)
+    }
+
+    @objc func copyCurrentHunk(_ sender: Any?) {
+        guard let hunk = currentHunkTextForCopy() else { return }
+        writeToPasteboard(hunk)
     }
 
     @objc func copyFullPatch(_ sender: Any?) {

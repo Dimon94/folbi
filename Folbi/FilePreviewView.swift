@@ -116,13 +116,13 @@ struct PreviewShellView: View {
     @ObservedObject var model: WorkspaceModel
     let url: URL
     let format: FilePreviewFormat
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         VStack(spacing: 0) {
             if model.hasPreviewExternalChange {
                 PreviewExternalChangeBanner(
-                    usesBrandSkin: appearanceMode.usesBrandSkin,
+                    surfaceTheme: surfaceTheme,
                     onReload: { model.reloadPreview() }
                 )
             }
@@ -133,7 +133,7 @@ struct PreviewShellView: View {
                         title: "文件已不存在",
                         message: "“\(url.lastPathComponent)”可能已被移动或删除。",
                         systemImage: "doc.questionmark",
-                        usesBrandSkin: appearanceMode.usesBrandSkin,
+                        surfaceTheme: surfaceTheme,
                         onReload: { model.reloadPreview() },
                         onOpenExternally: { NSWorkspace.shared.open(url) }
                     )
@@ -149,7 +149,7 @@ struct PreviewShellView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                .overlay(surfaceTheme.divider)
 
             PreviewStatusBar(
                 url: url,
@@ -161,7 +161,7 @@ struct PreviewShellView: View {
 }
 
 struct PreviewExternalChangeBanner: View {
-    let usesBrandSkin: Bool
+    let surfaceTheme: SurfaceTheme
     let onReload: () -> Void
 
     var body: some View {
@@ -169,7 +169,7 @@ struct PreviewExternalChangeBanner: View {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(usesBrandSkin ? BrandPalette.primaryAction : Color.orange)
+                    .foregroundStyle(surfaceTheme.isBrandSkin ? surfaceTheme.accent : Color.orange)
                     .accessibilityHidden(true)
                 Text("磁盘内容已变化")
                     .font(.caption.weight(.medium))
@@ -180,10 +180,10 @@ struct PreviewExternalChangeBanner: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 32)
-            .background(usesBrandSkin ? BrandPalette.selection.opacity(0.6) : Color.orange.opacity(0.12))
+            .background(surfaceTheme.isBrandSkin ? surfaceTheme.selection.opacity(0.6) : Color.orange.opacity(0.12))
 
             Divider()
-                .overlay(usesBrandSkin ? BrandPalette.divider : Color.clear)
+                .overlay(surfaceTheme.divider)
         }
     }
 }
@@ -192,11 +192,7 @@ struct PreviewStatusBar: View {
     let url: URL
     let onReload: () -> Void
     let onOpenExternally: () -> Void
-    @Environment(\.appearanceMode) private var appearanceMode
-
-    private var actionColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary
-    }
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         HStack(spacing: 12) {
@@ -207,11 +203,11 @@ struct PreviewStatusBar: View {
             Spacer()
             Button("重新载入", action: onReload)
                 .buttonStyle(.plain)
-                .foregroundStyle(actionColor)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .help("重新载入当前预览")
             Button("用默认应用打开", action: onOpenExternally)
                 .buttonStyle(.plain)
-                .foregroundStyle(actionColor)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .help("在默认应用中打开此文件")
         }
         .font(.caption)
@@ -226,10 +222,14 @@ struct FilePreviewView: View {
     var revision: Int = 0
     var onReload: (() -> Void)? = nil
 
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
     @State private var loadState: FilePreviewLoadState = .loading
     @State private var password = ""
     @State private var unlockError: String?
+
+    static func pdfBackgroundColor(surfaceTheme: SurfaceTheme) -> NSColor {
+        surfaceTheme.isBrandSkin ? NSColor(surfaceTheme.primarySurface) : .underPageBackgroundColor
+    }
 
     var body: some View {
         Group {
@@ -240,25 +240,25 @@ struct FilePreviewView: View {
                         .controlSize(.regular)
                     Text("正在载入预览…")
                         .font(.caption)
-                        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                        .foregroundStyle(surfaceTheme.secondaryText)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             case .pdfReady(let document):
-                PDFDocumentCanvasView(document: document)
+                PDFDocumentCanvasView(document: document, surfaceTheme: surfaceTheme)
 
             case .pdfLocked(let document):
                 PDFUnlockCardView(
                     fileName: url.lastPathComponent,
                     password: $password,
                     errorMessage: unlockError,
-                    usesBrandSkin: appearanceMode.usesBrandSkin,
+                    surfaceTheme: surfaceTheme,
                     onUnlock: { attemptUnlock(document) },
                     onOpenExternally: { NSWorkspace.shared.open(url) }
                 )
 
             case .officeReady(let officeURL):
-                QuickLookPreviewCanvasView(url: officeURL)
+                QuickLookPreviewCanvasView(url: officeURL, surfaceTheme: surfaceTheme)
                     .id(PreviewLoadKey(url: officeURL, revision: revision))
 
             case .missing(let message):
@@ -266,7 +266,7 @@ struct FilePreviewView: View {
                     title: "文件已不存在",
                     message: message,
                     systemImage: "doc.questionmark",
-                    usesBrandSkin: appearanceMode.usesBrandSkin,
+                    surfaceTheme: surfaceTheme,
                     onReload: { onReload?() },
                     onOpenExternally: { NSWorkspace.shared.open(url) }
                 )
@@ -276,7 +276,7 @@ struct FilePreviewView: View {
                     title: "无法预览“\(url.lastPathComponent)”",
                     message: message,
                     systemImage: "exclamationmark.triangle",
-                    usesBrandSkin: appearanceMode.usesBrandSkin,
+                    surfaceTheme: surfaceTheme,
                     onReload: { onReload?() },
                     onOpenExternally: { NSWorkspace.shared.open(url) }
                 )
@@ -321,30 +321,22 @@ private struct PDFUnlockCardView: View {
     let fileName: String
     @Binding var password: String
     let errorMessage: String?
-    let usesBrandSkin: Bool
+    let surfaceTheme: SurfaceTheme
     let onUnlock: () -> Void
     let onOpenExternally: () -> Void
-
-    private var secondaryColor: Color {
-        usesBrandSkin ? BrandPalette.secondaryText : Color.secondary
-    }
-
-    private var borderColor: Color {
-        usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor)
-    }
 
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
+                    .fill(surfaceTheme.layeredSurface)
                     .overlay(
                         RoundedRectangle(cornerRadius: 10)
-                            .stroke(borderColor, lineWidth: 1)
+                            .stroke(surfaceTheme.divider, lineWidth: 1)
                     )
                 Image(systemName: "lock")
                     .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(usesBrandSkin ? BrandPalette.primaryAction : Color.secondary)
+                    .foregroundStyle(surfaceTheme.isBrandSkin ? surfaceTheme.accent : surfaceTheme.secondaryText)
             }
             .frame(width: 44, height: 44)
             .accessibilityHidden(true)
@@ -356,7 +348,7 @@ private struct PDFUnlockCardView: View {
 
             Text("输入密码以解锁“\(fileName)”")
                 .font(.subheadline)
-                .foregroundStyle(secondaryColor)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .multilineTextAlignment(.center)
                 .padding(.bottom, 20)
 
@@ -382,15 +374,15 @@ private struct PDFUnlockCardView: View {
             Button("用默认应用打开", action: onOpenExternally)
                 .buttonStyle(.plain)
                 .font(.caption)
-                .foregroundStyle(usesBrandSkin ? BrandPalette.primaryAction : Color.accentColor)
+                .foregroundStyle(surfaceTheme.accent)
                 .padding(.top, 16)
         }
         .padding(28)
         .frame(maxWidth: 360)
-        .background(usesBrandSkin ? BrandPalette.surface : Color(nsColor: .controlBackgroundColor))
+        .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : surfaceTheme.layeredSurface)
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(borderColor, lineWidth: 1)
+                .stroke(surfaceTheme.divider, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .padding(24)
@@ -401,7 +393,7 @@ private struct PreviewFallbackView: View {
     let title: String
     let message: String
     let systemImage: String
-    let usesBrandSkin: Bool
+    let surfaceTheme: SurfaceTheme
     let onReload: () -> Void
     let onOpenExternally: () -> Void
 
@@ -409,13 +401,13 @@ private struct PreviewFallbackView: View {
         VStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.system(size: 32))
-                .foregroundStyle(usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .accessibilityHidden(true)
             Text(title)
                 .font(.headline)
             Text(message)
                 .font(.subheadline)
-                .foregroundStyle(usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
             HStack(spacing: 10) {
@@ -433,11 +425,13 @@ private struct PreviewFallbackView: View {
 
 private struct PDFDocumentCanvasView: NSViewRepresentable {
     let document: PDFDocument
+    let surfaceTheme: SurfaceTheme
 
     func makeNSView(context: Context) -> PDFView {
         let preview = PDFView()
         preview.document = document
         preview.autoScales = true
+        preview.backgroundColor = FilePreviewView.pdfBackgroundColor(surfaceTheme: surfaceTheme)
         return preview
     }
 
@@ -445,20 +439,17 @@ private struct PDFDocumentCanvasView: NSViewRepresentable {
         if view.document !== document {
             view.document = document
         }
+        view.backgroundColor = FilePreviewView.pdfBackgroundColor(surfaceTheme: surfaceTheme)
     }
 }
 
 private struct QuickLookPreviewCanvasView: NSViewRepresentable {
     let url: URL
+    let surfaceTheme: SurfaceTheme
 
     func makeNSView(context: Context) -> NSView {
         guard let preview = QLPreviewView(frame: .zero, style: .normal) else {
-            return NSHostingView(rootView: VStack(spacing: 12) {
-                Text("无法预览“\(url.lastPathComponent)”")
-                Button("用默认应用打开") {
-                    NSWorkspace.shared.open(url)
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity))
+            return NSHostingView(rootView: FilePreviewUnavailableView(url: url, surfaceTheme: surfaceTheme))
         }
         preview.autostarts = true
         preview.previewItem = url as NSURL
@@ -466,13 +457,34 @@ private struct QuickLookPreviewCanvasView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        guard let preview = view as? QLPreviewView else { return }
-        if preview.previewItem?.previewItemURL?.standardizedFileURL != url.standardizedFileURL {
-            preview.previewItem = url as NSURL
+        if let preview = view as? QLPreviewView {
+            if preview.previewItem?.previewItemURL?.standardizedFileURL != url.standardizedFileURL {
+                preview.previewItem = url as NSURL
+            }
+        } else if let hostingView = view as? NSHostingView<FilePreviewUnavailableView> {
+            hostingView.rootView = FilePreviewUnavailableView(url: url, surfaceTheme: surfaceTheme)
         }
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: ()) {
         (view as? QLPreviewView)?.close()
+    }
+}
+
+struct FilePreviewUnavailableView: View {
+    let url: URL
+    let surfaceTheme: SurfaceTheme
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("无法预览“\(url.lastPathComponent)”")
+                .foregroundStyle(surfaceTheme.primaryText)
+            Button("在 Finder 中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+            .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceTheme.primarySurface)
     }
 }

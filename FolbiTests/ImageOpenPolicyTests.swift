@@ -1,3 +1,5 @@
+import CoreGraphics
+import UniformTypeIdentifiers
 import XCTest
 @testable import Folbi
 
@@ -39,6 +41,42 @@ final class ImageOpenPolicyTests: XCTestCase {
         XCTAssertEqual(ImageOpenPolicy.evaluate(fixtureURL("animated.gif")), .displayable)
         XCTAssertEqual(ImageOpenPolicy.evaluate(fixtureURL("over-pixel-limit.gif")), .exceedsPixelLimit)
         XCTAssertEqual(ImageOpenPolicy.evaluate(fixtureURL("over-frame-limit.gif")), .exceedsPixelLimit)
+    }
+
+    func testInspectIdentifiesGIFTypeAndNonSquarePixelDimensions() {
+        let cases: [(String, CGSize)] = [
+            ("animated.gif", CGSize(width: 32, height: 16)),
+            ("gif.txt", CGSize(width: 16, height: 16)),
+        ]
+        for (name, expectedSize) in cases {
+            guard case .displayable(_, let typeIdentifier, let pixelSize) = ImageOpenPolicy.inspect(fixtureURL(name)) else {
+                return XCTFail("\(name) 应返回可显示检查结果")
+            }
+            XCTAssertEqual(typeIdentifier, UTType.gif.identifier, name)
+            XCTAssertEqual(pixelSize, expectedSize, name)
+        }
+    }
+
+    func testInspectEnforcesInclusivePixelLimitBoundaries() {
+        guard case .displayable(_, let typeIdentifier, let pixelSize) = ImageOpenPolicy.inspect(fixtureURL("at-limit.png")) else {
+            return XCTFail("at-limit.png 应在像素上限内")
+        }
+        XCTAssertEqual(typeIdentifier, UTType.png.identifier)
+        XCTAssertEqual(pixelSize, CGSize(width: 10_000, height: 10_000))
+
+        for name in ["over-limit.png", "over-pixel-limit.gif", "over-frame-limit.gif"] {
+            guard case .exceedsPixelLimit = ImageOpenPolicy.inspect(fixtureURL(name)) else {
+                return XCTFail("\(name) 应返回超出像素或帧数上限")
+            }
+        }
+    }
+
+    func testInspectReturnsNotImageForNonImageFiles() {
+        for name in ["vector.png", "notes.webp"] {
+            guard case .notImage = ImageOpenPolicy.inspect(fixtureURL(name)) else {
+                return XCTFail("\(name) 应返回非图片")
+            }
+        }
     }
 
     private func fixtureURL(_ name: String) -> URL {

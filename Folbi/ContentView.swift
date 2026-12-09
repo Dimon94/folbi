@@ -1,4 +1,5 @@
 import AppKit
+import CodeEditLanguages
 import CodeEditSourceEditor
 import Combine
 import SwiftUI
@@ -16,8 +17,20 @@ struct EmptyStateEntrancePolicy {
 
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
+    private let historyToggle: AnyPublisher<Void, Never>
+    private let focusWindow: @MainActor () -> NSWindow?
 
-    @State private var detailMode = DetailViewModeState()
+    init(
+        model: WorkspaceModel,
+        historyToggle: AnyPublisher<Void, Never> = Empty<Void, Never>().eraseToAnyPublisher(),
+        focusWindow: @escaping @MainActor () -> NSWindow? = { NSApp?.keyWindow ?? NSApp?.mainWindow }
+    ) {
+        self.model = model
+        self.historyToggle = historyToggle
+        self.focusWindow = focusWindow
+    }
+
+    @State private var detailMode: DetailViewMode = .content
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
 
@@ -29,88 +42,137 @@ struct ContentView: View {
         detailMode.isShowingHistory
     }
 
+    private var availableSegments: [DetailViewSegment] {
+        DetailViewSegment.available(
+            content: model.currentContent,
+            hasGitHistory: model.gitHistory != nil
+        )
+    }
+
+    private var detailSegmentBinding: Binding<DetailViewSegment> {
+        Binding(
+            get: {
+                detailMode.activeSegment(
+                    content: model.currentContent,
+                    hasGitHistory: model.gitHistory != nil
+                )
+            },
+            set: { segment in
+                detailMode.select(
+                    segment: segment,
+                    content: model.currentContent,
+                    gitHistory: model.gitHistory,
+                    resignFirstResponder: { resignEditorFocus() }
+                )
+            }
+        )
+    }
+
+    private var modeSwitcherHelpText: String {
+        availableSegments.contains(.markdownPreview) ? "切换视图模式（预览：⌘⇧V）" : "切换视图模式"
+    }
+
+    private var surfaceTheme: SurfaceTheme {
+        SurfaceTheme.resolve(
+            appearanceMode: appearanceMode,
+            selectedTheme: model.selectedTheme,
+            colorScheme: colorScheme
+        )
+    }
+
     var body: some View {
         NavigationSplitView {
             Group {
                 if model.roots.isEmpty {
                     EmptySidebar(model: model)
                 } else {
-                    FolderTreeView(model: model) {
-                        detailMode.exitHistory()
-                    }
-                    .accessibilityLabel("文件树")
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color.clear)
-        } detail: {
-            VStack(spacing: 0) {
-                if let notice = model.unsupportedSelectionNotice {
-                    UnsupportedSelectionNoticeBar(
-                        notice: notice,
-                        onOpenInDefaultApp: { model.openInDefaultApp(notice.url) },
-                        onRevealInFinder: { model.revealInFinder(notice.url) },
-                        onDismiss: { model.dismissUnsupportedSelectionNotice() }
-                    )
-                }
-
-                Group {
-                    if let documentURL = model.documentURL {
-                        ZStack {
-                            VStack(spacing: 0) {
-                                ZStack {
-                                    // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
-                                    EditorPane(model: model, documentURL: documentURL)
-                                        .id(model.documentRevision)
-                                        .opacity(isPreviewing ? 0 : 1)
-                                        .allowsHitTesting(!isPreviewing)
-                                        .accessibilityHidden(isPreviewing)
-                                    if isPreviewing {
-                                        MarkdownPreviewView(
-                                            text: model.text,
-                                            background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background),
-                                            brandSkinEnabled: appearanceMode.usesBrandSkin,
-                                            documentURL: documentURL,
-                                            rootURL: model.root(containing: documentURL)?.url
-                                        )
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                                Divider()
-                                    .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
-
-                                DocumentStatusBar(model: model, documentURL: documentURL)
-                            }
-                            .opacity(isShowingHistory ? 0 : 1)
-                            .allowsHitTesting(!isShowingHistory)
-                            .accessibilityHidden(isShowingHistory)
-
-                            if let historyModel = detailMode.historyModel {
-                                GitHistoryView(model: historyModel)
-                            }
+                    VStack(spacing: 0) {
+                        FolderTreeView(model: model) {
+                            detailMode = .content
                         }
-                    } else if let historyModel = detailMode.historyModel {
-                        GitHistoryView(model: historyModel)
-                    } else if case .image(let url) = model.currentContent {
-                        ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
-                            .id(url)
-                    } else if case .readOnlyPreview(let url, let format) = model.currentContent {
-                        PreviewShellView(model: model, url: url, format: format)
-                    } else {
-                        EmptyEditor(model: model)
-                            .id(model.roots.isEmpty)
+                            .accessibilityLabel("文件树")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        Divider()
+                            .overlay(surfaceTheme.divider)
+
+                        SidebarFooter(model: model)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+            .background(surfaceTheme.isBrandSkin ? surfaceTheme.layeredSurface : Color.clear)
+        } detail: {
+            Group {
+                if let documentURL = model.documentURL {
+                    ZStack {
+                        VStack(spacing: 0) {
+                            ZStack {
+                                // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
+                                EditorPane(
+                                    model: model,
+                                    documentURL: documentURL,
+                                    isEditable: !isPreviewing && !isShowingHistory
+                                )
+                                    .id(model.documentRevision)
+                                    .opacity(isPreviewing ? 0 : 1)
+                                    .allowsHitTesting(!isPreviewing)
+                                    .accessibilityHidden(isPreviewing)
+                                if isPreviewing {
+                                    MarkdownPreviewView(
+                                        text: model.text,
+                                        documentURL: documentURL,
+                                        rootURL: model.root(containing: documentURL)?.url
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            Divider()
+                                .overlay(surfaceTheme.divider)
+
+                            DocumentStatusBar(model: model, documentURL: documentURL)
+                        }
+                        .opacity(isShowingHistory ? 0 : 1)
+                        .allowsHitTesting(!isShowingHistory)
+                        .accessibilityHidden(isShowingHistory)
+
+                        if let historyModel = detailMode.historyModel {
+                            GitHistoryView(model: historyModel)
+                        }
+                    }
+                } else if let historyModel = detailMode.historyModel {
+                    GitHistoryView(model: historyModel)
+                } else if case .image(let url) = model.currentContent {
+                    ImagePanel(url: url)
+                        .id(url)
+                } else if case .readOnlyPreview(let url, let format) = model.currentContent {
+                    PreviewShellView(model: model, url: url, format: format)
+                } else if case .unsupportedFile(let url, let reason) = model.currentContent {
+                    UnsupportedFileView(
+                        url: url,
+                        reason: reason,
+                        onOpenInDefaultApp: {
+                            model.openInDefaultApp(url)
+                        },
+                        onRevealInFinder: {
+                            model.revealInFinder(url)
+                        }
+                    )
+                    .id(url)
+                } else {
+                    EmptyEditor(model: model)
+                        .id(model.roots.isEmpty)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color.clear)
         }
         .navigationSplitViewStyle(.balanced)
-        .background(appearanceMode.usesBrandSkin ? BrandPalette.window : Color.clear)
-        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
-        .tint(appearanceMode.usesBrandSkin ? BrandPalette.primaryAction : nil)
+        .background(surfaceTheme.isBrandSkin ? surfaceTheme.windowBackground : Color.clear)
+        .foregroundStyle(surfaceTheme.primaryText)
+        .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
+        .environment(\.surfaceTheme, surfaceTheme)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Menu {
@@ -142,65 +204,56 @@ struct ContentView: View {
                 .help("打开、添加或切换最近文件夹")
             }
 
-            if !isShowingHistory {
-                if model.documentURL != nil {
-                    ToolbarItem(placement: .automatic) {
-                        Button {
-                            Task {
-                                _ = await model.save()
-                            }
-                        } label: {
-                            Label("保存", systemImage: "square.and.arrow.down")
-                        }
-                        .disabled(!model.isDirty)
-                        .help("保存当前文件（⌘S）")
-                    }
-
-                    if !appearanceMode.usesBrandSkin {
-                        ToolbarItem(placement: .automatic) {
-                            Picker("主题", selection: $model.selectedTheme) {
-                                ForEach(EditorThemeName.allCases) { theme in
-                                    Text(theme.rawValue).tag(theme)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .help("编辑器主题")
-                        }
-                    }
-                }
-
-                if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
-                    ToolbarItem(placement: .automatic) {
-                        Button {
-                            togglePreview()
-                        } label: {
-                            Label(isPreviewing ? "编辑" : "预览",
-                                  systemImage: isPreviewing ? "pencil" : "eye")
-                        }
-                        .help("切换预览（⌘⇧V）")
-                    }
-                }
-            }
-
-            if isShowingHistory || model.gitHistory != nil {
+            if model.documentURL != nil && detailMode.showsDocumentToolbarItems {
                 ToolbarItem(placement: .automatic) {
                     Button {
-                        toggleHistory()
+                        Task {
+                            _ = await model.save()
+                        }
                     } label: {
-                        Label(isShowingHistory ? "退出历史" : "历史",
-                              systemImage: isShowingHistory ? "arrow.uturn.backward" : "clock")
+                        Label("保存", systemImage: "square.and.arrow.down")
                     }
-                    // spec #42 §1 裁定入口不配快捷键；help 不再暗示不存在的 ⌘⇧H。
-                    .help(isShowingHistory ? "退出历史视图" : "切换到历史视图")
-                    .accessibilityAddTraits(isShowingHistory ? [.isSelected] : [])
+                    .disabled(!model.isDirty)
+                    .help("保存当前文件（⌘S）")
+                }
+
+                if !appearanceMode.usesBrandSkin {
+                    ToolbarItem(placement: .automatic) {
+                        Picker("主题", selection: $model.selectedTheme) {
+                            ForEach(EditorThemeName.allCases) { theme in
+                                Text(theme.rawValue).tag(theme)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .help("编辑器主题")
+                    }
+                }
+            }
+
+            if availableSegments.count > 1 {
+                ToolbarItem(placement: .automatic) {
+                    Picker("视图模式", selection: detailSegmentBinding) {
+                        ForEach(availableSegments) { segment in
+                            Text(segment.title(documentURL: model.documentURL))
+                                .tag(segment)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel("视图模式")
+                    .help(modeSwitcherHelpText)
                 }
             }
         }
-        .onChange(of: model.currentContent) { content in
-            detailMode.handleContentChange(content)
+        .onChange(of: model.currentContent) { _ in
+            detailMode = .content
         }
         .onChange(of: model.gitHistory.map { ObjectIdentifier($0) }) { _ in
-            detailMode.handleGitHistoryChange(model.gitHistory)
+            if case .gitHistory(let currentHistory) = detailMode,
+               model.gitHistory.map(ObjectIdentifier.init) != ObjectIdentifier(currentHistory) {
+                detailMode = .content
+            }
         }
         .onAppear {
             Task {
@@ -208,125 +261,50 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .toggleMarkdownPreview)) { _ in
-            togglePreview()
+            detailMode.toggleMarkdownPreview(
+                content: model.currentContent,
+                resignFirstResponder: { resignEditorFocus() }
+            )
+        }
+        .onReceive(historyToggle) { _ in
+            toggleHistory()
         }
     }
 
-    /// 编辑/预览双向切换：工具栏按钮与 View 菜单通知共用同一入口。
-    private func togglePreview() {
-        if detailMode.togglePreview(documentURL: model.documentURL) {
-            // 编辑器保持挂载但不可见，先交出键盘焦点，避免按键落入不可见编辑器。
-            NSApp.keyWindow?.makeFirstResponder(nil)
-        }
+    @MainActor
+    static func resignEditorFocus(in window: NSWindow? = nil) {
+        (window ?? NSApp?.keyWindow ?? NSApp?.mainWindow)?.makeFirstResponder(nil)
     }
 
-    /// 编辑/历史双向切换：工具栏按钮。
+    @MainActor
+    private func resignEditorFocus() {
+        Self.resignEditorFocus(in: focusWindow())
+    }
+
+    @MainActor
     private func toggleHistory() {
-        if let gitHistory = detailMode.toggleHistory(gitHistory: model.gitHistory) {
-            NSApp.keyWindow?.makeFirstResponder(nil)
-            // 进入历史视图时刷新一次：重置浏览状态并拉取第一页。
-            gitHistory.enterHistory()
-        }
-    }
-}
-
-private struct UnsupportedSelectionNoticeBar: View {
-    let notice: UnsupportedSelectionNotice
-    let onOpenInDefaultApp: () -> Void
-    let onRevealInFinder: () -> Void
-    let onDismiss: () -> Void
-    @Environment(\.appearanceMode) private var appearanceMode
-
-    private var primaryColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary
-    }
-
-    private var secondaryColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary
-    }
-
-    private var dividerColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor)
-    }
-
-    private var backgroundColor: Color {
-        appearanceMode.usesBrandSkin
-            ? BrandPalette.layeredSurface.opacity(0.75)
-            : Color(nsColor: .controlBackgroundColor)
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
-
-            HStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(secondaryColor)
-                        .accessibilityHidden(true)
-
-                    (Text("\(notice.fileName): ")
-                        .fontWeight(.medium)
-                        .foregroundColor(primaryColor)
-                     + Text(notice.reason)
-                        .foregroundColor(secondaryColor))
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help("\(notice.fileName): \(notice.reason)")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                HStack(spacing: 10) {
-                    Button("用默认应用打开", action: onOpenInDefaultApp)
-                        .buttonStyle(.plain)
-                        .fontWeight(.medium)
-                        .foregroundStyle(primaryColor)
-
-                    Rectangle()
-                        .fill(dividerColor)
-                        .frame(width: 1, height: 12)
-                        .accessibilityHidden(true)
-
-                    Button("在 Finder 中显示", action: onRevealInFinder)
-                        .buttonStyle(.plain)
-                        .fontWeight(.medium)
-                        .foregroundStyle(primaryColor)
-
-                    Button(action: onDismiss) {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(secondaryColor)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("关闭提示")
-                    .help("关闭提示")
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            .font(.callout)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(backgroundColor)
-
-            Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+        if detailMode.isShowingHistory {
+            detailMode = .content
+        } else {
+            detailMode.select(
+                segment: .gitHistory,
+                content: model.currentContent,
+                gitHistory: model.gitHistory,
+                resignFirstResponder: { resignEditorFocus() }
+            )
         }
     }
 }
 
 private struct EmptySidebar: View {
     @ObservedObject var model: WorkspaceModel
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "folder")
                 .font(.title)
-                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .accessibilityHidden(true)
             Button("打开文件夹…") {
                 model.chooseFolder()
@@ -334,6 +312,78 @@ private struct EmptySidebar: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 420)
+    }
+}
+
+struct UnsupportedFileView: View {
+    let url: URL
+    let reason: String
+    let onOpenInDefaultApp: () -> Void
+    let onRevealInFinder: () -> Void
+    @Environment(\.surfaceTheme) private var surfaceTheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: "doc")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(surfaceTheme.secondaryText)
+                .accessibilityHidden(true)
+                .padding(.bottom, 14)
+
+            Text(url.lastPathComponent)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(surfaceTheme.primaryText)
+                .multilineTextAlignment(.center)
+                .padding(.bottom, 6)
+
+            Text(reason)
+                .font(.body)
+                .foregroundStyle(surfaceTheme.secondaryText)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+                .padding(.bottom, 20)
+
+            HStack(spacing: 10) {
+                Button("用默认应用打开", action: onOpenInDefaultApp)
+                    .buttonStyle(.borderedProminent)
+                Button("在 Finder 中显示", action: onRevealInFinder)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color.clear)
+    }
+}
+
+private struct SidebarFooter: View {
+    @ObservedObject var model: WorkspaceModel
+    @Environment(\.appearanceMode) private var appearanceMode
+
+    var body: some View {
+        Button {
+            model.chooseFolderToAdd()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                Text("添加文件夹…")
+                    .font(.caption)
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                Spacer()
+                Text("⌘⇧O")
+                    .font(.caption2)
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
+        .help("添加文件夹到侧边栏（⌘⇧O）")
+        .accessibilityLabel("添加文件夹到侧边栏")
     }
 }
 
@@ -381,7 +431,7 @@ private struct EmptyEditor: View {
 private struct DocumentStatusBar: View {
     @ObservedObject var model: WorkspaceModel
     let documentURL: URL
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         HStack(spacing: 8) {
@@ -400,7 +450,7 @@ private struct DocumentStatusBar: View {
                         .help("\(error) 按 ⌘S 手动保存。")
                 } else {
                     Text("未保存")
-                        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                        .foregroundStyle(surfaceTheme.secondaryText)
                 }
             }
         }
@@ -413,19 +463,21 @@ private struct DocumentStatusBar: View {
 private struct EditorPane: View {
     @ObservedObject var model: WorkspaceModel
     let documentURL: URL
+    let isEditable: Bool
 
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
     @State private var editorState = SourceEditorState()
     @State private var editorInput = EditorInput()
+    @State private var languageCache = DetectedLanguageCache()
 
     var body: some View {
         SourceEditor(
             committedText,
-            language: .detectLanguageFrom(
-                url: documentURL,
-                prefixBuffer: String(model.text.prefix(1_024)),
-                suffixBuffer: String(model.text.suffix(1_024))
+            language: languageCache.language(
+                for: documentURL,
+                revision: model.documentRevision,
+                text: { model.text }
             ),
             configuration: configuration,
             state: $editorState,
@@ -438,10 +490,10 @@ private struct EditorPane: View {
         let revision = model.documentRevision
         return Binding(get: { model.text }, set: { _ in
             DispatchQueue.main.async {
-                guard model.documentURL == documentURL, model.documentRevision == revision,
+                guard isEditable, model.documentURL == documentURL, model.documentRevision == revision,
                       let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
                 let text = textView.string
-                if model.text != text {
+                if model.text.utf8.count != text.utf8.count || model.text != text {
                     model.text = text
                 }
             }
@@ -461,7 +513,7 @@ private struct EditorPane: View {
                 wrapLines: true
             ),
             behavior: .init(
-                isEditable: true,
+                isEditable: isEditable,
                 isSelectable: true,
                 indentOption: .spaces(count: 4)
             ),
@@ -473,6 +525,30 @@ private struct EditorPane: View {
                 showFoldingRibbon: false
             )
         )
+    }
+}
+
+private final class DetectedLanguageCache {
+    private var cachedKey: (URL, Int)?
+    private var cachedLanguage: CodeLanguage?
+
+    func language(
+        for documentURL: URL,
+        revision: Int,
+        text: () -> String
+    ) -> CodeLanguage {
+        if let cachedKey, cachedKey.0 == documentURL, cachedKey.1 == revision, let cachedLanguage {
+            return cachedLanguage
+        }
+        let content = text()
+        let detected = CodeLanguage.detectLanguageFrom(
+            url: documentURL,
+            prefixBuffer: String(content.prefix(1_024)),
+            suffixBuffer: String(content.suffix(1_024))
+        )
+        cachedKey = (documentURL, revision)
+        cachedLanguage = detected
+        return detected
     }
 }
 

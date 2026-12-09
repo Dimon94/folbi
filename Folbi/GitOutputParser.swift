@@ -54,7 +54,10 @@ enum GitOutputParser {
         return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
     }
 
-    static func commits(stdout: Data, exitCode: Int32) throws -> [GitCommit] {
+    static func commits(stdout: Data, exitCode: Int32, hasUnbornHead: Bool = false) throws -> [GitCommit] {
+        if exitCode == 128 && hasUnbornHead && stdout.isEmpty {
+            return []
+        }
         try requireSuccess(exitCode)
         if stdout.isEmpty { return [] }
 
@@ -64,10 +67,8 @@ enum GitOutputParser {
 
         return try stride(from: 0, to: fields.count, by: 5).map { index in
             let hash = fields[index]
-            guard (hash.count == 40 || hash.count == 64),
-                  hash.allSatisfy(\.isHexDigit),
-                  let authorDate = dateFormatter.date(from: fields[index + 3])
-            else {
+            try validateCommitHash(hash)
+            guard let authorDate = dateFormatter.date(from: fields[index + 3]) else {
                 throw GitError.parseFailed
             }
             return GitCommit(
@@ -130,14 +131,23 @@ enum GitOutputParser {
         isTruncated: Bool = false,
         maximumBytes: Int? = nil
     ) throws -> GitPatch {
-        if isTruncated || (maximumBytes.map { stdout.count > $0 } ?? false) {
+        if isTruncated {
             throw GitError.exceedsLimit
         }
         try requireSuccess(exitCode)
+        if let maximumBytes, stdout.count > maximumBytes {
+            throw GitError.exceedsLimit
+        }
         guard let text = String(data: stdout, encoding: .utf8) else {
             throw GitError.parseFailed
         }
         return GitPatch(text: text)
+    }
+
+    static func validateCommitHash(_ hash: String) throws {
+        guard (hash.count == 40 || hash.count == 64), hash.allSatisfy(\.isHexDigit) else {
+            throw GitError.parseFailed
+        }
     }
 
     private static func requireSuccess(_ exitCode: Int32) throws {
