@@ -336,6 +336,7 @@ final class WorkspaceModel: ObservableObject {
     private func refreshGitHistory(previousRootURL: URL?) {
         let rootURL = activeRootURL(for: treeSelectionURL)
         guard rootURL != previousRootURL else { return }
+        gitHistory?.cancelPendingTasks()
         gitHistory = rootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
     }
 
