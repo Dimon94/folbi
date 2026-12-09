@@ -18,7 +18,7 @@ Status: active
 
     FolbiApp -> WindowSurfaceBridge -> NSWindow 背景与标题栏投影
       |
-      +-> ContentView / FolderTreeView -> WorkspaceModel -> FileManager / FSEvents -> 本地文件夹
+      +-> ContentView / FolderTreeView -> WorkspaceModel -> DirectoryScannerActor / FileManager / FSEvents -> 本地文件夹
                                       |
                                       +-> EditorPane -> CodeEditSourceEditor -> CodeEditLanguages
                                       +-> ImagePanel（当前图片，内容源 = 图片文件；品牌皮肤只换承载表面） -> ImageOpenPolicy 判定 -> GIF 走 AnimatedImageView（NSImageView 包装，按帧时长播放）；其余格式走 ImageIO 降采样
@@ -31,15 +31,16 @@ Status: active
 | Module | Owns | Does not own | Public interface | Verification |
 | --- | --- | --- | --- | --- |
 | `FolbiApp` / `WindowSurfaceBridge` | `appearanceMode` UserDefaults 偏好、单窗口入口与窗口壳层投影 | 工作区、编辑器主题、内容状态、第二份外观状态 | `FolbiApp` scene、`WindowSurfaceBridge.update` | `AppearanceModeTests` + repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
-| `WorkspaceModel` | 有序根文件夹组（`roots`，由模型集中写入）、最近文件夹、启动恢复、内容选中、编辑缓冲区（活跃输入期延迟同步，见 ADR 0005）、当前会话的编辑器主题选择、选中分流、自动保存与显式保存、冲突裁决、Git 历史模型句柄（活动根 URL 变化时重建，活动根 = 选中项所在根，无选中时为首个根） | 编辑器颜色、图片和文件预览渲染、Git 会话状态 | `roots`、`openRootFolder`、`restoreRootFoldersAtLaunch`、`addRootFolder`、`chooseFolderToAdd`、`removeRootFolder`、`root(containing:)`、`openFile`、`noteCommittedEdit`、`flushLiveEditorText` 与可观察状态 | `MultiRootScenarioTests`、`FolbiCoreTests`、`FilePreviewScenarioTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
+| `WorkspaceModel` | 有序根文件夹组（`roots`，由模型集中写入）、最近文件夹、启动恢复、内容选中、编辑缓冲区（活跃输入期延迟同步，见 ADR 0006）、当前会话的编辑器主题选择、选中分流、自动保存与显式保存、冲突裁决、文件树差异应用与定向更新载荷（`treeUpdate` / `treeRevision`）、根代次取消令牌与 Git 历史模型句柄（活动根 URL 变化时重建，活动根 = 选中项所在根，无选中时为首个根） | 编辑器颜色、图片和文件预览渲染、Git 会话状态、后台目录扫描执行细节 | `roots`、`openRootFolder`、`restoreRootFoldersAtLaunch`、`addRootFolder`、`chooseFolderToAdd`、`removeRootFolder`、`root(containing:)`、`openFile`、`noteCommittedEdit`、`flushLiveEditorText`、`loadChildrenIfNeeded`、`treeUpdateKind(since:)` 与可观察状态 | `MultiRootScenarioTests`、`FolbiCoreTests`、`DirectoryScannerTests`、`FilePreviewScenarioTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
+| `DirectoryScannerActor`（repo://Folbi/DirectoryScannerActor.swift） | 后台目录枚举、符号链接解析、资源属性读取与 `localizedStandardCompare` 排序，输出无状态 `Sendable` 快照（`DirectoryEntrySnapshot` / `DirectoryScanResult`） | 工作区根列表、选中状态、磁盘写操作、文件树长期缓存 | `readEntries`、`readChildren`、`scan` | `DirectoryScannerTests` |
 | `WorkspaceContent`（repo://Folbi/WorkspaceContent.swift） | 内容选中的互斥类型与文件分流，先复用 `ImageOpenPolicy`，再判断预览扩展名，最后走文档路径 | 内容选中的当前值、渲染与文件写入 | `WorkspaceContent(fileURL:)`、`FilePreviewFormat` | `FilePreviewScenarioTests`、`WorkspaceModelImageRoutingTests` |
 | `RecentFolderList` | 最近文件夹的路径标准化、MRU 去重、10 条上限、移除、清空和菜单条目投影 | 持久读写与根文件夹打开 | `record`、`remove`、`clear`、`paths`、`menuItems` | `RecentFolderListTests` |
 | `RecentFoldersStore` | 分别读写 UserDefaults 的 `recentFolderPaths` 和 `rootFolderPaths`。后者保存有序路径，区分缺少记录（`nil`）和空组（`[]`） | MRU 规则与工作区状态 | `load`、`save`、`loadRootFolderPaths`、`saveRootFolderPaths` | `RecentFoldersStoreTests`、`MultiRootScenarioTests` |
-| `FileNode` | 一个目录的惰性子节点快照 | 全局选择、磁盘写入 | `loadChildren`、`refreshLoadedChildren` | `FolbiCoreTests` |
+| `FileNode` | 一个目录的惰性子节点快照与增量快照应用 | 全局选择、磁盘写入 | `loadChildren`、`applyChildrenSnapshot`、`setLoadedChildren`、`loadedDirectoryDescriptor` | `FolbiCoreTests`、`DirectoryScannerTests` |
 | `GitHistoryModel` | 当前 Git 仓库、提交列表分页、选中提交、选中文件与该文件 patch 结果 | 工作区状态、UI、Git 写操作 | `enterHistory`、`loadNextPage`、`selectCommit`、`selectFile` 与可观察状态 | `GitHistoryModelTests` |
 | `GitRepositoryReader` | git CLI 四个只读命令的进程起停与错误映射 | Git 会话状态、UI、Git 写操作 | `repositoryTopLevel`、`commits`、`changedFiles`、`patch` | `GitRepositoryReaderTests` |
 | `GitOutputParser` | stdout Data 与退出码到 Git 领域值的纯函数解析 | 进程起停、Git 会话状态 | 四类机器格式解析函数 | `GitOutputParserTests` |
-| `FolderTreeView` | `NSOutlineView` 按顺序把 `roots` 全部投影为顶层项，以及右键菜单（仅根节点有「从侧边栏移除」） | 文件树真相 | SwiftUI representable | `MultiRootScenarioTests` S10–S11 / 手工交互 |
+| `FolderTreeView` | `NSOutlineView` 按顺序把 `roots` 全部投影为顶层项、按定向更新载荷对已挂接节点调用 `reloadItem(_:reloadChildren: true)`（仅根列表或品牌皮肤变更时回退 `reloadData()`）、展开未加载目录时请求异步加载，以及右键菜单（仅根节点有「从侧边栏移除」） | 文件树真相、后台磁盘扫描 | SwiftUI representable | `MultiRootScenarioTests` S10–S11、`DirectoryScannerTests` / 手工交互 |
 | `ContentView` / `EditorPane` | 窗口布局、工具栏、基础品牌表面投影、编辑器绑定（提交已确认编辑通知并注册实时正文拉取闭包）、主题选择器可见性、内容选中投影、Markdown 预览（切换前同步拉取最新正文）和历史模式切换、历史期间保持文档编辑器栈挂载、两类空态角色图与一次性进入动效 | 外观选择、主题偏好、磁盘状态、互斥不变量 | SwiftUI views | `FilePreviewScenarioTests`、`EmptyStateEntrancePolicyTests`、`FolbiCoreTests` + app build / repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
 | `GitHistoryView` | 三栏历史视图布局（HSplitView 可拖分隔线）与选中联动（提交 → 变更文件 → 单文件差异，List 原生选中）、提交列表滚动分页（List 末项 anchor 触发）、品牌皮肤的三栏容器、表头、列表选中态、分隔线与差异 hunk/gutter 表面投影、变更文件状态徽标（新增/修改/删除/重命名）、统一单列内联差异行解析与双 gutter 行号、行级懒渲染（`InlineDiffView`）、合并/二进制/超限/失败内联占位 | Git 会话状态、Git 写操作、外观选择 | `GitHistoryView`、`InlineDiffView` | `GitHistoryViewTests` + app build / 手工交互 |
 | `MarkdownPreviewView` | Markdown 预览的分块懒渲染、「是否可预览」判定与品牌主题投影 | 磁盘状态、编辑缓冲区内容、外观选择 | `MarkdownPreviewView`、`MarkdownPreviewability.isPreviewable` | `MarkdownPreviewabilityTests` + app build / 手工设计 QA |
@@ -60,7 +61,7 @@ Status: active
 - 文件树不隐藏点文件，只加载已展开目录，并让文件夹排在文件之前。
 - 只编辑普通 UTF-8 文本文件；单文件不超过 5 MiB。
 - 不静默丢弃未保存修改，也不静默覆盖外部修改。
-- `WorkspaceModel` 是工作区状态和磁盘写副作用的唯一 owner；UI 与编辑器只是投影。活跃输入期间允许编辑器正文在最多 600 ms 的自动保存窗口内暂留于 `NSTextView`，并在保存、自动保存、切换/放弃文档、进入预览与退出应用前由 `flushLiveEditorText()` 同步拉回（ADR 0005）。Git 会话状态归 Git 历史模型（ADR 0002，#36），只读且无磁盘副作用。
+- `WorkspaceModel` 是工作区状态和磁盘写副作用的唯一 owner；UI 与编辑器只是投影。活跃输入期间允许编辑器正文在最多 600 ms 的自动保存窗口内暂留于 `NSTextView`，并在保存、自动保存、切换/放弃文档、进入预览与退出应用前由 `flushLiveEditorText()` 同步拉回（ADR 0006）。Git 会话状态归 Git 历史模型（ADR 0002，#36），只读且无磁盘副作用。
 - 符号链接目录不按目录递归，避免循环遍历。
 
 选择只读文件时，`WorkspaceModel.openFile` 先完成现有待保存修改处理，再切换内容选中。保存与外部冲突检测只读取 `documentURL`，该 URL 只由文档类型投影。移除当前内容所在根时清空内容选中。
@@ -68,7 +69,7 @@ Status: active
 ## 文件系统事件
 
 - `FSEventsWatcher` 把每批文件事件合并为受影响的目录。目录重命名、创建或系统要求重扫时，同时刷新受影响的已加载子树。丢失事件或事件 ID 回卷时重扫所有已加载的根。
-- `WorkspaceModel` 在主线程刷新受影响的已加载目录。子项列表改变时才发布文件树版本。每批在独立的 `autoreleasepool` 中处理，并继续检查当前文档的外部修改。
+- `WorkspaceModel` 在主线程立即触发当前文档的外部修改检查，合并重叠的 `DirectoryChanges` 批次，把符号链接解析、路径匹配、目录遍历与排序委派给后台 `DirectoryScannerActor`（在独立 `autoreleasepool` 中执行）；根变更或新的 `.allRoots` 事件取消在途扫描并递增代次令牌，阻断过时快照。扫描完成后回到主线程复用未变更的 `FileNode` 节点完成对账，仅当子项列表实际变化时才发布 `treeRevision` 与定向 `TreeUpdate`，由 `FolderTreeView` 校验节点挂接后执行 `reloadItem(_:reloadChildren: true)`。
 
 ## 验证
 

@@ -155,9 +155,12 @@ final class FenceAwareChunkerTests: XCTestCase {
             "无尾随换行",
             "# 标题\n\n段落。\n",
             backtickFenceDocument,
+            backtickFenceDocument.replacingOccurrences(of: "\n", with: "\r\n"),
             tildeFenceDocument,
+            tildeFenceDocument.replacingOccurrences(of: "\n", with: "\r\n"),
             String(repeating: "- item\n\n", count: 40),
             makeMixedDocument(targetBytes: 20 * 1024),
+            makeMixedDocument(targetBytes: 20 * 1024).replacingOccurrences(of: "\n", with: "\r\n"),
         ]
         for source in sources {
             XCTAssertEqual(FenceAwareChunker.split(source).joined(), source)
@@ -169,14 +172,99 @@ final class FenceAwareChunkerTests: XCTestCase {
     func testEveryChunkHasBalancedFenceMarkers() {
         let sources = [
             backtickFenceDocument,
+            backtickFenceDocument.replacingOccurrences(of: "\n", with: "\r\n"),
             tildeFenceDocument,
+            tildeFenceDocument.replacingOccurrences(of: "\n", with: "\r\n"),
             makeMixedDocument(targetBytes: 20 * 1024),
+            makeMixedDocument(targetBytes: 20 * 1024).replacingOccurrences(of: "\n", with: "\r\n"),
         ]
         for source in sources {
             for chunk in FenceAwareChunker.split(source, targetBytes: 256) {
                 XCTAssertEqual(fenceMarkerLineCount(in: chunk) % 2, 0)
             }
         }
+    }
+
+    func testCRLFSplitsAtBlankLineWhenChunkReachesTarget() {
+        let target = 64
+        let source = String(repeating: "a", count: 60) + "\r\n\r\n" + String(repeating: "b", count: 10)
+        let chunks = FenceAwareChunker.split(source, targetBytes: target)
+
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertEqual(chunks[0].utf8.count, target)
+        XCTAssertTrue(chunks[0].hasSuffix("\r\n\r\n"))
+        XCTAssertEqual(chunks[1], String(repeating: "b", count: 10))
+        XCTAssertEqual(chunks.joined(), source)
+    }
+
+    func testCRLFWhitespaceOnlyLineDoesNotSplit() {
+        let target = 64
+        let source = String(repeating: "a", count: 60) + "\r\n   \r\n" + String(repeating: "b", count: 10)
+        let chunks = FenceAwareChunker.split(source, targetBytes: target)
+
+        XCTAssertEqual(chunks, [source])
+    }
+
+    func testCRLFFenceBlockStaysInOneChunk() {
+        let target = 64
+        let source = "```swift\r\n"
+            + (0..<6).map { "let value\($0) = \($0)" }.joined(separator: "\r\n") + "\r\n"
+            + "\r\n"
+            + (0..<3).map { "print(value\($0))" }.joined(separator: "\r\n") + "\r\n"
+            + "``` \t\r\n"
+            + "\r\n"
+            + "结尾段落"
+        let chunks = FenceAwareChunker.split(source, targetBytes: target)
+
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertTrue(chunks[0].contains("```swift\r\n"))
+        XCTAssertTrue(chunks[0].hasSuffix("``` \t\r\n\r\n"))
+        XCTAssertEqual(chunks[1], "结尾段落")
+        XCTAssertEqual(fenceMarkerLineCount(in: chunks[0]) % 2, 0)
+        XCTAssertEqual(chunks.joined(), source)
+    }
+
+    func testMixedLineEndingsSplitAndRejoinLosslessly() {
+        let target = 32
+        let part1 = String(repeating: "a", count: 30) + "\r\n\r\n"
+        let part2 = String(repeating: "b", count: 30) + "\r\r"
+        let part3 = String(repeating: "c", count: 30) + "\n\n"
+        let part4 = "tail\r\r\nend"
+        let source = part1 + part2 + part3 + part4
+        let chunks = FenceAwareChunker.split(source, targetBytes: target)
+
+        XCTAssertEqual(chunks, [part1, part2, part3, part4])
+        XCTAssertEqual(chunks.joined(), source)
+        XCTAssertEqual(Array(chunks.joined().utf8), Array(source.utf8))
+    }
+
+    func testLeadingInlineBacktickSpanDoesNotOpenFence() {
+        let target = 64
+        let first = "```inline``` " + String(repeating: "a", count: 55) + "\n\n"
+        let second = "  ```foo`bar\n" + String(repeating: "b", count: 55) + "\n\n"
+        let third = "结尾"
+        let source = first + second + third
+        let chunks = FenceAwareChunker.split(source, targetBytes: target)
+
+        XCTAssertEqual(chunks, [first, second, third])
+        XCTAssertEqual(chunks.joined(), source)
+    }
+
+    func testTildeFenceAllowsBackticksInInfoString() {
+        let target = 64
+        let source = "~~~`swift`\n"
+            + String(repeating: "a", count: 60) + "\n"
+            + "\n"
+            + String(repeating: "b", count: 10) + "\n"
+            + "~~~\n"
+            + "\n"
+            + "结尾"
+        let chunks = FenceAwareChunker.split(source, targetBytes: target)
+
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertTrue(chunks[0].hasSuffix("~~~\n\n"))
+        XCTAssertEqual(chunks[1], "结尾")
+        XCTAssertEqual(chunks.joined(), source)
     }
 
     /// “约 8 KiB”语义：除末块外每块都达到 targetBytes（末块可能不足）。
@@ -239,7 +327,7 @@ final class FenceAwareChunkerTests: XCTestCase {
     }
 
     private func fenceMarkerLineCount(in chunk: String) -> Int {
-        chunk.split(separator: "\n").count { line in
+        chunk.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }).count { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             return trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
         }

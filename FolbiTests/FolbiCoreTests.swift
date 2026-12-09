@@ -333,6 +333,192 @@ final class FolbiCoreTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
+    func testRenameSelectionRangeSelectsStemForFilesAndFullNameForDirectoriesAndDotfiles() {
+        XCTAssertEqual(
+            WorkspaceModel.renameSelectionRange(for: "INDEX.md", isDirectory: false),
+            NSRange(location: 0, length: 5)
+        )
+        XCTAssertEqual(
+            WorkspaceModel.renameSelectionRange(for: "archive.tar.gz", isDirectory: false),
+            NSRange(location: 0, length: 11)
+        )
+        XCTAssertEqual(
+            WorkspaceModel.renameSelectionRange(for: ".gitignore", isDirectory: false),
+            NSRange(location: 0, length: 10)
+        )
+        XCTAssertEqual(
+            WorkspaceModel.renameSelectionRange(for: "Makefile", isDirectory: false),
+            NSRange(location: 0, length: 8)
+        )
+        XCTAssertEqual(
+            WorkspaceModel.renameSelectionRange(for: "v1.0", isDirectory: true),
+            NSRange(location: 0, length: 4)
+        )
+    }
+
+    @MainActor
+    func testRenameFileUpdatesDiskSelectionAndOpenDirtyDocumentWithoutExternalConflict() async throws {
+        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.RenameFile.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let originalFile = root.appendingPathComponent("NOTES.md")
+        try "# Original\n".write(to: originalFile, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let rootNode = try XCTUnwrap(model.roots.first)
+        _ = try rootNode.loadChildren()
+        let openedDoc = await model.openDocument(at: originalFile)
+        XCTAssertTrue(openedDoc)
+
+        model.text = "# Local edit\n"
+        XCTAssertTrue(model.isDirty)
+        let revisionBefore = model.treeRevision
+
+        let renamed = await model.performRenameItem(at: originalFile, to: "RENAMED.md", presentsError: false)
+        let renamedFile = root.appendingPathComponent("RENAMED.md").standardizedFileURL
+
+        XCTAssertTrue(renamed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: originalFile.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renamedFile.path))
+        XCTAssertEqual(model.documentURL, renamedFile)
+        XCTAssertEqual(model.treeSelectionURL, renamedFile)
+        XCTAssertEqual(model.text, "# Local edit\n")
+        XCTAssertTrue(model.isDirty)
+        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertGreaterThan(model.treeRevision, revisionBefore)
+        XCTAssertNil(rootNode.children)
+
+        model.handleFileSystemChange(.directories([root.path: .children]), watchedURLs: [root])
+        await model.waitForTreeRefreshIdle()
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.text, "# Local edit\n")
+    }
+
+    @MainActor
+    func testRenameParentFolderRemapsOpenDocumentAndSelectionWithoutExternalConflict() async throws {
+        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.RenameFolder.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let docsFolder = root.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsFolder, withIntermediateDirectories: false)
+        let originalFile = docsFolder.appendingPathComponent("NOTES.md")
+        try "# Original\n".write(to: originalFile, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedDoc = await model.openDocument(at: originalFile)
+        XCTAssertTrue(openedDoc)
+
+        model.text = "# Edited inside folder\n"
+        let renamed = await model.performRenameItem(at: docsFolder, to: "guides", presentsError: false)
+        let expectedFile = root
+            .appendingPathComponent("guides", isDirectory: true)
+            .appendingPathComponent("NOTES.md")
+            .standardizedFileURL
+
+        XCTAssertTrue(renamed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: docsFolder.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: expectedFile.path))
+        XCTAssertEqual(model.documentURL, expectedFile)
+        XCTAssertEqual(model.treeSelectionURL, expectedFile)
+        XCTAssertEqual(model.text, "# Edited inside folder\n")
+        XCTAssertTrue(model.isDirty)
+        XCTAssertFalse(model.hasExternalConflict)
+
+        model.handleFileSystemChange(.directories([root.path: .subtree]), watchedURLs: [root])
+        await model.waitForTreeRefreshIdle()
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.text, "# Edited inside folder\n")
+    }
+
+    @MainActor
+    func testRenameRejectsInvalidNamesSiblingCollisionsAndRootFolders() async throws {
+        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.RenameErrors.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let fileA = root.appendingPathComponent("a.md")
+        let fileB = root.appendingPathComponent("b.md")
+        try "A".write(to: fileA, atomically: true, encoding: .utf8)
+        try "B".write(to: fileB, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedDoc = await model.openDocument(at: fileA)
+        XCTAssertTrue(openedDoc)
+        let revisionBefore = model.treeRevision
+
+        let emptyResult = await model.performRenameItem(at: fileA, to: "   ", presentsError: false)
+        let slashResult = await model.performRenameItem(at: fileA, to: "sub/a.md", presentsError: false)
+        let dotResult = await model.performRenameItem(at: fileA, to: "..", presentsError: false)
+        let collisionResult = await model.performRenameItem(at: fileA, to: "b.md", presentsError: false)
+        let rootResult = await model.performRenameItem(at: root, to: "renamed-root", presentsError: false)
+
+        XCTAssertFalse(emptyResult)
+        XCTAssertFalse(slashResult)
+        XCTAssertFalse(dotResult)
+        XCTAssertFalse(collisionResult)
+        XCTAssertFalse(rootResult)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileA.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileB.path))
+        XCTAssertEqual(model.documentURL, fileA.standardizedFileURL)
+        XCTAssertEqual(model.treeRevision, revisionBefore)
+    }
+
+    @MainActor
+    func testTrashFileAndAncestorFolderClearsAffectedContentAndRejectsRootFolder() async throws {
+        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.Trash.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let keepFile = root.appendingPathComponent("keep.md")
+        let scratchFile = root.appendingPathComponent("scratch.md")
+        let folder = root.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let nestedFile = folder.appendingPathComponent("child.md")
+        try "keep".write(to: keepFile, atomically: true, encoding: .utf8)
+        try "scratch".write(to: scratchFile, atomically: true, encoding: .utf8)
+        try "child".write(to: nestedFile, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedKeep = await model.openDocument(at: keepFile)
+        XCTAssertTrue(openedKeep)
+
+        let rootTrashed = await model.performTrashItem(at: root, presentsError: false)
+        XCTAssertFalse(rootTrashed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.path))
+
+        let unrelatedTrashed = await model.performTrashItem(at: scratchFile, presentsError: false)
+        XCTAssertTrue(unrelatedTrashed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: scratchFile.path))
+        XCTAssertEqual(model.documentURL, keepFile.standardizedFileURL)
+
+        let openedNested = await model.openDocument(at: nestedFile)
+        XCTAssertTrue(openedNested)
+        let folderTrashed = await model.performTrashItem(at: folder, presentsError: false)
+        XCTAssertTrue(folderTrashed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertNil(model.currentContent)
+        XCTAssertNil(model.documentURL)
+        XCTAssertNil(model.treeSelectionURL)
+    }
+
     @MainActor
     func testImmediateExitPathsFlushLiveEditorTextWithin100ms() async throws {
         let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
