@@ -6,6 +6,11 @@ import XCTest
 final class GitHistoryViewTests: XCTestCase {
     @MainActor
     func testCreamDiffUsesBrandSurfaceForHunkAndContextGutter() throws {
+        let surfaceTheme = SurfaceTheme.resolve(
+            appearanceMode: .folbiCream,
+            selectedTheme: .default,
+            colorScheme: .light
+        )
         let hostingView = NSHostingView(rootView:
             VStack(spacing: 0) {
                 InlineDiffView(patchText: "@@ -1 +1 @@\n 上下文\n")
@@ -14,6 +19,7 @@ final class GitHistoryViewTests: XCTestCase {
                     .frame(height: 10)
             }
                 .environment(\.appearanceMode, .folbiCream)
+                .environment(\.surfaceTheme, surfaceTheme)
                 .frame(width: 240, height: 90)
                 .background(BrandPalette.surface)
         )

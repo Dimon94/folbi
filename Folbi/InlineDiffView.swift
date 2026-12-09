@@ -157,8 +157,23 @@ struct InlineDiffView: View, Equatable {
 struct InlineDiffPalette: Equatable {
     let appearanceMode: AppearanceMode
     let colorScheme: ColorScheme
+    let surfaceTheme: SurfaceTheme
 
-    var usesBrandSkin: Bool { appearanceMode.usesBrandSkin }
+    init(
+        appearanceMode: AppearanceMode,
+        colorScheme: ColorScheme,
+        surfaceTheme: SurfaceTheme? = nil
+    ) {
+        self.appearanceMode = appearanceMode
+        self.colorScheme = colorScheme
+        self.surfaceTheme = surfaceTheme ?? SurfaceTheme.resolve(
+            appearanceMode: appearanceMode,
+            selectedTheme: .default,
+            colorScheme: colorScheme
+        )
+    }
+
+    var usesBrandSkin: Bool { surfaceTheme.isBrandSkin }
 
     var effectiveAppearance: NSAppearance? {
         switch appearanceMode {
@@ -172,35 +187,35 @@ struct InlineDiffPalette: Equatable {
     }
 
     var background: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.surface) : .textBackgroundColor
+        usesBrandSkin ? NSColor(surfaceTheme.primarySurface) : .textBackgroundColor
     }
 
     var gutterBackground: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.layeredSurface) : NSColor.secondaryLabelColor.withAlphaComponent(0.08)
+        usesBrandSkin ? NSColor(surfaceTheme.layeredSurface) : NSColor.secondaryLabelColor.withAlphaComponent(0.08)
     }
 
     var hunkBackground: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.layeredSurface) : .controlBackgroundColor
+        usesBrandSkin ? NSColor(surfaceTheme.layeredSurface) : .controlBackgroundColor
     }
 
     var dividerColor: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.divider) : .separatorColor
+        usesBrandSkin ? NSColor(surfaceTheme.divider) : .separatorColor
     }
 
     var primaryText: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.primaryText) : .labelColor
+        usesBrandSkin ? NSColor(surfaceTheme.primaryText) : .labelColor
     }
 
     var secondaryText: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.secondaryText) : .secondaryLabelColor
+        usesBrandSkin ? NSColor(surfaceTheme.secondaryText) : .secondaryLabelColor
     }
 
     var tertiaryText: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.secondaryText).withAlphaComponent(0.75) : .tertiaryLabelColor
+        usesBrandSkin ? NSColor(surfaceTheme.secondaryText).withAlphaComponent(0.75) : .tertiaryLabelColor
     }
 
     var selectionBackground: NSColor {
-        usesBrandSkin ? NSColor(BrandPalette.selection) : .selectedTextBackgroundColor
+        usesBrandSkin ? NSColor(surfaceTheme.selection) : .selectedTextBackgroundColor
     }
 
     func signColor(for kind: InlineDiffRow.Kind) -> NSColor {
@@ -353,12 +368,17 @@ private struct InlineDiffCanvas: View {
     let rows: [InlineDiffRow]
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         InlineDiffTextViewRepresentable(
             patchText: patchText,
             rows: rows,
-            palette: InlineDiffPalette(appearanceMode: appearanceMode, colorScheme: colorScheme)
+            palette: InlineDiffPalette(
+                appearanceMode: appearanceMode,
+                colorScheme: colorScheme,
+                surfaceTheme: surfaceTheme
+            )
         )
     }
 }
