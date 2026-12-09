@@ -20,7 +20,7 @@ final class GitHistoryModel: ObservableObject {
     /// PARAM: maximumPatchBytes，单文件 patch 的 UTF-8 字节上限，固定为 1 MiB（spec #42 §4）。
     /// FAIL: 超过上限返回 exceedsLimit，不回滚文件选择。
     /// TEST: repo://FolbiTests/GitHistoryModelTests.swift
-    static let maximumPatchBytes = 1_024 * 1_024
+    nonisolated static let maximumPatchBytes = GitRepositoryReader.maximumPatchBytes
 
     let repositoryURL: URL
 
@@ -79,8 +79,7 @@ final class GitHistoryModel: ObservableObject {
         )
     }
 
-    /// 每次进入历史视图时清空浏览状态，并只读取最新一页。
-    func enterHistory() {
+    func cancelPendingTasks() {
         commitsGeneration &+= 1
         changedFilesGeneration &+= 1
         patchGeneration &+= 1
@@ -90,7 +89,20 @@ final class GitHistoryModel: ObservableObject {
         changedFilesTask = nil
         patchTask?.cancel()
         patchTask = nil
+        isLoadingCommits = false
+        isLoadingChangedFiles = false
+        isLoadingPatch = false
+    }
 
+    func waitForPendingTasks() async {
+        await commitsTask?.value
+        await changedFilesTask?.value
+        await patchTask?.value
+    }
+
+    /// 每次进入历史视图时清空浏览状态，并只读取最新一页。
+    func enterHistory() {
+        cancelPendingTasks()
         commits = []
         hasMoreCommits = true
         selectedCommit = nil
@@ -122,14 +134,19 @@ final class GitHistoryModel: ObservableObject {
                 let page = try await worker.runThrowing {
                     try reader.commits(in: repositoryURL, skip: skip, maxCount: maxCount)
                 }
-                guard let self, self.commitsGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.commitsGeneration == generation else { return }
                 self.commits.append(contentsOf: page)
                 self.hasMoreCommits = page.count == maxCount
                 self.commitsError = nil
                 self.isLoadingCommits = false
                 self.commitsTask = nil
+            } catch is CancellationError {
+                if let self, self.commitsGeneration == generation {
+                    self.isLoadingCommits = false
+                    self.commitsTask = nil
+                }
             } catch {
-                guard let self, self.commitsGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.commitsGeneration == generation else { return }
                 self.commitsError = self.gitError(error)
                 self.isLoadingCommits = false
                 self.commitsTask = nil
@@ -184,6 +201,11 @@ final class GitHistoryModel: ObservableObject {
                 self.changedFilesError = nil
                 self.isLoadingChangedFiles = false
                 self.changedFilesTask = nil
+            } catch is CancellationError {
+                if self.changedFilesGeneration == generation {
+                    self.isLoadingChangedFiles = false
+                    self.changedFilesTask = nil
+                }
             } catch {
                 guard !Task.isCancelled, self.changedFilesGeneration == generation else { return }
                 self.changedFilesError = self.gitError(error)
@@ -237,6 +259,16 @@ final class GitHistoryModel: ObservableObject {
                 self.patchResult = self.classify(patch)
                 self.isLoadingPatch = false
                 self.patchTask = nil
+            } catch GitError.exceedsLimit {
+                guard !Task.isCancelled, self.patchGeneration == generation else { return }
+                self.patchResult = .exceedsLimit
+                self.isLoadingPatch = false
+                self.patchTask = nil
+            } catch is CancellationError {
+                if self.patchGeneration == generation {
+                    self.isLoadingPatch = false
+                    self.patchTask = nil
+                }
             } catch {
                 guard !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchResult = .failure(self.gitError(error), retainedContent: retainedContent)

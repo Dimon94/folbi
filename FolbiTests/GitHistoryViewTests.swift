@@ -229,14 +229,14 @@ final class GitHistoryViewSelectionTests: XCTestCase {
 
         let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
         model.enterHistory()
-        try await GitTestSupport.waitUntil { !model.isLoadingCommits }
+        await model.waitForPendingTasks()
         let binding = GitHistoryView.commitSelectionBinding(model: model)
         XCTAssertNil(binding.wrappedValue)
 
         let second = try XCTUnwrap(model.commits.first { $0.subject == "second" })
         binding.wrappedValue = second.hash
+        await model.waitForPendingTasks()
         XCTAssertEqual(model.selectedCommit, second)
-        try await GitTestSupport.waitUntil { !model.isLoadingChangedFiles }
         XCTAssertEqual(model.changedFiles.map(\.path), ["note.txt"])
 
         // 列表翻页重置等场景可能写入已不在列表中的 hash：按取消选中处理，不崩溃、不滞留旧选中。
@@ -245,7 +245,7 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         XCTAssertEqual(model.changedFiles, [])
 
         binding.wrappedValue = second.hash
-        try await GitTestSupport.waitUntil { !model.isLoadingChangedFiles }
+        await model.waitForPendingTasks()
         binding.wrappedValue = nil
         XCTAssertNil(model.selectedCommit)
         XCTAssertEqual(model.changedFiles, [])
@@ -260,15 +260,15 @@ final class GitHistoryViewSelectionTests: XCTestCase {
 
         let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
         model.enterHistory()
-        try await GitTestSupport.waitUntil { !model.isLoadingCommits }
+        await model.waitForPendingTasks()
         model.selectCommit(try XCTUnwrap(model.commits.first { $0.subject == "second" }))
-        try await GitTestSupport.waitUntil { !model.isLoadingChangedFiles }
+        await model.waitForPendingTasks()
         let binding = GitHistoryView.fileSelectionBinding(model: model)
         XCTAssertNil(binding.wrappedValue)
 
         binding.wrappedValue = "other.txt"
+        await model.waitForPendingTasks()
         XCTAssertEqual(model.selectedFile?.path, "other.txt")
-        try await GitTestSupport.waitUntil { !model.isLoadingPatch }
         guard case .content = model.patchResult else {
             return XCTFail("选中文件应加载该文件 patch")
         }

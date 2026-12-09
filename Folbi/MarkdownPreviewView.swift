@@ -54,6 +54,7 @@ struct MarkdownPreviewView: View {
     /// 渲染序号：切分在后台线程，外部修改连发时晚到的旧结果不得覆盖新结果。
     /// 读写在主线程，经 @State 存储，跨任务捕获比较的是最新值。
     @State private var renderSequence = 0
+    @State private var imageCache = PreviewImageCache()
 
     var body: some View {
         ScrollView {
@@ -62,7 +63,13 @@ struct MarkdownPreviewView: View {
                     ForEach(chunks) { chunk in
                         Markdown(chunk.text, imageBaseURL: documentURL)
                             .markdownTheme(brandSkinEnabled ? .folbi : .gitHub)
-                            .markdownImageProvider(PreviewImageProvider(documentURL: documentURL, rootURL: rootURL))
+                            .markdownImageProvider(
+                                PreviewImageProvider(
+                                    documentURL: documentURL,
+                                    rootURL: rootURL,
+                                    cache: imageCache
+                                )
+                            )
                             .markdownTextStyle {
                                 BackgroundColor(nil)
                             }
@@ -83,6 +90,7 @@ struct MarkdownPreviewView: View {
     /// 块的 Markdown 解析在各块视图首次构建时懒执行（Markdown(String) init 内解析）。
     /// 被取代的旧任务不取消（单次切分 ≤ 约 102 ms、成本低），跑完即被序号守卫丢弃。
     private func startRender() {
+        imageCache.removeAll()
         renderSequence += 1
         let sequence = renderSequence
         let source = text
