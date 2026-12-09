@@ -7,7 +7,13 @@ import XCTest
 final class ImagePanelTests: XCTestCase {
     @MainActor
     func testBrandSkinUsesCreamSurfaceAroundImage() throws {
-        let image = ImagePanel(url: fixtureURL("png-no-extension"), brandSkinEnabled: true)
+        let surfaceTheme = SurfaceTheme.resolve(
+            appearanceMode: .folbiCream,
+            selectedTheme: .default,
+            colorScheme: .light
+        )
+        let image = ImagePanel(url: fixtureURL("png-no-extension"))
+            .environment(\.surfaceTheme, surfaceTheme)
 
         try assertRenderedBackground(of: image, equals: BrandPalette.surface, "图片面板")
     }

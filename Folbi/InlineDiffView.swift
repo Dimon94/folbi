@@ -144,19 +144,19 @@ struct InlineDiffView: View, Equatable {
 private struct InlineDiffRowView: View {
     let row: InlineDiffRow
     let minWidth: CGFloat
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         switch row {
         case .hunkHeader(_, let text):
             Text(text)
                 .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .leading)
-                .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
+                .background(surfaceTheme.layeredSurface)
         case .noNewlineMarker:
             Text("行尾无换行符")
                 .font(.caption)
@@ -193,7 +193,7 @@ private struct InlineDiffRowView: View {
     private func gutter(_ line: Int?, kind: InlineDiffRow.Kind) -> some View {
         Text(line.map(String.init) ?? "")
             .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(surfaceTheme.secondaryText)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .padding(.trailing, 6)
@@ -212,7 +212,7 @@ private struct InlineDiffRowView: View {
 
     private func signColor(for kind: InlineDiffRow.Kind) -> Color {
         switch kind {
-        case .context: return .secondary
+        case .context: return surfaceTheme.secondaryText
         case .deleted: return Color(nsColor: .systemRed)
         case .added: return Color(nsColor: .systemGreen)
         }
@@ -233,7 +233,6 @@ private struct InlineDiffRowView: View {
 
     private func gutterBackground(for kind: InlineDiffRow.Kind, hasLine: Bool) -> Color {
         if hasLine, let tint = tintColor(for: kind) { return tint.opacity(0.25) }
-        if appearanceMode.usesBrandSkin { return BrandPalette.layeredSurface }
-        return Color.secondary.opacity(0.08)
+        return surfaceTheme.layeredSurface
     }
 }
