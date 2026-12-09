@@ -8,8 +8,7 @@ import XCTest
 @MainActor
 final class FilePreviewScenarioTests: XCTestCase {
     func testFileTreeDisplaysPDFAndExcelAndSavesTextBeforeSwitching() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "FilePreviewScenarioTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -80,6 +79,28 @@ final class FilePreviewScenarioTests: XCTestCase {
         }, object: nil)
         await fulfillment(of: [notesReloaded], timeout: 3)
         XCTAssertEqual(model.text, "待保存的修改")
+    }
+
+    func testPDFBackgroundColorTracksBrandSkinAndRestoresDefault() {
+        let cream = SurfaceTheme.resolve(appearanceMode: .folbiCream, selectedTheme: .default, colorScheme: .light)
+        let native = SurfaceTheme.resolve(appearanceMode: .system, selectedTheme: .default, colorScheme: .light)
+        XCTAssertEqual(FilePreviewView.pdfBackgroundColor(surfaceTheme: cream), NSColor(BrandPalette.surface))
+        XCTAssertEqual(FilePreviewView.pdfBackgroundColor(surfaceTheme: native), .underPageBackgroundColor)
+    }
+
+    func testUnavailableViewUsesBrandSurfaceWhenEnabled() throws {
+        let theme = SurfaceTheme.resolve(appearanceMode: .folbiCream, selectedTheme: .default, colorScheme: .light)
+        let view = FilePreviewUnavailableView(url: URL(fileURLWithPath: "/tmp/sample.pdf"), surfaceTheme: theme)
+        let renderer = ImageRenderer(content: view.frame(width: 240, height: 120))
+        let image = try XCTUnwrap(renderer.nsImage)
+        let data = try XCTUnwrap(image.tiffRepresentation)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+        let actualColor = try XCTUnwrap(bitmap.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
+        let expectedColor = try XCTUnwrap(NSColor(BrandPalette.surface).usingColorSpace(.sRGB))
+
+        XCTAssertEqual(actualColor.redComponent, expectedColor.redComponent, accuracy: 0.02)
+        XCTAssertEqual(actualColor.greenComponent, expectedColor.greenComponent, accuracy: 0.02)
+        XCTAssertEqual(actualColor.blueComponent, expectedColor.blueComponent, accuracy: 0.02)
     }
 
     private func find<View: NSView>(_ type: View.Type, in view: NSView) -> View? {
