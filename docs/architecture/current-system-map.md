@@ -69,7 +69,7 @@ Status: active
 ## 文件系统事件
 
 - `FSEventsWatcher` 把每批文件事件合并为受影响的目录。目录重命名、创建或系统要求重扫时，同时刷新受影响的已加载子树。丢失事件或事件 ID 回卷时重扫所有已加载的根。
-- `WorkspaceModel` 合并重叠的 `DirectoryChanges` 批次，把路径匹配与目录扫描委派给后台 `DirectoryScannerActor`（在独立 `autoreleasepool` 中执行）；根变更或新的 `.allRoots` 事件取消在途扫描并递增代次令牌，阻断过时快照。仅当子项列表实际变化时才发布 `treeRevision` 与定向 `TreeUpdate`，由 `FolderTreeView` 校验节点挂接后执行 `reloadItem(_:reloadChildren: true)`，并继续异步检查当前文档的外部修改。
+- `WorkspaceModel` 在主线程立即触发当前文档的外部修改检查，合并重叠的 `DirectoryChanges` 批次，把符号链接解析、路径匹配、目录遍历与排序委派给后台 `DirectoryScannerActor`（在独立 `autoreleasepool` 中执行）；根变更或新的 `.allRoots` 事件取消在途扫描并递增代次令牌，阻断过时快照。扫描完成后回到主线程复用未变更的 `FileNode` 节点完成对账，仅当子项列表实际变化时才发布 `treeRevision` 与定向 `TreeUpdate`，由 `FolderTreeView` 校验节点挂接后执行 `reloadItem(_:reloadChildren: true)`。
 
 ## 验证
 

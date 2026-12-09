@@ -79,6 +79,15 @@ struct FileFingerprint: Equatable, Sendable {
     }
 }
 
+struct UnsupportedSelectionNotice: Equatable, Sendable {
+    let url: URL
+    let reason: String
+
+    var fileName: String {
+        url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+    }
+}
+
 final class FileNode: NSObject {
     let url: URL
     let isDirectory: Bool
@@ -158,6 +167,10 @@ final class FileNode: NSObject {
         }
         return LoadedDirectoryDescriptor(url: url, isLoaded: isLoaded, loadedChildren: loadedChildren)
     }
+
+    static func readEntrySnapshots(of url: URL, fileManager: FileManager = .default) throws -> [DirectoryEntrySnapshot] {
+        try DirectoryScannerActor.readEntries(of: url, fileManager: fileManager)
+    }
 }
 
 struct TreeUpdate: Equatable {
@@ -185,6 +198,7 @@ final class WorkspaceModel: ObservableObject {
         }
     }
     @Published private(set) var currentContent: WorkspaceContent?
+    @Published private(set) var unsupportedSelectionNotice: UnsupportedSelectionNotice?
     @Published private(set) var documentRevision = 0
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
@@ -237,13 +251,18 @@ final class WorkspaceModel: ObservableObject {
         recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
         documentIODelay: Duration? = nil,
         directoryScannerDelay: Duration? = nil,
-        directoryScanObserver: (@Sendable (Bool) -> Void)? = nil
+        directoryScanDelay: Duration? = nil,
+        directoryScanObserver: (@Sendable (Bool) -> Void)? = nil,
+        directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
+            try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
+        }
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
         self.directoryScanner = DirectoryScannerActor(
-            testDelay: directoryScannerDelay,
-            scanObserver: directoryScanObserver
+            testDelay: directoryScannerDelay ?? directoryScanDelay,
+            scanObserver: directoryScanObserver,
+            readEntries: directoryEntryReader
         )
         recentFolders = recentFoldersStore.load()
     }
@@ -341,6 +360,9 @@ final class WorkspaceModel: ObservableObject {
         if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
             treeSelectionURL = nil
         }
+        if unsupportedSelectionNotice?.url.pathComponents.starts(with: rootComponents) == true {
+            unsupportedSelectionNotice = nil
+        }
         var remainingRoots = roots
         remainingRoots.remove(at: rootIndex)
         replaceRoots(with: remainingRoots)
@@ -360,6 +382,7 @@ final class WorkspaceModel: ObservableObject {
     private func refreshGitHistory(previousRootURL: URL?) {
         let rootURL = activeRootURL(for: treeSelectionURL)
         guard rootURL != previousRootURL else { return }
+        gitHistory?.cancelPendingTasks()
         gitHistory = rootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
     }
 
@@ -373,8 +396,10 @@ final class WorkspaceModel: ObservableObject {
         refreshGitHistory(previousRootURL: previousRootURL)
         publishTreeUpdate(.fullReload)
         let watchedURLs = rootURLs.map { $0.resolvingSymlinksInPath() }
+        let generation = rootGeneration
         watcher.start(rootURLs: watchedURLs) { [weak self] changes in
-            self?.handleFileSystemChange(changes, watchedURLs: watchedURLs)
+            guard let self, self.rootGeneration == generation else { return }
+            self.handleFileSystemChange(changes, watchedURLs: watchedURLs)
         }
     }
 
@@ -592,6 +617,8 @@ final class WorkspaceModel: ObservableObject {
         case .image, .readOnlyPreview:
             if currentContent == content {
                 cancelPendingLoad()
+                unsupportedSelectionNotice = nil
+                treeSelectionURL = content.url
                 return true
             }
             guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -606,6 +633,8 @@ final class WorkspaceModel: ObservableObject {
         let standardizedURL = url.standardizedFileURL
         if standardizedURL == documentURL {
             cancelPendingLoad()
+            unsupportedSelectionNotice = nil
+            treeSelectionURL = standardizedURL
             return true
         }
         guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -613,13 +642,18 @@ final class WorkspaceModel: ObservableObject {
         do {
             let applied = try await loadDocument(at: standardizedURL)
             guard applied else { return false }
+            unsupportedSelectionNotice = nil
             treeSelectionURL = standardizedURL
             return true
         } catch is CancellationError {
             return false
         } catch {
-            presentError(error, title: "无法打开文件")
-            return false
+            unsupportedSelectionNotice = UnsupportedSelectionNotice(
+                url: standardizedURL,
+                reason: error.localizedDescription
+            )
+            treeSelectionURL = standardizedURL
+            return true
         }
     }
 
@@ -780,6 +814,14 @@ final class WorkspaceModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    func openInDefaultApp(_ url: URL) {
+        NSWorkspace.shared.open(url)
+    }
+
+    func dismissUnsupportedSelectionNotice() {
+        unsupportedSelectionNotice = nil
+    }
+
     func presentError(_ error: Error, title: String) {
         let alert = NSAlert(error: error)
         alert.messageText = title
@@ -930,6 +972,7 @@ final class WorkspaceModel: ObservableObject {
             if loadGeneration == generation {
                 pendingLoadTask = nil
             }
+            guard !Task.isCancelled, loadGeneration == generation else { return false }
             throw error
         }
         if loadGeneration == generation {
@@ -952,6 +995,7 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = loaded.text
         currentContent = .document(url)
+        unsupportedSelectionNotice = nil
         fingerprint = loaded.fingerprint
         isDirty = false
         hasExternalConflict = false
@@ -967,6 +1011,7 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = ""
         currentContent = content
+        unsupportedSelectionNotice = nil
         fingerprint = nil
         isDirty = false
         hasExternalConflict = false
@@ -990,12 +1035,16 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func handleFileSystemChange(_ changes: DirectoryChanges, watchedURLs: [URL]) {
-        enqueueFileSystemRefresh(changes, watchedURLs: watchedURLs)
-
-        guard let documentURL else { return }
-        Task { [weak self] in
-            await self?.reconcileExternalDocumentChange(at: documentURL)
+        if let documentURL {
+            Task { [weak self] in
+                await self?.reconcileExternalDocumentChange(at: documentURL)
+            }
         }
+        enqueueFileSystemRefresh(changes, watchedURLs: watchedURLs)
+    }
+
+    func waitForTreeRefreshIdle() async {
+        await waitForTreeWork()
     }
 
     private func reconcileExternalDocumentChange(at url: URL) async {
@@ -1020,6 +1069,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func enqueueFileSystemRefresh(_ changes: DirectoryChanges, watchedURLs: [URL]) {
+        guard !roots.isEmpty else { return }
         if activeTreeRefreshTask != nil {
             if changes.isAllRoots && !activeTreeRefreshIsAllRoots {
                 refreshGeneration &+= 1

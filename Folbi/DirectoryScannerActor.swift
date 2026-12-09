@@ -99,13 +99,18 @@ struct DirectoryScanResult: Sendable {
 actor DirectoryScannerActor {
     private let testDelay: Duration?
     private let scanObserver: (@Sendable (Bool) -> Void)?
+    private let readEntries: @Sendable (URL) throws -> [DirectoryEntrySnapshot]
 
     init(
         testDelay: Duration? = nil,
-        scanObserver: (@Sendable (Bool) -> Void)? = nil
+        scanObserver: (@Sendable (Bool) -> Void)? = nil,
+        readEntries: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
+            try DirectoryScannerActor.readEntries(of: $0, fileManager: .default)
+        }
     ) {
         self.testDelay = testDelay
         self.scanObserver = scanObserver
+        self.readEntries = readEntries
     }
 
     nonisolated static func readEntries(
@@ -135,8 +140,9 @@ actor DirectoryScannerActor {
         }
         try Task.checkCancellation()
         notifyObserver()
+        let reader = readEntries
         return try autoreleasepool {
-            try Self.readEntries(of: url)
+            try reader(url)
         }
     }
 
@@ -246,7 +252,8 @@ actor DirectoryScannerActor {
         guard descriptor.isLoaded else { return }
         try Task.checkCancellation()
         if snapshots[descriptor.url] == nil {
-            guard let entries = autoreleasepool(invoking: { try? Self.readEntries(of: descriptor.url) }) else {
+            let reader = readEntries
+            guard let entries = autoreleasepool(invoking: { try? reader(descriptor.url) }) else {
                 return
             }
             snapshots[descriptor.url] = entries
