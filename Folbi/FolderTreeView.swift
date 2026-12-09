@@ -327,12 +327,24 @@ struct FolderTreeView: NSViewRepresentable {
         }
 
         @MainActor @objc func handleClick() {
-            guard let outlineView,
-                  outlineView.clickedRow >= 0,
-                  let node = outlineView.item(atRow: outlineView.clickedRow) as? FileNode,
+            guard let outlineView else { return }
+            let row = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
+            guard row >= 0 else { return }
+            if let previousSelectedRow = (outlineView as? ContextOutlineView)?.selectedRowBeforeMouseDown,
+               previousSelectedRow != row {
+                return
+            }
+            guard let node = outlineView.item(atRow: row) as? FileNode,
                   !node.isDirectory,
                   node.url == model.currentContent?.url else { return }
             onFileActivated()
+            if model.previewURL == node.url {
+                selectionTask?.cancel()
+                let targetURL = node.url
+                selectionTask = Task { @MainActor [weak self] in
+                    _ = await self?.model.openFile(at: targetURL)
+                }
+            }
         }
 
         @objc func handleDoubleClick() {
@@ -646,6 +658,13 @@ private final class ContextOutlineView: NSOutlineView {
     var contextMenuProvider: ((FileNode) -> NSMenu)?
     var emptyAreaContextMenuProvider: (() -> NSMenu)?
     var onReturnKey: (() -> Void)?
+    private(set) var selectedRowBeforeMouseDown: Int?
+
+    override func mouseDown(with event: NSEvent) {
+        selectedRowBeforeMouseDown = selectedRow
+        defer { selectedRowBeforeMouseDown = nil }
+        super.mouseDown(with: event)
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)

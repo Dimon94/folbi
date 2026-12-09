@@ -147,8 +147,13 @@ struct ContentView: View {
                     ImagePanel(url: url)
                         .id(url)
                 } else if case .readOnlyPreview(let url, let format) = model.currentContent {
-                    FilePreviewView(url: url, format: format)
-                        .id(url)
+                    FilePreviewView(
+                        url: url,
+                        format: format,
+                        revision: model.previewRevision,
+                        onReload: model.reloadActivePreview
+                    )
+                    .id(url)
                 } else if case .unsupportedFile(let url, let reason) = model.currentContent {
                     UnsupportedFileView(
                         url: url,
