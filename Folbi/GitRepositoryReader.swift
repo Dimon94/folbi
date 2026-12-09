@@ -146,7 +146,7 @@ struct GitRepositoryReader {
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
         try process.run()
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        let data = try stdout.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         return GitProcessResult(stdout: data, exitCode: process.terminationStatus)
     }
