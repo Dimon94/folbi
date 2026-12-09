@@ -127,9 +127,7 @@ struct GitHistoryView: View {
 
     private var commitListColumn: some View {
         VStack(spacing: 0) {
-            if appearanceMode.usesBrandSkin {
-                columnHeader("提交历史")
-            }
+            columnHeader("提交历史")
 
             if let commitsError = model.commitsError {
                 inlineError(commitsError)
@@ -206,9 +204,7 @@ struct GitHistoryView: View {
 
     private var changedFilesColumn: some View {
         VStack(spacing: 0) {
-            if appearanceMode.usesBrandSkin {
-                columnHeader("已更改文件（\(model.changedFiles.count)）")
-            }
+            columnHeader("已更改文件（\(model.changedFiles.count)）")
 
             if let changedFilesError = model.changedFilesError {
                 inlineError(changedFilesError)
@@ -348,20 +344,7 @@ struct GitHistoryView: View {
     private func selectedFileDiff(_ patchText: String) -> some View {
         VStack(spacing: 0) {
             if let file = model.selectedFile {
-                if appearanceMode.usesBrandSkin {
-                    columnHeader(displayPath(of: file))
-                } else {
-                    Text(displayPath(of: file))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(displayPath(of: file))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Divider()
-                }
+                columnHeader(displayPath(of: file))
             }
             InlineDiffView(patchText: patchText)
                 .equatable()

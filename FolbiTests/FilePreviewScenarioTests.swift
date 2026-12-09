@@ -82,6 +82,40 @@ final class FilePreviewScenarioTests: XCTestCase {
         XCTAssertEqual(model.text, "待保存的修改")
     }
 
+    func testPDFBackgroundColorTracksBrandSkinAndRestoresDefault() {
+        let fallback = NSColor.windowBackgroundColor
+
+        XCTAssertEqual(
+            FilePreviewView.pdfBackgroundColor(brandSkinEnabled: true, defaultColor: fallback),
+            NSColor(BrandPalette.surface)
+        )
+        XCTAssertEqual(
+            FilePreviewView.pdfBackgroundColor(brandSkinEnabled: false, defaultColor: fallback),
+            fallback
+        )
+        XCTAssertEqual(
+            FilePreviewView.pdfBackgroundColor(brandSkinEnabled: false),
+            .underPageBackgroundColor
+        )
+    }
+
+    func testUnavailableViewUsesBrandSurfaceWhenEnabled() throws {
+        let view = FilePreviewUnavailableView(
+            url: URL(fileURLWithPath: "/tmp/sample.pdf"),
+            brandSkinEnabled: true
+        )
+        let renderer = ImageRenderer(content: view.frame(width: 240, height: 120))
+        let image = try XCTUnwrap(renderer.nsImage)
+        let data = try XCTUnwrap(image.tiffRepresentation)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+        let actualColor = try XCTUnwrap(bitmap.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
+        let expectedColor = try XCTUnwrap(NSColor(BrandPalette.surface).usingColorSpace(.sRGB))
+
+        XCTAssertEqual(actualColor.redComponent, expectedColor.redComponent, accuracy: 0.02)
+        XCTAssertEqual(actualColor.greenComponent, expectedColor.greenComponent, accuracy: 0.02)
+        XCTAssertEqual(actualColor.blueComponent, expectedColor.blueComponent, accuracy: 0.02)
+    }
+
     private func find<View: NSView>(_ type: View.Type, in view: NSView) -> View? {
         if let match = view as? View { return match }
         for subview in view.subviews {

@@ -1,5 +1,6 @@
 import AppKit
 import CodeEditLanguages
+import CodeEditSourceEditor
 import MarkdownUI
 import SwiftUI
 
@@ -43,7 +44,7 @@ struct MarkdownPreviewView: View {
 
     /// 内容源 = 编辑缓冲区文本。
     let text: String
-    let background: Color
+    let editorTheme: EditorTheme
     let brandSkinEnabled: Bool
     /// 图片解析基准（#16）：相对路径以其所在目录为基准（GitHub 惯例）。
     let documentURL: URL
@@ -57,12 +58,16 @@ struct MarkdownPreviewView: View {
     @State private var imageCache = PreviewImageCache()
 
     var body: some View {
+        let palette = MarkdownPreviewPalette.resolve(
+            editorTheme: editorTheme,
+            brandSkinEnabled: brandSkinEnabled
+        )
         ScrollView {
             if let chunks {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(chunks) { chunk in
                         Markdown(chunk.text, imageBaseURL: documentURL)
-                            .markdownTheme(brandSkinEnabled ? .folbi : .gitHub)
+                            .markdownTheme(.markdownPreview(palette))
                             .markdownImageProvider(
                                 PreviewImageProvider(
                                     documentURL: documentURL,
@@ -81,7 +86,7 @@ struct MarkdownPreviewView: View {
                 .padding(.vertical)
             }
         }
-        .background(brandSkinEnabled ? BrandPalette.surface : background)
+        .background(palette.surface)
         .onAppear(perform: startRender)
         .onChange(of: text) { _ in startRender() }
     }
@@ -104,109 +109,147 @@ struct MarkdownPreviewView: View {
     }
 }
 
-private extension Theme {
-    static let folbi = Theme.gitHub
-        .text {
-            ForegroundColor(BrandPalette.primaryText)
-            BackgroundColor(nil)
-            FontSize(16)
+struct MarkdownPreviewPalette: Equatable {
+    let surface: Color
+    let layeredSurface: Color
+    let primaryText: Color
+    let secondaryText: Color
+    let divider: Color
+    let link: Color
+
+    static let folbi = MarkdownPreviewPalette(
+        surface: BrandPalette.surface,
+        layeredSurface: BrandPalette.layeredSurface,
+        primaryText: BrandPalette.primaryText,
+        secondaryText: BrandPalette.secondaryText,
+        divider: BrandPalette.divider,
+        link: BrandPalette.primaryAction
+    )
+
+    static func resolve(
+        editorTheme: EditorTheme,
+        brandSkinEnabled: Bool
+    ) -> MarkdownPreviewPalette {
+        if brandSkinEnabled {
+            return .folbi
         }
-        .code {
-            FontFamilyVariant(.monospaced)
-            FontSize(.em(0.85))
-            BackgroundColor(BrandPalette.layeredSurface)
-        }
-        .link {
-            ForegroundColor(BrandPalette.primaryAction)
-        }
-        .heading1 { configuration in
-            VStack(alignment: .leading, spacing: 0) {
-                configuration.label
-                    .relativePadding(.bottom, length: .em(0.3))
-                    .relativeLineSpacing(.em(0.125))
-                    .markdownMargin(top: 24, bottom: 16)
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(2))
-                    }
-                Divider().overlay(BrandPalette.divider)
+        let primaryText = Color(nsColor: editorTheme.text.color)
+        return MarkdownPreviewPalette(
+            surface: Color(nsColor: editorTheme.background),
+            layeredSurface: Color(nsColor: editorTheme.lineHighlight),
+            primaryText: primaryText,
+            secondaryText: primaryText.opacity(0.72),
+            divider: primaryText.opacity(0.22),
+            link: Color(nsColor: editorTheme.values.color)
+        )
+    }
+}
+
+extension MarkdownUI.Theme {
+    static func markdownPreview(_ palette: MarkdownPreviewPalette) -> MarkdownUI.Theme {
+        MarkdownUI.Theme.gitHub
+            .text {
+                ForegroundColor(palette.primaryText)
+                BackgroundColor(nil)
+                FontSize(16)
             }
-        }
-        .heading2 { configuration in
-            VStack(alignment: .leading, spacing: 0) {
-                configuration.label
-                    .relativePadding(.bottom, length: .em(0.3))
-                    .relativeLineSpacing(.em(0.125))
-                    .markdownMargin(top: 24, bottom: 16)
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(1.5))
-                    }
-                Divider().overlay(BrandPalette.divider)
+            .code {
+                FontFamilyVariant(.monospaced)
+                FontSize(.em(0.85))
+                BackgroundColor(palette.layeredSurface)
             }
-        }
-        .heading6 { configuration in
-            configuration.label
-                .relativeLineSpacing(.em(0.125))
-                .markdownMargin(top: 24, bottom: 16)
-                .markdownTextStyle {
-                    FontWeight(.semibold)
-                    FontSize(.em(0.85))
-                    ForegroundColor(BrandPalette.secondaryText)
+            .link {
+                ForegroundColor(palette.link)
+            }
+            .heading1 { configuration in
+                VStack(alignment: .leading, spacing: 0) {
+                    configuration.label
+                        .relativePadding(.bottom, length: .em(0.3))
+                        .relativeLineSpacing(.em(0.125))
+                        .markdownMargin(top: 24, bottom: 16)
+                        .markdownTextStyle {
+                            FontWeight(.semibold)
+                            FontSize(.em(2))
+                        }
+                    Divider().overlay(palette.divider)
                 }
-        }
-        .blockquote { configuration in
-            HStack(spacing: 0) {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(BrandPalette.divider)
-                    .relativeFrame(width: .em(0.2))
-                configuration.label
-                    .markdownTextStyle { ForegroundColor(BrandPalette.secondaryText) }
-                    .relativePadding(.horizontal, length: .em(1))
             }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .codeBlock { configuration in
-            ScrollView(.horizontal) {
+            .heading2 { configuration in
+                VStack(alignment: .leading, spacing: 0) {
+                    configuration.label
+                        .relativePadding(.bottom, length: .em(0.3))
+                        .relativeLineSpacing(.em(0.125))
+                        .markdownMargin(top: 24, bottom: 16)
+                        .markdownTextStyle {
+                            FontWeight(.semibold)
+                            FontSize(.em(1.5))
+                        }
+                    Divider().overlay(palette.divider)
+                }
+            }
+            .heading6 { configuration in
+                configuration.label
+                    .relativeLineSpacing(.em(0.125))
+                    .markdownMargin(top: 24, bottom: 16)
+                    .markdownTextStyle {
+                        FontWeight(.semibold)
+                        FontSize(.em(0.85))
+                        ForegroundColor(palette.secondaryText)
+                    }
+            }
+            .blockquote { configuration in
+                HStack(spacing: 0) {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(palette.divider)
+                        .relativeFrame(width: .em(0.2))
+                    configuration.label
+                        .markdownTextStyle { ForegroundColor(palette.secondaryText) }
+                        .relativePadding(.horizontal, length: .em(1))
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .codeBlock { configuration in
+                ScrollView(.horizontal) {
+                    configuration.label
+                        .fixedSize(horizontal: false, vertical: true)
+                        .relativeLineSpacing(.em(0.225))
+                        .markdownTextStyle {
+                            FontFamilyVariant(.monospaced)
+                            FontSize(.em(0.85))
+                        }
+                        .padding(16)
+                }
+                .background(palette.layeredSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .markdownMargin(top: 0, bottom: 16)
+            }
+            .table { configuration in
                 configuration.label
                     .fixedSize(horizontal: false, vertical: true)
-                    .relativeLineSpacing(.em(0.225))
-                    .markdownTextStyle {
-                        FontFamilyVariant(.monospaced)
-                        FontSize(.em(0.85))
-                    }
-                    .padding(16)
+                    .markdownTableBorderStyle(.init(color: palette.divider))
+                    .markdownTableBackgroundStyle(
+                        .alternatingRows(palette.surface, palette.layeredSurface)
+                    )
+                    .markdownMargin(top: 0, bottom: 16)
             }
-            .background(BrandPalette.layeredSurface)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .markdownMargin(top: 0, bottom: 16)
-        }
-        .table { configuration in
-            configuration.label
-                .fixedSize(horizontal: false, vertical: true)
-                .markdownTableBorderStyle(.init(color: BrandPalette.divider))
-                .markdownTableBackgroundStyle(
-                    .alternatingRows(BrandPalette.surface, BrandPalette.layeredSurface)
-                )
-                .markdownMargin(top: 0, bottom: 16)
-        }
-        .tableCell { configuration in
-            configuration.label
-                .markdownTextStyle {
-                    if configuration.row == 0 {
-                        FontWeight(.semibold)
+            .tableCell { configuration in
+                configuration.label
+                    .markdownTextStyle {
+                        if configuration.row == 0 {
+                            FontWeight(.semibold)
+                        }
+                        BackgroundColor(nil)
                     }
-                    BackgroundColor(nil)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, 6)
-                .padding(.horizontal, 13)
-                .relativeLineSpacing(.em(0.25))
-        }
-        .thematicBreak {
-            Divider()
-                .relativeFrame(height: .em(0.25))
-                .overlay(BrandPalette.divider)
-                .markdownMargin(top: 24, bottom: 24)
-        }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 13)
+                    .relativeLineSpacing(.em(0.25))
+            }
+            .thematicBreak {
+                Divider()
+                    .relativeFrame(height: .em(0.25))
+                    .overlay(palette.divider)
+                    .markdownMargin(top: 24, bottom: 24)
+            }
+    }
 }

@@ -61,7 +61,11 @@ struct ContentView: View {
                                 if isPreviewing {
                                     MarkdownPreviewView(
                                         text: model.text,
-                                        background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background),
+                                        editorTheme: EditorThemes.effectiveTheme(
+                                            selected: model.selectedTheme,
+                                            appearanceMode: appearanceMode,
+                                            colorScheme: colorScheme
+                                        ),
                                         brandSkinEnabled: appearanceMode.usesBrandSkin,
                                         documentURL: documentURL,
                                         rootURL: model.root(containing: documentURL)?.url
@@ -89,7 +93,7 @@ struct ContentView: View {
                     ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
                         .id(url)
                 } else if case .readOnlyPreview(let url, let format) = model.currentContent {
-                    FilePreviewView(url: url, format: format)
+                    FilePreviewView(url: url, format: format, brandSkinEnabled: appearanceMode.usesBrandSkin)
                         .id(url)
                 } else {
                     EmptyEditor(model: model)
