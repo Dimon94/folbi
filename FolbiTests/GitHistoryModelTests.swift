@@ -176,6 +176,131 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertEqual(history.changedFilesError, .notRepository)
     }
 
+    func testSelectFileRespectsExactOneMiBBoundaryAndSkipsInvalidUTF8WhenOversized() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let limit = GitHistoryModel.maximumPatchBytes
+        let reader = GitRepositoryReader()
+
+        var probeData = Data(repeating: 0x61, count: 1_048_000)
+        probeData.append(0x0A)
+        try probeData.write(to: repository.appendingPathComponent("a.txt"))
+        try GitTestSupport.commitAll(subject: "probe", in: repository)
+        let probeHash = try GitTestSupport.gitOutput(["rev-parse", "HEAD"], in: repository)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let overhead = try reader.patch(of: probeHash, path: "a.txt", in: repository).text.utf8.count - probeData.count
+
+        var exactData = Data(repeating: 0x61, count: limit - overhead - 1)
+        exactData.append(0x0A)
+        try exactData.write(to: repository.appendingPathComponent("b.txt"))
+        try GitTestSupport.commitAll(subject: "exact", in: repository)
+
+        var overData = Data(repeating: 0x61, count: limit + 1 - overhead - 1)
+        overData.append(0x0A)
+        try overData.write(to: repository.appendingPathComponent("c.txt"))
+        try GitTestSupport.commitAll(subject: "over", in: repository)
+
+        let oversizedInvalidUTF8 = Data(repeating: 0xFF, count: limit + 1)
+        try oversizedInvalidUTF8.write(to: repository.appendingPathComponent("invalid.txt"))
+        try GitTestSupport.commitAll(subject: "invalid", in: repository)
+
+        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+
+        history.selectCommit(try commit(subject: "exact", in: history.commits))
+        await history.waitForPendingTasks()
+        history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "b.txt" }))
+        await history.waitForPendingTasks()
+        guard case .content(let exactText) = history.patchResult else {
+            return XCTFail("1 MiB 边界内 patch 应正常返回")
+        }
+        XCTAssertEqual(exactText.utf8.count, limit)
+
+        history.selectCommit(try commit(subject: "over", in: history.commits))
+        await history.waitForPendingTasks()
+        history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "c.txt" }))
+        await history.waitForPendingTasks()
+        XCTAssertEqual(history.patchResult, .exceedsLimit)
+
+        history.selectCommit(try commit(subject: "invalid", in: history.commits))
+        await history.waitForPendingTasks()
+        history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "invalid.txt" }))
+        await history.waitForPendingTasks()
+        XCTAssertEqual(history.patchResult, .exceedsLimit)
+    }
+
+    func testSelectFileLazyBinaryScanMatchesOnlyCompleteBinaryMarkerLines() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let misleadingText = "Binary files a/fake and b/fake\na/fake and b/fake differ\n"
+        try GitTestSupport.commitText(misleadingText, path: "text.txt", subject: "text", in: repository)
+
+        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+        history.selectCommit(try commit(subject: "text", in: history.commits))
+        await history.waitForPendingTasks()
+        history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "text.txt" }))
+        await history.waitForPendingTasks()
+
+        guard case .content(let patchText) = history.patchResult else {
+            return XCTFail("不完整二进制标记行不应被误判为二进制")
+        }
+        XCTAssertTrue(patchText.contains("+Binary files a/fake and b/fake"))
+    }
+
+    func testSelectFileRejectsSixteenMiBTextFile() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let line = Data(repeating: 0x61, count: 63) + Data([0x0A])
+        var payload = Data()
+        payload.reserveCapacity(16 * 1_048_576)
+        for _ in 0..<(16 * 16_384) {
+            payload.append(line)
+        }
+        try payload.write(to: repository.appendingPathComponent("sixteen-mib.txt"))
+        try GitTestSupport.commitAll(subject: "sixteen-mib", in: repository)
+
+        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+        history.selectCommit(try commit(subject: "sixteen-mib", in: history.commits))
+        await history.waitForPendingTasks()
+        let file = try XCTUnwrap(history.changedFiles.first { $0.path == "sixteen-mib.txt" })
+
+        history.selectFile(file)
+        await history.waitForPendingTasks()
+        XCTAssertEqual(history.patchResult, .exceedsLimit)
+    }
+
+    func testSelectFileLoadsNineHundredKiBTextFile() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let line = Data(repeating: 0x62, count: 63) + Data([0x0A])
+        var payload = Data()
+        payload.reserveCapacity(900 * 1_024)
+        for _ in 0..<(900 * 16) {
+            payload.append(line)
+        }
+        try payload.write(to: repository.appendingPathComponent("nine-hundred-kib.txt"))
+        try GitTestSupport.commitAll(subject: "nine-hundred-kib", in: repository)
+
+        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+        history.selectCommit(try commit(subject: "nine-hundred-kib", in: history.commits))
+        await history.waitForPendingTasks()
+        let file = try XCTUnwrap(history.changedFiles.first { $0.path == "nine-hundred-kib.txt" })
+
+        history.selectFile(file)
+        await history.waitForPendingTasks()
+        guard case .content(let text) = history.patchResult else {
+            return XCTFail("900 KiB 文本文件应返回正常 patch")
+        }
+        XCTAssertFalse(text.isEmpty)
+    }
+
     func testSubprocessExecutionRunsOffMainActorAndDiscardsStaleFileSelection() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }

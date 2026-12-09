@@ -202,13 +202,36 @@ final class GitHistoryModel: ObservableObject {
     }
 
     private func classify(_ patch: GitPatch) -> GitPatchResult {
-        if patch.text.utf8.count > Self.maximumPatchBytes { return .exceedsLimit }
-        if patch.text.split(separator: "\n").contains(where: {
-            $0.hasPrefix("Binary files ") && $0.hasSuffix(" differ")
-        }) {
+        if patch.text.utf8.count > Self.maximumPatchBytes {
+            return .exceedsLimit
+        }
+        if Self.containsBinaryMarker(in: patch.text) {
             return .binary
         }
         return patch.text.isEmpty ? .mergeCommit : .content(patch.text)
+    }
+
+    private static let binaryLinePrefix = Array("Binary files ".utf8)
+    private static let binaryLineSuffix = Array(" differ".utf8)
+
+    private static func containsBinaryMarker(in text: String) -> Bool {
+        let utf8 = text.utf8
+        let prefix = binaryLinePrefix
+        let suffix = binaryLineSuffix
+        var lineStart = utf8.startIndex
+
+        while lineStart < utf8.endIndex {
+            let lineEnd = utf8[lineStart...].firstIndex(of: 0x0A) ?? utf8.endIndex
+            let line = utf8[lineStart..<lineEnd]
+            if line.starts(with: prefix),
+               let suffixStart = utf8.index(lineEnd, offsetBy: -suffix.count, limitedBy: lineStart),
+               utf8[suffixStart..<lineEnd].elementsEqual(suffix) {
+                return true
+            }
+            guard lineEnd < utf8.endIndex else { break }
+            lineStart = utf8.index(after: lineEnd)
+        }
+        return false
     }
 
     private func gitError(_ error: Error) -> GitError {

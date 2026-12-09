@@ -127,6 +127,59 @@ final class GitOutputParserTests: XCTestCase {
         }
     }
 
+    func testPatchRespectsExactOneMiBBoundaryAndSkipsUTF8DecodingWhenOversized() throws {
+        let limit = 1_048_576
+        let exactData = Data(repeating: 0x61, count: limit)
+        let exactPatch = try GitOutputParser.patch(stdout: exactData, exitCode: 0, maximumBytes: limit)
+        XCTAssertEqual(exactPatch.text.utf8.count, limit)
+
+        let overLimitData = Data(repeating: 0x61, count: limit + 1)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: overLimitData, exitCode: 0, maximumBytes: limit)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+
+        let overLimitInvalidUTF8 = Data(repeating: 0xFF, count: limit + 1)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: overLimitInvalidUTF8, exitCode: 0, maximumBytes: limit)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+
+        let withinLimitInvalidUTF8 = Data(repeating: 0xFF, count: limit)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: withinLimitInvalidUTF8, exitCode: 0, maximumBytes: limit)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+    }
+
+    func testTruncatedPatchBypassesExitCodeAndNonTruncatedExit128ThrowsNotRepository() {
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(
+                stdout: Data([0xFF]),
+                exitCode: 15,
+                isTruncated: true,
+                maximumBytes: 1_048_576
+            )
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+
+        let oversized = Data(repeating: 0x61, count: 1_048_577)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(
+                stdout: oversized,
+                exitCode: 128,
+                isTruncated: false,
+                maximumBytes: 1_048_576
+            )
+        ) { error in
+            XCTAssertEqual(error as? GitError, .notRepository)
+        }
+    }
+
     func testPatchShortCircuitsOversizeBeforeUTF8DecodingAndExitCode() {
         let invalidUTF8 = Data([0xFF, 0xFE])
 

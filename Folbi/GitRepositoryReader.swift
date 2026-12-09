@@ -196,13 +196,23 @@ struct GitRepositoryReader: @unchecked Sendable {
     }
 
     /// 读取一个提交或其中一个文件的 unified patch。
-    func patch(of hash: String, path: String?, in repository: URL) throws -> GitPatch {
-        try patch(of: hash, path: path, in: repository, cancellation: nil)
+    func patch(
+        of hash: String,
+        path: String?,
+        in repository: URL,
+        maxBytes: Int = Self.maximumPatchBytes
+    ) throws -> GitPatch {
+        try patch(of: hash, path: path, in: repository, maxBytes: maxBytes, cancellation: nil)
     }
 
-    func patchAsync(of hash: String, path: String?, in repository: URL) async throws -> GitPatch {
+    func patchAsync(
+        of hash: String,
+        path: String?,
+        in repository: URL,
+        maxBytes: Int = Self.maximumPatchBytes
+    ) async throws -> GitPatch {
         try await Self.runOffMainActor { cancellation in
-            try self.patch(of: hash, path: path, in: repository, cancellation: cancellation)
+            try self.patch(of: hash, path: path, in: repository, maxBytes: maxBytes, cancellation: cancellation)
         }
     }
 
@@ -243,9 +253,11 @@ struct GitRepositoryReader: @unchecked Sendable {
         of hash: String,
         path: String?,
         in repository: URL,
+        maxBytes: Int,
         cancellation: ProcessCancellation?
     ) throws -> GitPatch {
         try GitOutputParser.validateCommitHash(hash)
+        guard maxBytes >= 0 else { throw GitError.parseFailed }
         var arguments = [
             "--literal-pathspecs",
             "-C", repository.path,
@@ -255,12 +267,12 @@ struct GitRepositoryReader: @unchecked Sendable {
             try validateArgument(path)
             arguments += ["--", path]
         }
-        let result = try execute(arguments, maxBytes: Self.maximumPatchBytes, cancellation: cancellation)
+        let result = try execute(arguments, maxBytes: maxBytes, cancellation: cancellation)
         return try GitOutputParser.patch(
             stdout: result.stdout,
             exitCode: result.exitCode,
             isTruncated: result.isTruncated,
-            maximumBytes: Self.maximumPatchBytes
+            maximumBytes: maxBytes
         )
     }
 
@@ -334,7 +346,6 @@ struct GitRepositoryReader: @unchecked Sendable {
         if cancellation?.isCancelled == true {
             throw CancellationError()
         }
-
         let process = Process()
         let stdout = Pipe()
         let readHandle = stdout.fileHandleForReading
@@ -393,6 +404,7 @@ struct GitRepositoryReader: @unchecked Sendable {
             }
         } catch {
             if !timeoutState.isTimedOut && cancellation?.isCancelled != true {
+                try? readHandle.close()
                 if process.isRunning {
                     process.terminate()
                 }
