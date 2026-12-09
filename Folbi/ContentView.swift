@@ -103,68 +103,68 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(surfaceTheme.isBrandSkin ? surfaceTheme.layeredSurface : Color.clear)
         } detail: {
-            VStack(spacing: 0) {
-                if let notice = model.unsupportedSelectionNotice {
-                    UnsupportedSelectionNoticeBar(
-                        notice: notice,
-                        onOpenInDefaultApp: { model.openInDefaultApp(notice.url) },
-                        onRevealInFinder: { model.revealInFinder(notice.url) },
-                        onDismiss: { model.dismissUnsupportedSelectionNotice() }
-                    )
-                }
-
-                Group {
-                    if let documentURL = model.documentURL {
-                        ZStack {
-                            VStack(spacing: 0) {
-                                ZStack {
-                                    // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
-                                    EditorPane(
-                                        model: model,
+            Group {
+                if let documentURL = model.documentURL {
+                    ZStack {
+                        VStack(spacing: 0) {
+                            ZStack {
+                                // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
+                                EditorPane(
+                                    model: model,
+                                    documentURL: documentURL,
+                                    isEditable: !isPreviewing && !isShowingHistory
+                                )
+                                    .id(model.documentRevision)
+                                    .opacity(isPreviewing ? 0 : 1)
+                                    .allowsHitTesting(!isPreviewing)
+                                    .accessibilityHidden(isPreviewing)
+                                if isPreviewing {
+                                    MarkdownPreviewView(
+                                        text: model.text,
                                         documentURL: documentURL,
-                                        isEditable: !isPreviewing && !isShowingHistory
+                                        rootURL: model.root(containing: documentURL)?.url
                                     )
-                                        .id(model.documentRevision)
-                                        .opacity(isPreviewing ? 0 : 1)
-                                        .allowsHitTesting(!isPreviewing)
-                                        .accessibilityHidden(isPreviewing)
-                                    if isPreviewing {
-                                        MarkdownPreviewView(
-                                            text: model.text,
-                                            documentURL: documentURL,
-                                            rootURL: model.root(containing: documentURL)?.url
-                                        )
-                                    }
                                 }
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                                Divider()
-                                    .overlay(surfaceTheme.divider)
-
-                                DocumentStatusBar(model: model, documentURL: documentURL)
                             }
-                            .opacity(isShowingHistory ? 0 : 1)
-                            .allowsHitTesting(!isShowingHistory)
-                            .accessibilityHidden(isShowingHistory)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                            if let historyModel = detailMode.historyModel {
-                                GitHistoryView(model: historyModel)
-                            }
+                            Divider()
+                                .overlay(surfaceTheme.divider)
+
+                            DocumentStatusBar(model: model, documentURL: documentURL)
                         }
-                    } else if let historyModel = detailMode.historyModel {
-                        GitHistoryView(model: historyModel)
-                    } else if case .image(let url) = model.currentContent {
-                        ImagePanel(url: url)
-                            .id(url)
-                    } else if case .readOnlyPreview(let url, let format) = model.currentContent {
-                        FilePreviewView(url: url, format: format)
-                            .id(url)
-                    } else {
-                        EmptyEditor(model: model)
-                            .id(model.roots.isEmpty)
+                        .opacity(isShowingHistory ? 0 : 1)
+                        .allowsHitTesting(!isShowingHistory)
+                        .accessibilityHidden(isShowingHistory)
+
+                        if let historyModel = detailMode.historyModel {
+                            GitHistoryView(model: historyModel)
+                        }
                     }
+                } else if let historyModel = detailMode.historyModel {
+                    GitHistoryView(model: historyModel)
+                } else if case .image(let url) = model.currentContent {
+                    ImagePanel(url: url)
+                        .id(url)
+                } else if case .readOnlyPreview(let url, let format) = model.currentContent {
+                    FilePreviewView(url: url, format: format)
+                        .id(url)
+                } else if case .unsupportedFile(let url, let reason) = model.currentContent {
+                    UnsupportedFileView(
+                        url: url,
+                        reason: reason,
+                        onOpenInDefaultApp: {
+                            model.openInDefaultApp(url)
+                        },
+                        onRevealInFinder: {
+                            model.revealInFinder(url)
+                        }
+                    )
+                    .id(url)
+                } else {
+                    EmptyEditor(model: model)
+                        .id(model.roots.isEmpty)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color.clear)
@@ -297,94 +297,6 @@ struct ContentView: View {
     }
 }
 
-private struct UnsupportedSelectionNoticeBar: View {
-    let notice: UnsupportedSelectionNotice
-    let onOpenInDefaultApp: () -> Void
-    let onRevealInFinder: () -> Void
-    let onDismiss: () -> Void
-    @Environment(\.surfaceTheme) private var surfaceTheme
-
-    private var primaryColor: Color {
-        surfaceTheme.primaryText
-    }
-
-    private var secondaryColor: Color {
-        surfaceTheme.secondaryText
-    }
-
-    private var dividerColor: Color {
-        surfaceTheme.divider
-    }
-
-    private var backgroundColor: Color {
-        surfaceTheme.isBrandSkin
-            ? surfaceTheme.layeredSurface.opacity(0.75)
-            : surfaceTheme.layeredSurface
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-                .overlay(surfaceTheme.isBrandSkin ? surfaceTheme.divider : Color.clear)
-
-            HStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(secondaryColor)
-                        .accessibilityHidden(true)
-
-                    (Text("\(notice.fileName): ")
-                        .fontWeight(.medium)
-                        .foregroundColor(primaryColor)
-                     + Text(notice.reason)
-                        .foregroundColor(secondaryColor))
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help("\(notice.fileName): \(notice.reason)")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                HStack(spacing: 10) {
-                    Button("用默认应用打开", action: onOpenInDefaultApp)
-                        .buttonStyle(.plain)
-                        .fontWeight(.medium)
-                        .foregroundStyle(primaryColor)
-
-                    Rectangle()
-                        .fill(dividerColor)
-                        .frame(width: 1, height: 12)
-                        .accessibilityHidden(true)
-
-                    Button("在 Finder 中显示", action: onRevealInFinder)
-                        .buttonStyle(.plain)
-                        .fontWeight(.medium)
-                        .foregroundStyle(primaryColor)
-
-                    Button(action: onDismiss) {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(secondaryColor)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("关闭提示")
-                    .help("关闭提示")
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            .font(.callout)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(backgroundColor)
-
-            Divider()
-                .overlay(surfaceTheme.isBrandSkin ? surfaceTheme.divider : Color.clear)
-        }
-    }
-}
-
 private struct EmptySidebar: View {
     @ObservedObject var model: WorkspaceModel
     @Environment(\.surfaceTheme) private var surfaceTheme
@@ -401,6 +313,47 @@ private struct EmptySidebar: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 420)
+    }
+}
+
+struct UnsupportedFileView: View {
+    let url: URL
+    let reason: String
+    let onOpenInDefaultApp: () -> Void
+    let onRevealInFinder: () -> Void
+    @Environment(\.surfaceTheme) private var surfaceTheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: "doc")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(surfaceTheme.secondaryText)
+                .accessibilityHidden(true)
+                .padding(.bottom, 14)
+
+            Text(url.lastPathComponent)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(surfaceTheme.primaryText)
+                .multilineTextAlignment(.center)
+                .padding(.bottom, 6)
+
+            Text(reason)
+                .font(.body)
+                .foregroundStyle(surfaceTheme.secondaryText)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+                .padding(.bottom, 20)
+
+            HStack(spacing: 10) {
+                Button("用默认应用打开", action: onOpenInDefaultApp)
+                    .buttonStyle(.borderedProminent)
+                Button("在 Finder 中显示", action: onRevealInFinder)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color.clear)
     }
 }
 
