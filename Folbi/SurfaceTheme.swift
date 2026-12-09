@@ -1,0 +1,221 @@
+import AppKit
+import SwiftUI
+
+struct SurfaceTheme: Equatable {
+    struct MarkdownTokens: Equatable {
+        let background: Color
+        let text: Color
+        let secondaryText: Color
+        let heading: Color
+        let link: Color
+        let inlineCodeFill: Color
+        let codeBlockFill: Color
+        let blockquoteBorder: Color
+        let tableBorder: Color
+        let tablePrimaryRow: Color
+        let tableAlternateRow: Color
+        let thematicBreak: Color
+    }
+
+    let isBrandSkin: Bool
+    let windowBackground: Color
+    let primarySurface: Color
+    let layeredSurface: Color
+    let headerSurface: Color
+    let primaryText: Color
+    let secondaryText: Color
+    let divider: Color
+    let selection: Color
+    let accent: Color
+    let markdown: MarkdownTokens
+
+    static func resolve(
+        appearanceMode: AppearanceMode,
+        selectedTheme: EditorThemeName,
+        colorScheme: ColorScheme
+    ) -> SurfaceTheme {
+        if appearanceMode.usesBrandSkin {
+            return SurfaceTheme(
+                isBrandSkin: true,
+                windowBackground: BrandPalette.window,
+                primarySurface: BrandPalette.surface,
+                layeredSurface: BrandPalette.layeredSurface,
+                headerSurface: BrandPalette.layeredSurface,
+                primaryText: BrandPalette.primaryText,
+                secondaryText: BrandPalette.secondaryText,
+                divider: BrandPalette.divider,
+                selection: BrandPalette.selection,
+                accent: BrandPalette.primaryAction,
+                markdown: MarkdownTokens(
+                    background: BrandPalette.surface,
+                    text: BrandPalette.primaryText,
+                    secondaryText: BrandPalette.secondaryText,
+                    heading: BrandPalette.primaryText,
+                    link: BrandPalette.primaryAction,
+                    inlineCodeFill: BrandPalette.layeredSurface,
+                    codeBlockFill: BrandPalette.layeredSurface,
+                    blockquoteBorder: BrandPalette.divider,
+                    tableBorder: BrandPalette.divider,
+                    tablePrimaryRow: BrandPalette.surface,
+                    tableAlternateRow: BrandPalette.layeredSurface,
+                    thematicBreak: BrandPalette.divider
+                )
+            )
+        }
+
+        let effectiveColorScheme = appearanceMode.colorScheme ?? colorScheme
+        return SurfaceTheme(
+            isBrandSkin: false,
+            windowBackground: Color(nsColor: .windowBackgroundColor),
+            primarySurface: Color(nsColor: .windowBackgroundColor),
+            layeredSurface: Color(nsColor: .controlBackgroundColor),
+            headerSurface: Color(nsColor: .controlBackgroundColor),
+            primaryText: .primary,
+            secondaryText: .secondary,
+            divider: Color(nsColor: .separatorColor),
+            selection: Color(nsColor: .selectedContentBackgroundColor),
+            accent: .accentColor,
+            markdown: resolveMarkdown(selectedTheme: selectedTheme, colorScheme: effectiveColorScheme)
+        )
+    }
+
+    private static func resolveMarkdown(
+        selectedTheme: EditorThemeName,
+        colorScheme: ColorScheme
+    ) -> MarkdownTokens {
+        let isDark = colorScheme == .dark
+        switch (selectedTheme, isDark) {
+        case (.default, false):
+            let background = color(0xFFFFFF)
+            let layered = color(0xF3F4F6)
+            let border = color(0xD8DEE4)
+            return MarkdownTokens(
+                background: background,
+                text: color(0x24292F),
+                secondaryText: color(0x6E7781),
+                heading: color(0x1F2328),
+                link: color(0x005CC5),
+                inlineCodeFill: layered,
+                codeBlockFill: layered,
+                blockquoteBorder: border,
+                tableBorder: border,
+                tablePrimaryRow: background,
+                tableAlternateRow: layered,
+                thematicBreak: border
+            )
+        case (.default, true):
+            let background = color(0x1E1E1E)
+            let layered = color(0x292929)
+            let border = color(0x3C3C3C)
+            return MarkdownTokens(
+                background: background,
+                text: color(0xD4D4D4),
+                secondaryText: color(0x9D9D9D),
+                heading: color(0xF0F0F0),
+                link: color(0x4DA6FF),
+                inlineCodeFill: layered,
+                codeBlockFill: layered,
+                blockquoteBorder: border,
+                tableBorder: border,
+                tablePrimaryRow: background,
+                tableAlternateRow: layered,
+                thematicBreak: border
+            )
+        case (.github, false):
+            let background = color(0xFFFFFF)
+            let layered = color(0xF6F8FA)
+            let border = color(0xD0D7DE)
+            return MarkdownTokens(
+                background: background,
+                text: color(0x1F2328),
+                secondaryText: color(0x6E7781),
+                heading: color(0x1F2328),
+                link: color(0x0550AE),
+                inlineCodeFill: layered,
+                codeBlockFill: layered,
+                blockquoteBorder: border,
+                tableBorder: border,
+                tablePrimaryRow: background,
+                tableAlternateRow: layered,
+                thematicBreak: border
+            )
+        case (.github, true):
+            let background = color(0x0D1117)
+            let layered = color(0x161B22)
+            let border = color(0x30363D)
+            return MarkdownTokens(
+                background: background,
+                text: color(0xE6EDF3),
+                secondaryText: color(0x8B949E),
+                heading: color(0xF0F6FC),
+                link: color(0x79C0FF),
+                inlineCodeFill: layered,
+                codeBlockFill: layered,
+                blockquoteBorder: border,
+                tableBorder: border,
+                tablePrimaryRow: background,
+                tableAlternateRow: layered,
+                thematicBreak: border
+            )
+        case (.solarized, false):
+            let background = color(0xFDF6E3)
+            let layered = color(0xEEE8D5)
+            let border = color(0xE2DBC8)
+            return MarkdownTokens(
+                background: background,
+                text: color(0x586E75),
+                secondaryText: color(0x657B83),
+                heading: color(0x073642),
+                link: color(0x268BD2),
+                inlineCodeFill: layered,
+                codeBlockFill: layered,
+                blockquoteBorder: border,
+                tableBorder: border,
+                tablePrimaryRow: background,
+                tableAlternateRow: layered,
+                thematicBreak: border
+            )
+        case (.solarized, true):
+            let background = color(0x002B36)
+            let layered = color(0x073642)
+            let border = color(0x174A55)
+            return MarkdownTokens(
+                background: background,
+                text: color(0x93A1A1),
+                secondaryText: color(0x839496),
+                heading: color(0xEEE8D5),
+                link: color(0x268BD2),
+                inlineCodeFill: layered,
+                codeBlockFill: layered,
+                blockquoteBorder: border,
+                tableBorder: border,
+                tablePrimaryRow: background,
+                tableAlternateRow: layered,
+                thematicBreak: border
+            )
+        }
+    }
+
+    private static func color(_ hex: UInt32) -> Color {
+        Color(
+            red: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255
+        )
+    }
+}
+
+private struct SurfaceThemeEnvironmentKey: EnvironmentKey {
+    static let defaultValue = SurfaceTheme.resolve(
+        appearanceMode: .system,
+        selectedTheme: .default,
+        colorScheme: .light
+    )
+}
+
+extension EnvironmentValues {
+    var surfaceTheme: SurfaceTheme {
+        get { self[SurfaceThemeEnvironmentKey.self] }
+        set { self[SurfaceThemeEnvironmentKey.self] = newValue }
+    }
+}

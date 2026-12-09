@@ -240,7 +240,7 @@ struct GitRepositoryReader: @unchecked Sendable {
         in repository: URL,
         cancellation: ProcessCancellation?
     ) throws -> [GitFileChange] {
-        try validateHash(hash)
+        try GitOutputParser.validateCommitHash(hash)
         let result = try execute([
             "-C", repository.path,
             "diff-tree", "--no-ext-diff", "--no-textconv", "-r", "-M", "--no-commit-id", "--root", "--name-status", "-z", hash,
@@ -256,7 +256,7 @@ struct GitRepositoryReader: @unchecked Sendable {
         maxBytes: Int,
         cancellation: ProcessCancellation?
     ) throws -> GitPatch {
-        try validateHash(hash)
+        try GitOutputParser.validateCommitHash(hash)
         guard maxBytes >= 0 else { throw GitError.parseFailed }
         var arguments = [
             "--literal-pathspecs",
@@ -299,12 +299,6 @@ struct GitRepositoryReader: @unchecked Sendable {
 
     private func validateArgument(_ argument: String) throws {
         guard !argument.isEmpty, !argument.unicodeScalars.contains("\0") else {
-            throw GitError.parseFailed
-        }
-    }
-
-    private func validateHash(_ hash: String) throws {
-        guard (hash.count == 40 || hash.count == 64), hash.allSatisfy(\.isHexDigit) else {
             throw GitError.parseFailed
         }
     }

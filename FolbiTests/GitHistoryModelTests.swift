@@ -5,7 +5,7 @@ import XCTest
 final class GitHistoryModelTests: XCTestCase {
     func testWorkspaceRebuildsGitHistoryForRepositoryAndClearsItForNonRepository() async throws {
         let repository = try GitTestSupport.makeRepository()
-        let nonRepository = try GitTestSupport.makeTemporaryDirectory()
+        let nonRepository = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: repository)
             try? FileManager.default.removeItem(at: nonRepository)
@@ -250,7 +250,7 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertTrue(patchText.contains("+Binary files a/fake and b/fake"))
     }
 
-    func testMeasureSelectFilePerformanceForSixteenMiBTextFile() async throws {
+    func testSelectFileRejectsSixteenMiBTextFile() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         let line = Data(repeating: 0x61, count: 63) + Data([0x0A])
@@ -269,20 +269,12 @@ final class GitHistoryModelTests: XCTestCase {
         await history.waitForPendingTasks()
         let file = try XCTUnwrap(history.changedFiles.first { $0.path == "sixteen-mib.txt" })
 
-        measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
-            let done = expectation(description: "selectFile")
-            Task { @MainActor in
-                history.selectFile(nil)
-                history.selectFile(file)
-                await history.waitForPendingTasks()
-                done.fulfill()
-            }
-            wait(for: [done], timeout: 30)
-        }
+        history.selectFile(file)
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .exceedsLimit)
     }
 
-    func testMeasureSelectFilePerformanceForNineHundredKiBTextFile() async throws {
+    func testSelectFileLoadsNineHundredKiBTextFile() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         let line = Data(repeating: 0x62, count: 63) + Data([0x0A])
@@ -301,16 +293,8 @@ final class GitHistoryModelTests: XCTestCase {
         await history.waitForPendingTasks()
         let file = try XCTUnwrap(history.changedFiles.first { $0.path == "nine-hundred-kib.txt" })
 
-        measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
-            let done = expectation(description: "selectFile")
-            Task { @MainActor in
-                history.selectFile(nil)
-                history.selectFile(file)
-                await history.waitForPendingTasks()
-                done.fulfill()
-            }
-            wait(for: [done], timeout: 30)
-        }
+        history.selectFile(file)
+        await history.waitForPendingTasks()
         guard case .content(let text) = history.patchResult else {
             return XCTFail("900 KiB 文本文件应返回正常 patch")
         }
