@@ -161,10 +161,20 @@ struct GitRepositoryReader: @unchecked Sendable {
 
     /// 从目录向上识别仓库。执行或解析失败时 fail closed，返回 nil。
     func repositoryTopLevel(of directory: URL) -> URL? {
+        repositoryTopLevel(of: directory, cancellation: nil)
+    }
+
+    func repositoryTopLevelAsync(of directory: URL) async -> URL? {
+        (try? await Self.runOffMainActor { cancellation in
+            self.repositoryTopLevel(of: directory, cancellation: cancellation)
+        }) ?? nil
+    }
+
+    private func repositoryTopLevel(of directory: URL, cancellation: ProcessCancellation?) -> URL? {
         guard let result = try? execute([
             "-C", directory.path,
             "rev-parse", "--show-toplevel",
-        ], maxBytes: Self.maximumTopLevelBytes),
+        ], maxBytes: Self.maximumTopLevelBytes, cancellation: cancellation),
               !result.isTruncated
         else {
             return nil
@@ -196,13 +206,23 @@ struct GitRepositoryReader: @unchecked Sendable {
     }
 
     /// 读取一个提交或其中一个文件的 unified patch。
-    func patch(of hash: String, path: String?, in repository: URL) throws -> GitPatch {
-        try patch(of: hash, path: path, in: repository, cancellation: nil)
+    func patch(
+        of hash: String,
+        path: String?,
+        in repository: URL,
+        maxBytes: Int = Self.maximumPatchBytes
+    ) throws -> GitPatch {
+        try patch(of: hash, path: path, in: repository, maxBytes: maxBytes, cancellation: nil)
     }
 
-    func patchAsync(of hash: String, path: String?, in repository: URL) async throws -> GitPatch {
+    func patchAsync(
+        of hash: String,
+        path: String?,
+        in repository: URL,
+        maxBytes: Int = Self.maximumPatchBytes
+    ) async throws -> GitPatch {
         try await Self.runOffMainActor { cancellation in
-            try self.patch(of: hash, path: path, in: repository, cancellation: cancellation)
+            try self.patch(of: hash, path: path, in: repository, maxBytes: maxBytes, cancellation: cancellation)
         }
     }
 
@@ -230,7 +250,7 @@ struct GitRepositoryReader: @unchecked Sendable {
         in repository: URL,
         cancellation: ProcessCancellation?
     ) throws -> [GitFileChange] {
-        try validateHash(hash)
+        try GitOutputParser.validateCommitHash(hash)
         let result = try execute([
             "-C", repository.path,
             "diff-tree", "--no-ext-diff", "--no-textconv", "-r", "-M", "--no-commit-id", "--root", "--name-status", "-z", hash,
@@ -243,9 +263,11 @@ struct GitRepositoryReader: @unchecked Sendable {
         of hash: String,
         path: String?,
         in repository: URL,
+        maxBytes: Int,
         cancellation: ProcessCancellation?
     ) throws -> GitPatch {
-        try validateHash(hash)
+        try GitOutputParser.validateCommitHash(hash)
+        guard maxBytes >= 0 else { throw GitError.parseFailed }
         var arguments = [
             "--literal-pathspecs",
             "-C", repository.path,
@@ -255,12 +277,12 @@ struct GitRepositoryReader: @unchecked Sendable {
             try validateArgument(path)
             arguments += ["--", path]
         }
-        let result = try execute(arguments, maxBytes: Self.maximumPatchBytes, cancellation: cancellation)
+        let result = try execute(arguments, maxBytes: maxBytes, cancellation: cancellation)
         return try GitOutputParser.patch(
             stdout: result.stdout,
             exitCode: result.exitCode,
             isTruncated: result.isTruncated,
-            maximumBytes: Self.maximumPatchBytes
+            maximumBytes: maxBytes
         )
     }
 
@@ -287,12 +309,6 @@ struct GitRepositoryReader: @unchecked Sendable {
 
     private func validateArgument(_ argument: String) throws {
         guard !argument.isEmpty, !argument.unicodeScalars.contains("\0") else {
-            throw GitError.parseFailed
-        }
-    }
-
-    private func validateHash(_ hash: String) throws {
-        guard (hash.count == 40 || hash.count == 64), hash.allSatisfy(\.isHexDigit) else {
             throw GitError.parseFailed
         }
     }
@@ -340,7 +356,6 @@ struct GitRepositoryReader: @unchecked Sendable {
         if cancellation?.isCancelled == true {
             throw CancellationError()
         }
-
         let process = Process()
         let stdout = Pipe()
         let readHandle = stdout.fileHandleForReading
@@ -399,6 +414,7 @@ struct GitRepositoryReader: @unchecked Sendable {
             }
         } catch {
             if !timeoutState.isTimedOut && cancellation?.isCancelled != true {
+                try? readHandle.close()
                 if process.isRunning {
                     process.terminate()
                 }

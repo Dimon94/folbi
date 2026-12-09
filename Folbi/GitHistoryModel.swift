@@ -47,16 +47,17 @@ final class GitHistoryModel: ObservableObject {
     private var changedFilesTask: Task<Void, Never>?
     private var patchTask: Task<Void, Never>?
 
-    init(
+    init?(
         repositoryURL: URL,
-        reader: GitRepositoryReader = GitRepositoryReader(),
         pageSize: Int = 100,
+        reader: GitRepositoryReader = GitRepositoryReader(),
         worker: GitWorker = GitWorker(),
         selectionCoalescingDelay: Duration = .milliseconds(50)
     ) {
-        self.repositoryURL = repositoryURL
+        guard pageSize > 0 else { return nil }
+        self.repositoryURL = repositoryURL.standardizedFileURL
         self.reader = reader
-        self.pageSize = max(1, pageSize)
+        self.pageSize = pageSize
         self.worker = worker
         self.selectionCoalescingDelay = selectionCoalescingDelay
     }
@@ -72,8 +73,8 @@ final class GitHistoryModel: ObservableObject {
         guard let repositoryURL = reader.repositoryTopLevel(of: rootFolderURL) else { return nil }
         self.init(
             repositoryURL: repositoryURL,
-            reader: reader,
             pageSize: pageSize,
+            reader: reader,
             worker: worker,
             selectionCoalescingDelay: selectionCoalescingDelay
         )
@@ -190,24 +191,24 @@ final class GitHistoryModel: ObservableObject {
                     return
                 }
             }
-            guard !Task.isCancelled, let self, self.changedFilesGeneration == generation else { return }
+            guard !Task.isCancelled, self?.changedFilesGeneration == generation else { return }
             do {
                 let files = try await worker.runThrowing {
                     try reader.changedFiles(of: hash, in: repositoryURL)
                 }
-                guard !Task.isCancelled, self.changedFilesGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.changedFilesGeneration == generation else { return }
                 self.changedFiles = files
                 self.patchResult = files.isEmpty ? .mergeCommit : nil
                 self.changedFilesError = nil
                 self.isLoadingChangedFiles = false
                 self.changedFilesTask = nil
             } catch is CancellationError {
-                if self.changedFilesGeneration == generation {
+                if let self, self.changedFilesGeneration == generation {
                     self.isLoadingChangedFiles = false
                     self.changedFilesTask = nil
                 }
             } catch {
-                guard !Task.isCancelled, self.changedFilesGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.changedFilesGeneration == generation else { return }
                 self.changedFilesError = self.gitError(error)
                 self.isLoadingChangedFiles = false
                 self.changedFilesTask = nil
@@ -250,27 +251,27 @@ final class GitHistoryModel: ObservableObject {
                     return
                 }
             }
-            guard !Task.isCancelled, let self, self.patchGeneration == generation else { return }
+            guard !Task.isCancelled, self?.patchGeneration == generation else { return }
             do {
                 let patch = try await worker.runThrowing {
                     try reader.patch(of: hash, path: path, in: repositoryURL)
                 }
-                guard !Task.isCancelled, self.patchGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchResult = self.classify(patch)
                 self.isLoadingPatch = false
                 self.patchTask = nil
             } catch GitError.exceedsLimit {
-                guard !Task.isCancelled, self.patchGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchResult = .exceedsLimit
                 self.isLoadingPatch = false
                 self.patchTask = nil
             } catch is CancellationError {
-                if self.patchGeneration == generation {
+                if let self, self.patchGeneration == generation {
                     self.isLoadingPatch = false
                     self.patchTask = nil
                 }
             } catch {
-                guard !Task.isCancelled, self.patchGeneration == generation else { return }
+                guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchResult = .failure(self.gitError(error), retainedContent: retainedContent)
                 self.isLoadingPatch = false
                 self.patchTask = nil
@@ -279,13 +280,36 @@ final class GitHistoryModel: ObservableObject {
     }
 
     private func classify(_ patch: GitPatch) -> GitPatchResult {
-        if patch.text.utf8.count > Self.maximumPatchBytes { return .exceedsLimit }
-        if patch.text.split(separator: "\n").contains(where: {
-            $0.hasPrefix("Binary files ") && $0.hasSuffix(" differ")
-        }) {
+        if patch.text.utf8.count > Self.maximumPatchBytes {
+            return .exceedsLimit
+        }
+        if Self.containsBinaryMarker(in: patch.text) {
             return .binary
         }
         return patch.text.isEmpty ? .mergeCommit : .content(patch.text)
+    }
+
+    private static let binaryLinePrefix = Array("Binary files ".utf8)
+    private static let binaryLineSuffix = Array(" differ".utf8)
+
+    private static func containsBinaryMarker(in text: String) -> Bool {
+        let utf8 = text.utf8
+        let prefix = binaryLinePrefix
+        let suffix = binaryLineSuffix
+        var lineStart = utf8.startIndex
+
+        while lineStart < utf8.endIndex {
+            let lineEnd = utf8[lineStart...].firstIndex(of: 0x0A) ?? utf8.endIndex
+            let line = utf8[lineStart..<lineEnd]
+            if line.starts(with: prefix),
+               let suffixStart = utf8.index(lineEnd, offsetBy: -suffix.count, limitedBy: lineStart),
+               utf8[suffixStart..<lineEnd].elementsEqual(suffix) {
+                return true
+            }
+            guard lineEnd < utf8.endIndex else { break }
+            lineStart = utf8.index(after: lineEnd)
+        }
+        return false
     }
 
     private func gitError(_ error: Error) -> GitError {
