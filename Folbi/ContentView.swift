@@ -89,8 +89,7 @@ struct ContentView: View {
                     ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
                         .id(url)
                 } else if case .readOnlyPreview(let url, let format) = model.currentContent {
-                    FilePreviewView(url: url, format: format)
-                        .id(url)
+                    PreviewShellView(model: model, url: url, format: format)
                 } else {
                     EmptyEditor(model: model)
                         .id(model.roots.isEmpty)

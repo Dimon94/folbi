@@ -82,11 +82,223 @@ final class FilePreviewScenarioTests: XCTestCase {
         XCTAssertEqual(model.text, "待保存的修改")
     }
 
+    func testAsyncPDFLoadingRunsOffMainThread() async throws {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/FilePreview")
+        let pdfURL = fixtures.appendingPathComponent("reference.pdf")
+
+        let threadProbe = ThreadProbe()
+        let result = await FilePreviewLoader.loadAsync(url: pdfURL, format: .pdf) { url, format in
+            threadProbe.record(isMainThread: Thread.isMainThread)
+            return FilePreviewLoader.load(url: url, format: format)
+        }
+
+        XCTAssertEqual(threadProbe.recordedMainThread, false)
+        guard case .pdfReady(let document) = result else {
+            return XCTFail("Expected pdfReady state for valid PDF")
+        }
+        XCTAssertEqual(document.string, "Folbi PDF preview")
+    }
+
+    func testEncryptedPDFInlineUnlockSuccessAndFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FilePreviewScenarioTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/FilePreview")
+        let source = try XCTUnwrap(PDFDocument(url: fixtures.appendingPathComponent("reference.pdf")))
+        let encryptedURL = root.appendingPathComponent("contract-locked.pdf")
+        let wrote = source.write(to: encryptedURL, withOptions: [
+            .userPasswordOption: "folbi-pass",
+            .ownerPasswordOption: "folbi-owner"
+        ])
+        XCTAssertTrue(wrote)
+
+        let loadedState = await FilePreviewLoader.loadAsync(url: encryptedURL, format: .pdf)
+        guard case .pdfLocked(let lockedDocument) = loadedState else {
+            return XCTFail("Expected pdfLocked state for encrypted PDF")
+        }
+        XCTAssertTrue(lockedDocument.isLocked)
+        XCTAssertFalse(FilePreviewLoader.unlockPDF(lockedDocument, password: "wrong-password"))
+        XCTAssertTrue(lockedDocument.isLocked)
+        XCTAssertTrue(FilePreviewLoader.unlockPDF(lockedDocument, password: "folbi-pass"))
+        XCTAssertFalse(lockedDocument.isLocked)
+        XCTAssertEqual(lockedDocument.string, "Folbi PDF preview")
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedPDF = await model.openFile(at: encryptedURL)
+        XCTAssertTrue(openedPDF)
+
+        let window = NSWindow(contentViewController: NSHostingController(rootView: ContentView(model: model)))
+        defer { window.orderOut(nil) }
+        window.setContentSize(NSSize(width: 900, height: 650))
+        window.orderFront(nil)
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        let unlockFieldShown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.find(NSSecureTextField.self, in: content) != nil
+        }, object: nil)
+        await fulfillment(of: [unlockFieldShown], timeout: 3)
+        XCTAssertNil(find(PDFView.self, in: content))
+    }
+
+    func testOfficeValidationFallbackForMissingEmptyAndCorruptFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FilePreviewScenarioTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/FilePreview")
+        let validURL = fixtures.appendingPathComponent("workbook.xlsx")
+        let missingURL = root.appendingPathComponent("missing.xlsx")
+        let emptyURL = root.appendingPathComponent("empty.xlsx")
+        let corruptURL = root.appendingPathComponent("corrupt.docx")
+        try Data().write(to: emptyURL)
+        try Data("not-a-valid-office-container".utf8).write(to: corruptURL)
+
+        guard case .officeReady = await FilePreviewLoader.loadAsync(url: validURL, format: .office) else {
+            return XCTFail("Expected officeReady for valid workbook.xlsx")
+        }
+        guard case .missing = await FilePreviewLoader.loadAsync(url: missingURL, format: .office) else {
+            return XCTFail("Expected missing state for non-existent Office file")
+        }
+        guard case .failed = await FilePreviewLoader.loadAsync(url: emptyURL, format: .office) else {
+            return XCTFail("Expected failed state for 0-byte Office file")
+        }
+        guard case .failed = await FilePreviewLoader.loadAsync(url: corruptURL, format: .office) else {
+            return XCTFail("Expected failed state for corrupt Office file")
+        }
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        _ = await model.openRootFolder(root, presentsError: false)
+        _ = await model.openFile(at: corruptURL)
+        let window = NSWindow(contentViewController: NSHostingController(rootView: ContentView(model: model)))
+        defer { window.orderOut(nil) }
+        window.setContentSize(NSSize(width: 900, height: 650))
+        window.orderFront(nil)
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(find(QLPreviewView.self, in: content))
+    }
+
+    func testExternalDiskChangeSetsBannerWithoutReloadingUntilManualReload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FilePreviewScenarioTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/FilePreview")
+        let pdfURL = root.appendingPathComponent("report.pdf")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("reference.pdf"), to: pdfURL)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedPDF = await model.openFile(at: pdfURL)
+        XCTAssertTrue(openedPDF)
+
+        let initialRevision = model.previewRevision
+        XCTAssertFalse(model.hasPreviewExternalChange)
+        XCTAssertFalse(model.isPreviewFileMissing)
+
+        var updatedBytes = try Data(contentsOf: pdfURL)
+        updatedBytes.append(contentsOf: Data("\n% updated".utf8))
+        try updatedBytes.write(to: pdfURL, options: .atomic)
+
+        model.handleFileSystemChange(.directories([root.path: .children]), watchedURLs: [root])
+        await model.waitForPreviewReconcileIdle()
+
+        XCTAssertTrue(model.hasPreviewExternalChange)
+        XCTAssertFalse(model.isPreviewFileMissing)
+        XCTAssertEqual(model.previewRevision, initialRevision)
+
+        model.reloadPreview()
+        XCTAssertFalse(model.hasPreviewExternalChange)
+        XCTAssertFalse(model.isPreviewFileMissing)
+        XCTAssertEqual(model.previewRevision, initialRevision + 1)
+
+        updatedBytes.append(contentsOf: Data("\n% updated again".utf8))
+        try updatedBytes.write(to: pdfURL, options: .atomic)
+        model.handleFileSystemChange(.directories([root.path: .children]), watchedURLs: [root])
+        await model.waitForPreviewReconcileIdle()
+        XCTAssertTrue(model.hasPreviewExternalChange)
+
+        let reopened = await model.openFile(at: pdfURL)
+        XCTAssertTrue(reopened)
+        XCTAssertFalse(model.hasPreviewExternalChange)
+        XCTAssertEqual(model.previewRevision, initialRevision + 2)
+    }
+
+    func testDeletingActivePreviewFileSetsMissingStateAndReloadRecovers() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FilePreviewScenarioTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/FilePreview")
+        let pdfURL = root.appendingPathComponent("ephemeral.pdf")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("reference.pdf"), to: pdfURL)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        _ = await model.openRootFolder(root, presentsError: false)
+        _ = await model.openFile(at: pdfURL)
+        XCTAssertFalse(model.isPreviewFileMissing)
+
+        try FileManager.default.removeItem(at: pdfURL)
+        model.handleFileSystemChange(.directories([root.path: .children]), watchedURLs: [root])
+        await model.waitForPreviewReconcileIdle()
+
+        XCTAssertTrue(model.isPreviewFileMissing)
+        XCTAssertFalse(model.hasPreviewExternalChange)
+
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("reference.pdf"), to: pdfURL)
+        let revisionBeforeReload = model.previewRevision
+        model.reloadPreview()
+
+        XCTAssertFalse(model.isPreviewFileMissing)
+        XCTAssertFalse(model.hasPreviewExternalChange)
+        XCTAssertEqual(model.previewRevision, revisionBeforeReload + 1)
+    }
+
     private func find<View: NSView>(_ type: View.Type, in view: NSView) -> View? {
         if let match = view as? View { return match }
         for subview in view.subviews {
             if let match = find(type, in: subview) { return match }
         }
         return nil
+    }
+}
+
+private final class ThreadProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool?
+
+    var recordedMainThread: Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func record(isMainThread: Bool) {
+        lock.lock()
+        value = isMainThread
+        lock.unlock()
     }
 }

@@ -208,6 +208,9 @@ final class WorkspaceModel: ObservableObject {
     }
     @Published private(set) var currentContent: WorkspaceContent?
     @Published private(set) var documentRevision = 0
+    @Published private(set) var previewRevision = 0
+    @Published private(set) var hasPreviewExternalChange = false
+    @Published private(set) var isPreviewFileMissing = false
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
     @Published private(set) var automaticSaveError: String?
@@ -225,6 +228,11 @@ final class WorkspaceModel: ObservableObject {
         return url
     }
 
+    var previewURL: URL? {
+        guard case .readOnlyPreview(let url, _) = currentContent else { return nil }
+        return url
+    }
+
     var documentDisplayName: String {
         documentURL?.lastPathComponent ?? "未选择文件"
     }
@@ -235,6 +243,9 @@ final class WorkspaceModel: ObservableObject {
 
     private var savedText = ""
     private var fingerprint: FileFingerprint?
+    private var previewFingerprint: FileFingerprint?
+    private var previewReconcileGeneration: UInt64 = 0
+    private var activePreviewReconcileTask: Task<Void, Never>?
     private var pendingAutomaticSave: Task<Void, Never>?
     private var inFlightWriteTask: Task<Void, Never>?
     private var pendingLoadTask: Task<DocumentLoadResult, Error>?
@@ -463,7 +474,7 @@ final class WorkspaceModel: ObservableObject {
         switch content {
         case .document(let url):
             return await openDocument(at: url)
-        case .image, .readOnlyPreview:
+        case .image:
             if currentContent == content {
                 cancelPendingLoad()
                 return true
@@ -472,7 +483,27 @@ final class WorkspaceModel: ObservableObject {
             resetContent(to: content)
             treeSelectionURL = content.url
             return true
+        case .readOnlyPreview(let previewURL, _):
+            if currentContent == content {
+                cancelPendingLoad()
+                reloadPreview()
+                return true
+            }
+            guard await confirmCanAbandonCurrentDocument() else { return false }
+            resetContent(to: content)
+            capturePreviewBaseline(for: previewURL)
+            treeSelectionURL = content.url
+            return true
         }
+    }
+
+    func reloadPreview() {
+        guard let previewURL else { return }
+        previewReconcileGeneration &+= 1
+        activePreviewReconcileTask?.cancel()
+        activePreviewReconcileTask = nil
+        capturePreviewBaseline(for: previewURL)
+        previewRevision += 1
     }
 
     @discardableResult
@@ -826,6 +857,7 @@ final class WorkspaceModel: ObservableObject {
         savedText = loaded.text
         currentContent = .document(url)
         fingerprint = loaded.fingerprint
+        clearPreviewState()
         isDirty = false
         hasExternalConflict = false
         automaticSaveError = nil
@@ -841,9 +873,30 @@ final class WorkspaceModel: ObservableObject {
         savedText = ""
         currentContent = content
         fingerprint = nil
+        clearPreviewState()
         isDirty = false
         hasExternalConflict = false
         automaticSaveError = nil
+    }
+
+    private func clearPreviewState() {
+        previewReconcileGeneration &+= 1
+        activePreviewReconcileTask?.cancel()
+        activePreviewReconcileTask = nil
+        previewFingerprint = nil
+        hasPreviewExternalChange = false
+        isPreviewFileMissing = false
+    }
+
+    private func capturePreviewBaseline(for url: URL) {
+        hasPreviewExternalChange = false
+        if let baseline = try? FileFingerprint(url: url) {
+            previewFingerprint = baseline
+            isPreviewFileMissing = false
+        } else {
+            previewFingerprint = nil
+            isPreviewFileMissing = !FileManager.default.fileExists(atPath: url.path)
+        }
     }
 
     func directoryForNewItem(from selectedURL: URL, rootURL: URL) throws -> URL {
@@ -867,6 +920,13 @@ final class WorkspaceModel: ObservableObject {
             Task { [weak self] in
                 await self?.reconcileExternalDocumentChange(at: documentURL)
             }
+        } else if let previewURL {
+            previewReconcileGeneration &+= 1
+            let generation = previewReconcileGeneration
+            activePreviewReconcileTask?.cancel()
+            activePreviewReconcileTask = Task { [weak self] in
+                await self?.reconcileExternalPreviewChange(at: previewURL, generation: generation)
+            }
         }
         scheduleFileTreeRefresh(changes, watchedURLs: watchedURLs)
     }
@@ -874,6 +934,39 @@ final class WorkspaceModel: ObservableObject {
     func waitForTreeRefreshIdle() async {
         while let task = activeTreeRefreshTask {
             await task.value
+        }
+    }
+
+    func waitForPreviewReconcileIdle() async {
+        while let task = activePreviewReconcileTask {
+            await task.value
+        }
+    }
+
+    private func reconcileExternalPreviewChange(at url: URL, generation: UInt64) async {
+        guard previewURL == url, previewReconcileGeneration == generation else { return }
+        do {
+            let currentFingerprint = try await documentIO.fingerprint(at: url)
+            guard !Task.isCancelled, previewURL == url, previewReconcileGeneration == generation else { return }
+            if isPreviewFileMissing {
+                isPreviewFileMissing = false
+                if currentFingerprint != previewFingerprint {
+                    hasPreviewExternalChange = true
+                }
+            } else if currentFingerprint != previewFingerprint {
+                hasPreviewExternalChange = true
+            }
+        } catch {
+            guard !Task.isCancelled, previewURL == url, previewReconcileGeneration == generation else { return }
+            if !FileManager.default.fileExists(atPath: url.path) {
+                isPreviewFileMissing = true
+                hasPreviewExternalChange = false
+            } else {
+                hasPreviewExternalChange = true
+            }
+        }
+        if previewReconcileGeneration == generation {
+            activePreviewReconcileTask = nil
         }
     }
 
