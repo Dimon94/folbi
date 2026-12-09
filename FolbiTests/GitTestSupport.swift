@@ -28,7 +28,7 @@ enum GitTestSupport {
         let process = gitProcess(arguments, in: directory)
         process.standardOutput = stdout
         try process.run()
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        let data = try stdout.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments) 应成功")
         return try XCTUnwrap(String(data: data, encoding: .utf8))
