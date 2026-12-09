@@ -99,6 +99,7 @@ struct FolderTreeView: NSViewRepresentable {
         )
     }
 
+    @MainActor
     final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTextFieldDelegate {
         private struct PendingViewUpdate {
             let roots: [FileNode]

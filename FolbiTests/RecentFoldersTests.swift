@@ -141,8 +141,8 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testOpenRecentFolderAppendsWhenRootsExistAndFocusesExistingRoot() async throws {
-        let first = try makeTemporaryDirectory()
-        let second = try makeTemporaryDirectory()
+        let first = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let second = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: first)
             try? FileManager.default.removeItem(at: second)
@@ -204,7 +204,7 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testMissingFolderPresentsInvalidRootFolderErrorInOpenAndRecent() async throws {
-        let current = try makeTemporaryDirectory()
+        let current = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: current) }
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let regularFile = current.appendingPathComponent("regular.txt")

@@ -1331,7 +1331,6 @@ final class WorkspaceModel: ObservableObject {
                     watchedRootURLs: watchedURLs
                 )
                 guard !Task.isCancelled,
-                      let self,
                       self.rootGeneration == generation,
                       self.refreshGeneration == currentRefreshGeneration else {
                     return
