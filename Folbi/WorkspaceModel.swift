@@ -79,6 +79,15 @@ struct FileFingerprint: Equatable, Sendable {
     }
 }
 
+struct UnsupportedSelectionNotice: Equatable, Sendable {
+    let url: URL
+    let reason: String
+
+    var fileName: String {
+        url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+    }
+}
+
 struct DirectoryEntrySnapshot: Equatable, Sendable {
     let url: URL
     let isDirectory: Bool
@@ -207,6 +216,7 @@ final class WorkspaceModel: ObservableObject {
         }
     }
     @Published private(set) var currentContent: WorkspaceContent?
+    @Published private(set) var unsupportedSelectionNotice: UnsupportedSelectionNotice?
     @Published private(set) var documentRevision = 0
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
@@ -357,6 +367,9 @@ final class WorkspaceModel: ObservableObject {
         if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
             treeSelectionURL = nil
         }
+        if unsupportedSelectionNotice?.url.pathComponents.starts(with: rootComponents) == true {
+            unsupportedSelectionNotice = nil
+        }
         var remainingRoots = roots
         remainingRoots.remove(at: rootIndex)
         replaceRoots(with: remainingRoots)
@@ -466,6 +479,8 @@ final class WorkspaceModel: ObservableObject {
         case .image, .readOnlyPreview:
             if currentContent == content {
                 cancelPendingLoad()
+                unsupportedSelectionNotice = nil
+                treeSelectionURL = content.url
                 return true
             }
             guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -480,6 +495,8 @@ final class WorkspaceModel: ObservableObject {
         let standardizedURL = url.standardizedFileURL
         if standardizedURL == documentURL {
             cancelPendingLoad()
+            unsupportedSelectionNotice = nil
+            treeSelectionURL = standardizedURL
             return true
         }
         guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -487,13 +504,18 @@ final class WorkspaceModel: ObservableObject {
         do {
             let applied = try await loadDocument(at: standardizedURL)
             guard applied else { return false }
+            unsupportedSelectionNotice = nil
             treeSelectionURL = standardizedURL
             return true
         } catch is CancellationError {
             return false
         } catch {
-            presentError(error, title: "无法打开文件")
-            return false
+            unsupportedSelectionNotice = UnsupportedSelectionNotice(
+                url: standardizedURL,
+                reason: error.localizedDescription
+            )
+            treeSelectionURL = standardizedURL
+            return true
         }
     }
 
@@ -653,6 +675,14 @@ final class WorkspaceModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    func openInDefaultApp(_ url: URL) {
+        NSWorkspace.shared.open(url)
+    }
+
+    func dismissUnsupportedSelectionNotice() {
+        unsupportedSelectionNotice = nil
+    }
+
     func presentError(_ error: Error, title: String) {
         let alert = NSAlert(error: error)
         alert.messageText = title
@@ -803,6 +833,7 @@ final class WorkspaceModel: ObservableObject {
             if loadGeneration == generation {
                 pendingLoadTask = nil
             }
+            guard !Task.isCancelled, loadGeneration == generation else { return false }
             throw error
         }
         if loadGeneration == generation {
@@ -825,6 +856,7 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = loaded.text
         currentContent = .document(url)
+        unsupportedSelectionNotice = nil
         fingerprint = loaded.fingerprint
         isDirty = false
         hasExternalConflict = false
@@ -840,6 +872,7 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = ""
         currentContent = content
+        unsupportedSelectionNotice = nil
         fingerprint = nil
         isDirty = false
         hasExternalConflict = false
