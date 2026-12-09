@@ -24,8 +24,22 @@ enum ImageOpenPolicy {
 
     static func evaluate(_ url: URL) -> Decision {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
-              let type = CGImageSourceGetType(source),
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else {
+            return .notImage
+        }
+        return evaluate(source)
+    }
+
+    static func evaluate(_ data: Data) -> Decision {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options) else {
+            return .notImage
+        }
+        return evaluate(source)
+    }
+
+    private static func evaluate(_ source: CGImageSource) -> Decision {
+        guard let type = CGImageSourceGetType(source),
               allowedTypes.contains(type as String)
         else {
             return .notImage
