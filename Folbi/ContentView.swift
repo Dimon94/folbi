@@ -16,6 +16,18 @@ struct EmptyStateEntrancePolicy {
 
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
+    private let historyToggle: AnyPublisher<Void, Never>
+    private let focusWindow: @MainActor () -> NSWindow?
+
+    init(
+        model: WorkspaceModel,
+        historyToggle: AnyPublisher<Void, Never> = Empty<Void, Never>().eraseToAnyPublisher(),
+        focusWindow: @escaping @MainActor () -> NSWindow? = { NSApp?.keyWindow ?? NSApp?.mainWindow }
+    ) {
+        self.model = model
+        self.historyToggle = historyToggle
+        self.focusWindow = focusWindow
+    }
 
     /// 预览模式开关（spec #10 §2）：视图层状态，值为正在预览的文档 URL，不进入 WorkspaceModel。
     /// 切换文档后 URL 不再匹配即回到编辑模式；onChange 再清空，切回旧文档也不恢复预览（不做按文档记忆）。
@@ -53,7 +65,11 @@ struct ContentView: View {
                         VStack(spacing: 0) {
                             ZStack {
                                 // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
-                                EditorPane(model: model, documentURL: documentURL)
+                                EditorPane(
+                                    model: model,
+                                    documentURL: documentURL,
+                                    isEditable: !isPreviewing && !isShowingHistory
+                                )
                                     .id(model.documentRevision)
                                     .opacity(isPreviewing ? 0 : 1)
                                     .allowsHitTesting(!isPreviewing)
@@ -182,9 +198,23 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .toggleMarkdownPreview)) { _ in
             togglePreview()
         }
+        .onReceive(historyToggle) { _ in
+            toggleHistory()
+        }
+    }
+
+    @MainActor
+    static func resignEditorFocus(in window: NSWindow? = nil) {
+        (window ?? NSApp?.keyWindow ?? NSApp?.mainWindow)?.makeFirstResponder(nil)
+    }
+
+    @MainActor
+    private func resignEditorFocus() {
+        Self.resignEditorFocus(in: focusWindow())
     }
 
     /// 编辑/预览双向切换：工具栏按钮与 View 菜单通知共用同一入口。
+    @MainActor
     private func togglePreview() {
         guard MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) else { return }
         if isPreviewing {
@@ -192,17 +222,19 @@ struct ContentView: View {
         } else {
             // 编辑器保持挂载但不可见，先交出键盘焦点，避免按键落入不可见编辑器。
             historyModel = nil
-            NSApp.keyWindow?.makeFirstResponder(nil)
+            resignEditorFocus()
             previewingDocumentURL = model.documentURL
         }
     }
 
     /// 编辑/历史双向切换：工具栏按钮。
+    @MainActor
     private func toggleHistory() {
         if isShowingHistory {
             historyModel = nil
         } else if let gitHistory = model.gitHistory {
             // 进入历史视图时刷新一次：重置浏览状态并拉取第一页。
+            resignEditorFocus()
             gitHistory.enterHistory()
             historyModel = gitHistory
         }
@@ -304,6 +336,7 @@ private struct DocumentStatusBar: View {
 private struct EditorPane: View {
     @ObservedObject var model: WorkspaceModel
     let documentURL: URL
+    let isEditable: Bool
 
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
@@ -329,7 +362,7 @@ private struct EditorPane: View {
         let revision = model.documentRevision
         return Binding(get: { model.text }, set: { _ in
             DispatchQueue.main.async {
-                guard model.documentURL == documentURL, model.documentRevision == revision,
+                guard isEditable, model.documentURL == documentURL, model.documentRevision == revision,
                       let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
                 let text = textView.string
                 if model.text != text {
@@ -352,7 +385,7 @@ private struct EditorPane: View {
                 wrapLines: true
             ),
             behavior: .init(
-                isEditable: true,
+                isEditable: isEditable,
                 isSelectable: true,
                 indentOption: .spaces(count: 4)
             ),
