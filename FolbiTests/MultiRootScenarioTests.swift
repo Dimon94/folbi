@@ -167,7 +167,7 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "docs/x.md")
     }
 
-    func testS9GitHistoryFollowsTheSelectedRoot() throws {
+    func testS9GitHistoryFollowsTheSelectedRoot() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
@@ -179,10 +179,12 @@ final class MultiRootScenarioTests: XCTestCase {
         model.addRootFolder(b, presentsError: false)
 
         model.treeSelectionURL = aFile
+        try await GitTestSupport.waitUntil { model.gitHistory?.repositoryURL == a }
         XCTAssertEqual(model.gitHistory?.repositoryURL, a, "S9：选中 A 下文件时应显示 A 的 Git 历史")
         model.treeSelectionURL = bFile
         XCTAssertNil(model.gitHistory)
         model.treeSelectionURL = aFile
+        try await GitTestSupport.waitUntil { model.gitHistory?.repositoryURL == a }
         XCTAssertEqual(model.gitHistory?.repositoryURL, a)
     }
 

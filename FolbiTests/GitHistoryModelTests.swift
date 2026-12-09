@@ -20,6 +20,7 @@ final class GitHistoryModelTests: XCTestCase {
 
         await model.openRootFolder(child)
         XCTAssertEqual(model.roots.map(\.url), [child.standardizedFileURL])
+        try await GitTestSupport.waitUntil { model.gitHistory?.repositoryURL == repository.standardizedFileURL }
         XCTAssertEqual(model.gitHistory?.repositoryURL, repository.standardizedFileURL)
 
         await model.openRootFolder(nonRepository)
@@ -27,7 +28,7 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertNil(model.gitHistory)
     }
 
-    func testEnteringHistoryResetsBrowsingStateAndLoadsLatestFirstPage() throws {
+    func testEnteringHistoryResetsBrowsingStateAndLoadsLatestFirstPage() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
@@ -36,19 +37,24 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 2))
         history.enterHistory()
+        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
         XCTAssertEqual(history.commits.map(\.subject), ["third", "second"])
         XCTAssertTrue(history.hasMoreCommits)
 
         history.loadNextPage()
+        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
         XCTAssertEqual(history.commits.map(\.subject), ["third", "second", "first"])
         XCTAssertFalse(history.hasMoreCommits)
         history.selectCommit(history.commits[0])
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
         history.selectFile(try XCTUnwrap(history.changedFiles.first))
+        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
         XCTAssertNotNil(history.selectedCommit)
         XCTAssertNotNil(history.selectedFile)
 
         try GitTestSupport.commitText("four\n", path: "note.txt", subject: "fourth", in: repository)
         history.enterHistory()
+        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
 
         XCTAssertEqual(history.commits.map(\.subject), ["fourth", "third"])
         XCTAssertNil(history.selectedCommit)
@@ -57,7 +63,7 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertNil(history.patchResult)
     }
 
-    func testSelectingCommitLoadsRootChangesAndSelectingFileLoadsOnlyItsPatch() throws {
+    func testSelectingCommitLoadsRootChangesAndSelectingFileLoadsOnlyItsPatch() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try Data("note\n".utf8).write(to: repository.appendingPathComponent("note.txt"))
@@ -71,12 +77,15 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
         history.enterHistory()
+        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
         history.selectCommit(try commit(subject: "root", in: history.commits))
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
 
         XCTAssertEqual(Set(history.changedFiles.map(\.status)), [.added])
         XCTAssertEqual(Set(history.changedFiles.map(\.path)), ["note.txt", "old.txt", "other.txt"])
 
         history.selectCommit(try commit(subject: "changed", in: history.commits))
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
         XCTAssertEqual(
             Dictionary(uniqueKeysWithValues: history.changedFiles.map { ($0.path, $0.status) }),
             [
@@ -92,6 +101,7 @@ final class GitHistoryModelTests: XCTestCase {
 
         let note = try XCTUnwrap(history.changedFiles.first { $0.path == "note.txt" })
         history.selectFile(note)
+        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
         guard case .content(let text) = history.patchResult else {
             return XCTFail("文本文件应返回正常 patch")
         }
@@ -99,7 +109,7 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertFalse(text.contains("other.txt"))
     }
 
-    func testPatchResultClassifiesBinaryOversizeMergeAndPreservesContentOnFailure() throws {
+    func testPatchResultClassifiesBinaryOversizeMergeAndPreservesContentOnFailure() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try Data("root\n".utf8).write(to: repository.appendingPathComponent("root.txt"))
@@ -123,23 +133,31 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
+        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
 
         history.selectCommit(try commit(subject: "binary", in: history.commits))
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "binary.dat" }))
+        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
         XCTAssertEqual(history.patchResult, .binary)
 
         history.selectCommit(try commit(subject: "large", in: history.commits))
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "large.txt" }))
+        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
         XCTAssertEqual(history.patchResult, .exceedsLimit)
 
         history.selectCommit(try commit(subject: "merge", in: history.commits))
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
         XCTAssertEqual(history.changedFiles, [])
         XCTAssertEqual(history.patchResult, .mergeCommit)
 
         history.selectCommit(try commit(subject: "root", in: history.commits))
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
         let rootFile = try XCTUnwrap(history.changedFiles.first { $0.path == "root.txt" })
         let secondFile = try XCTUnwrap(history.changedFiles.first { $0.path == "second.txt" })
         history.selectFile(rootFile)
+        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
         guard case .content(let retainedText) = history.patchResult else {
             return XCTFail("前置 patch 应加载成功")
         }
@@ -149,12 +167,290 @@ final class GitHistoryModelTests: XCTestCase {
             to: repository.appendingPathComponent(".git-disabled")
         )
         history.selectFile(secondFile)
+        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
         XCTAssertEqual(history.patchResult, .failure(.notRepository, retainedContent: retainedText))
 
         let retainedChanges = history.changedFiles
         history.selectCommit(try commit(subject: "root", in: history.commits))
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
         XCTAssertEqual(history.changedFiles, retainedChanges)
         XCTAssertEqual(history.changedFilesError, .notRepository)
+    }
+
+    func testGitOperationsRunOffMainThread() async throws {
+        let repository = try GitTestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let hash = String(repeating: "a", count: 40)
+        let lock = NSLock()
+        var ranOnMainThread: [Bool] = []
+        let reader = GitRepositoryReader { arguments in
+            lock.lock()
+            ranOnMainThread.append(Thread.isMainThread)
+            lock.unlock()
+
+            if arguments.contains("rev-parse") {
+                return GitProcessResult(stdout: Data("\(repository.path)\n".utf8), exitCode: 0)
+            }
+            if arguments.contains("log") {
+                let record = "\(hash)\0Author\0author@example.com\02026-08-24T10:00:00Z\0first\0"
+                return GitProcessResult(stdout: Data(record.utf8), exitCode: 0)
+            }
+            if arguments.contains("--name-status") {
+                return GitProcessResult(stdout: Data("A\0note.txt\0".utf8), exitCode: 0)
+            }
+            return GitProcessResult(stdout: Data("@@ -0,0 +1 @@\n+hello\n".utf8), exitCode: 0)
+        }
+
+        let suiteName = "GitHistoryModelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let workspace = WorkspaceModel(
+            recentFoldersStore: RecentFoldersStore(userDefaults: defaults),
+            gitReader: reader
+        )
+
+        await workspace.openRootFolder(repository, presentsError: false)
+        try await GitTestSupport.waitUntil { workspace.gitHistory != nil }
+        let history = try XCTUnwrap(workspace.gitHistory)
+
+        history.enterHistory()
+        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+        history.selectCommit(try XCTUnwrap(history.commits.first))
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        history.selectFile(try XCTUnwrap(history.changedFiles.first))
+        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+
+        lock.lock()
+        let recorded = ranOnMainThread
+        lock.unlock()
+        XCTAssertEqual(recorded.count, 4)
+        XCTAssertTrue(recorded.allSatisfy { !$0 })
+    }
+
+    func testRapidSelectCommitAndSelectFileCoalesceIntermediateRequests() async throws {
+        let repository = URL(fileURLWithPath: "/tmp/folbi-coalesce-repo", isDirectory: true)
+        let hash1 = String(repeating: "1", count: 40)
+        let hash2 = String(repeating: "2", count: 40)
+        let hash3 = String(repeating: "3", count: 40)
+        let lock = NSLock()
+        var diffTreeCalls: [[String]] = []
+        let reader = GitRepositoryReader { arguments in
+            if arguments.contains("diff-tree") {
+                lock.lock()
+                diffTreeCalls.append(arguments)
+                lock.unlock()
+            }
+            if arguments.contains("--name-status") {
+                return GitProcessResult(stdout: Data("A\0first.txt\0A\0second.txt\0A\0third.txt\0".utf8), exitCode: 0)
+            }
+            return GitProcessResult(stdout: Data("@@ -0,0 +1 @@\n+final\n".utf8), exitCode: 0)
+        }
+
+        let history = GitHistoryModel(
+            repositoryURL: repository,
+            reader: reader,
+            pageSize: 10,
+            selectionCoalescingDelay: .milliseconds(60)
+        )
+        let c1 = GitCommit(hash: hash1, authorName: "A", authorEmail: "a@example.com", authorDate: Date(), subject: "1")
+        let c2 = GitCommit(hash: hash2, authorName: "A", authorEmail: "a@example.com", authorDate: Date(), subject: "2")
+        let c3 = GitCommit(hash: hash3, authorName: "A", authorEmail: "a@example.com", authorDate: Date(), subject: "3")
+
+        history.selectCommit(c1)
+        history.selectCommit(c2)
+        history.selectCommit(c3)
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+
+        lock.lock()
+        let commitCalls = diffTreeCalls.filter { $0.contains("--name-status") }
+        lock.unlock()
+        XCTAssertEqual(commitCalls.count, 1)
+        XCTAssertEqual(commitCalls.first?.last, hash3)
+
+        let f1 = try XCTUnwrap(history.changedFiles.first { $0.path == "first.txt" })
+        let f2 = try XCTUnwrap(history.changedFiles.first { $0.path == "second.txt" })
+        let f3 = try XCTUnwrap(history.changedFiles.first { $0.path == "third.txt" })
+
+        history.selectFile(f1)
+        history.selectFile(f2)
+        history.selectFile(f3)
+        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+
+        lock.lock()
+        let patchCalls = diffTreeCalls.filter { $0.contains("-p") }
+        lock.unlock()
+        XCTAssertEqual(patchCalls.count, 1)
+        XCTAssertEqual(patchCalls.first?.last, "third.txt")
+        XCTAssertEqual(history.patchResult, .content("@@ -0,0 +1 @@\n+final\n"))
+    }
+
+    func testStaleWorkerCompletionsAreDiscarded() async throws {
+        let repository = URL(fileURLWithPath: "/tmp/folbi-stale-repo", isDirectory: true)
+        let hash1 = String(repeating: "1", count: 40)
+        let hash2 = String(repeating: "2", count: 40)
+        let firstStarted = DispatchSemaphore(value: 0)
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let reader = GitRepositoryReader { arguments in
+            if arguments.contains("--name-status") {
+                if arguments.last == hash1 {
+                    firstStarted.signal()
+                    releaseFirst.wait()
+                    return GitProcessResult(stdout: Data("A\0stale.txt\0".utf8), exitCode: 0)
+                }
+                return GitProcessResult(stdout: Data("A\0fresh.txt\0".utf8), exitCode: 0)
+            }
+            return GitProcessResult(stdout: Data(), exitCode: 0)
+        }
+
+        let history = GitHistoryModel(
+            repositoryURL: repository,
+            reader: reader,
+            pageSize: 10,
+            selectionCoalescingDelay: .zero
+        )
+        let c1 = GitCommit(hash: hash1, authorName: "A", authorEmail: "a@example.com", authorDate: Date(), subject: "1")
+        let c2 = GitCommit(hash: hash2, authorName: "A", authorEmail: "a@example.com", authorDate: Date(), subject: "2")
+
+        history.selectCommit(c1)
+        await Task.detached {
+            firstStarted.wait()
+        }.value
+
+        history.selectCommit(c2)
+        releaseFirst.signal()
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+
+        XCTAssertEqual(history.selectedCommit, c2)
+        XCTAssertEqual(history.changedFiles.map(\.path), ["fresh.txt"])
+    }
+
+    func testWorkspaceDiscardsStaleRootDiscoveryCompletion() async throws {
+        let rootA = try GitTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        let rootB = try GitTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer {
+            try? FileManager.default.removeItem(at: rootA)
+            try? FileManager.default.removeItem(at: rootB)
+        }
+        let startedA = DispatchSemaphore(value: 0)
+        let releaseA = DispatchSemaphore(value: 0)
+        let reader = GitRepositoryReader { arguments in
+            if arguments.contains(rootA.path) {
+                startedA.signal()
+                releaseA.wait()
+                return GitProcessResult(stdout: Data("\(rootA.path)\n".utf8), exitCode: 0)
+            }
+            if arguments.contains(rootB.path) {
+                return GitProcessResult(stdout: Data("\(rootB.path)\n".utf8), exitCode: 0)
+            }
+            return GitProcessResult(stdout: Data(), exitCode: 128)
+        }
+
+        let suiteName = "GitHistoryModelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let workspace = WorkspaceModel(
+            recentFoldersStore: RecentFoldersStore(userDefaults: defaults),
+            gitReader: reader
+        )
+
+        XCTAssertTrue(workspace.addRootFolder(rootA, presentsError: false))
+        await Task.detached {
+            startedA.wait()
+        }.value
+
+        XCTAssertTrue(workspace.addRootFolder(rootB, presentsError: false))
+        releaseA.signal()
+        try await GitTestSupport.waitUntil { workspace.gitHistory?.repositoryURL == rootB }
+
+        XCTAssertEqual(workspace.gitHistory?.repositoryURL, rootB)
+    }
+
+    func testLoadNextPageIgnoresDuplicateCallsWhileLoading() async throws {
+        let repository = URL(fileURLWithPath: "/tmp/folbi-pagination-repo", isDirectory: true)
+        let hash = String(repeating: "a", count: 40)
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var logCalls = 0
+        let reader = GitRepositoryReader { _ in
+            lock.lock()
+            logCalls += 1
+            let currentCall = logCalls
+            lock.unlock()
+            if currentCall == 1 {
+                started.signal()
+                release.wait()
+            }
+            let record = "\(hash)\0Author\0author@example.com\02026-08-24T10:00:00Z\0commit\0"
+            return GitProcessResult(stdout: Data(record.utf8), exitCode: 0)
+        }
+
+        let history = GitHistoryModel(
+            repositoryURL: repository,
+            reader: reader,
+            pageSize: 1,
+            selectionCoalescingDelay: .zero
+        )
+        history.enterHistory()
+        XCTAssertTrue(history.isLoadingCommits)
+        await Task.detached {
+            started.wait()
+        }.value
+
+        history.loadNextPage()
+        history.loadNextPage()
+        release.signal()
+        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+
+        lock.lock()
+        let totalCalls = logCalls
+        lock.unlock()
+        XCTAssertEqual(totalCalls, 1)
+        XCTAssertEqual(history.commits.count, 1)
+    }
+
+    func testMainActorDispatchDurationStaysUnderOneMillisecond() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        for index in 1...10 {
+            try GitTestSupport.commitText("line \(index)\n", path: "note.txt", subject: "commit \(index)", in: repository)
+        }
+
+        let history = GitHistoryModel(repositoryURL: repository, pageSize: 5)
+        let clock = ContinuousClock()
+
+        let enterDuration = clock.measure {
+            history.enterHistory()
+        }
+        XCTAssertLessThan(enterDuration, .milliseconds(1))
+        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+        XCTAssertEqual(history.commits.count, 5)
+
+        let pageDuration = clock.measure {
+            history.loadNextPage()
+        }
+        XCTAssertLessThan(pageDuration, .milliseconds(1))
+        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+        XCTAssertEqual(history.commits.count, 10)
+
+        let targetCommit = try XCTUnwrap(history.commits.first)
+        let selectCommitDuration = clock.measure {
+            history.selectCommit(targetCommit)
+        }
+        XCTAssertLessThan(selectCommitDuration, .milliseconds(1))
+        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        XCTAssertEqual(history.changedFiles.map(\.path), ["note.txt"])
+
+        let targetFile = try XCTUnwrap(history.changedFiles.first)
+        let selectFileDuration = clock.measure {
+            history.selectFile(targetFile)
+        }
+        XCTAssertLessThan(selectFileDuration, .milliseconds(1))
+        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+        guard case .content(let patchText) = history.patchResult else {
+            return XCTFail("patch 应加载成功")
+        }
+        XCTAssertTrue(patchText.contains("note.txt"))
     }
 
     private func commit(subject: String, in commits: [GitCommit]) throws -> GitCommit {

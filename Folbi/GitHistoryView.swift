@@ -136,7 +136,11 @@ struct GitHistoryView: View {
             }
 
             if model.commits.isEmpty && model.commitsError == nil {
-                HistoryColumnPlaceholder(message: "暂无提交", systemImage: "clock")
+                if model.isLoadingCommits {
+                    loadingPlaceholder
+                } else {
+                    HistoryColumnPlaceholder(message: "暂无提交", systemImage: "clock")
+                }
             } else {
                 // List 承担原生选中态、方向键导航与焦点环；选中经绑定转发给 GitHistoryModel。
                 List(selection: Self.commitSelectionBinding(model: model)) {
@@ -216,6 +220,8 @@ struct GitHistoryView: View {
 
             if model.selectedCommit == nil {
                 HistoryColumnPlaceholder(message: "选中提交后显示", systemImage: "doc.text")
+            } else if model.isLoadingChangedFiles && model.changedFiles.isEmpty {
+                loadingPlaceholder
             } else if model.changedFiles.isEmpty {
                 // diff 执行失败时横幅已承担占位，正文留空；
                 // 空输出即合并提交（#44 模型语义，spec #42 §5）。
@@ -316,11 +322,15 @@ struct GitHistoryView: View {
         if model.selectedCommit == nil {
             HistoryColumnPlaceholder(message: "选中提交后显示", systemImage: "doc.text")
         } else if model.selectedFile == nil {
-            if model.patchResult == .mergeCommit {
+            if model.isLoadingChangedFiles {
+                loadingPlaceholder
+            } else if model.patchResult == .mergeCommit {
                 HistoryColumnPlaceholder(message: "合并提交，不展示差异", systemImage: "arrow.triangle.merge")
             } else {
                 HistoryColumnPlaceholder(message: "选中文件后显示", systemImage: "doc.text")
             }
+        } else if model.isLoadingPatch {
+            loadingPlaceholder
         } else {
             switch model.patchResult {
             case .content(let text):
@@ -343,6 +353,12 @@ struct GitHistoryView: View {
                 HistoryColumnPlaceholder(message: "选中文件后显示", systemImage: "doc.text")
             }
         }
+    }
+
+    private var loadingPlaceholder: some View {
+        ProgressView()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
     }
 
     private func selectedFileDiff(_ patchText: String) -> some View {
