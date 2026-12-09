@@ -310,7 +310,8 @@ final class FileRenameAndTrashTests: XCTestCase {
                 try FileManager.default.moveItem(at: sourceURL, to: destination)
                 return destination
             },
-            trashUndoDuration: trashUndoDuration
+            trashUndoDuration: trashUndoDuration,
+            abandonDocumentPrompt: { _ in .discard }
         )
         return TestEnvironment(
             baseDirectory: baseDirectory,
