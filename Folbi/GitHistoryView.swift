@@ -20,35 +20,36 @@ private struct LoadMoreAnchor: View {
 struct HistoryColumnPlaceholder: View {
     let message: String
     let systemImage: String
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.system(size: 32))
-                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .accessibilityHidden(true)
             Text(message)
                 .font(.title3)
-                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+        .background(surfaceTheme.primarySurface)
     }
 }
 
 private struct HistoryListSelectionBackground: NSViewRepresentable {
     let isSelected: Bool
     let usesBrandSkin: Bool
+    let selectionColor: Color
 
     func makeNSView(context: Context) -> HistoryListSelectionBackgroundView {
         HistoryListSelectionBackgroundView()
     }
 
     func updateNSView(_ nsView: HistoryListSelectionBackgroundView, context: Context) {
-        nsView.update(isSelected: isSelected, usesBrandSkin: usesBrandSkin)
+        nsView.update(isSelected: isSelected, usesBrandSkin: usesBrandSkin, selectionColor: selectionColor)
     }
 }
 
@@ -70,10 +71,10 @@ final class HistoryListSelectionBackgroundView: NSView {
         updateRowHighlight()
     }
 
-    func update(isSelected: Bool, usesBrandSkin: Bool) {
+    func update(isSelected: Bool, usesBrandSkin: Bool, selectionColor: Color = BrandPalette.selection) {
         self.usesBrandSkin = usesBrandSkin
         layer?.backgroundColor = usesBrandSkin && isSelected
-            ? NSColor(BrandPalette.selection).cgColor
+            ? NSColor(selectionColor).cgColor
             : NSColor.clear.cgColor
         updateRowHighlight()
     }
@@ -95,7 +96,7 @@ final class HistoryListSelectionBackgroundView: NSView {
 /// 本视图只做呈现与动作转发。
 struct GitHistoryView: View {
     @ObservedObject var model: GitHistoryModel
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
     @State private var copiedCommitHash: String?
 
     /// 列表日期格式：短日期加短时间，配合等宽数字在提交行行尾右对齐（#47 排版打磨）。
@@ -110,13 +111,13 @@ struct GitHistoryView: View {
         HSplitView {
             commitListColumn
                 .frame(minWidth: 220, idealWidth: 280, maxWidth: 400, maxHeight: .infinity)
-                .overlay(alignment: .trailing) { brandDivider }
+                .overlay(alignment: .trailing) { columnDivider }
             detailArea
                 .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+        .background(surfaceTheme.primarySurface)
     }
 
     private var detailArea: some View {
@@ -127,7 +128,7 @@ struct GitHistoryView: View {
             HSplitView {
                 changedFilesColumn
                     .frame(minWidth: 180, idealWidth: 240, maxWidth: 360, maxHeight: .infinity)
-                    .overlay(alignment: .trailing) { brandDivider }
+                    .overlay(alignment: .trailing) { columnDivider }
                 diffColumn
                     .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
                     .layoutPriority(1)
@@ -143,24 +144,24 @@ struct GitHistoryView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(commit.subject)
                         .font(.headline)
-                        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                        .foregroundStyle(surfaceTheme.primaryText)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
 
                     HStack(spacing: 8) {
                         Text(Self.authorDisplayText(for: commit))
                             .font(.caption)
-                            .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                            .foregroundStyle(surfaceTheme.secondaryText)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .textSelection(.enabled)
                         Text("•")
                             .font(.caption)
-                            .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.secondary.opacity(0.6))
+                            .foregroundStyle(surfaceTheme.isBrandSkin ? surfaceTheme.divider : Color.secondary.opacity(0.6))
                             .accessibilityHidden(true)
                         Text(Self.dateFormatter.string(from: commit.authorDate))
                             .font(.caption)
-                            .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                            .foregroundStyle(surfaceTheme.secondaryText)
                             .monospacedDigit()
                             .lineLimit(1)
                             .fixedSize()
@@ -172,19 +173,19 @@ struct GitHistoryView: View {
                 HStack(spacing: 6) {
                     Text(commit.hash)
                         .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                        .foregroundStyle(surfaceTheme.secondaryText)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                         .help(commit.hash)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color(nsColor: .textBackgroundColor))
+                        .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color(nsColor: .textBackgroundColor))
                         .clipShape(RoundedRectangle(cornerRadius: 5))
                         .overlay(
                             RoundedRectangle(cornerRadius: 5)
                                 .strokeBorder(
-                                    appearanceMode.usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor),
+                                    surfaceTheme.divider,
                                     lineWidth: 1
                                 )
                         )
@@ -195,14 +196,14 @@ struct GitHistoryView: View {
                     } label: {
                         Image(systemName: copiedCommitHash == commit.hash ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 12))
-                            .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                            .foregroundStyle(surfaceTheme.secondaryText)
                             .frame(width: 24, height: 24)
-                            .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color(nsColor: .textBackgroundColor))
+                            .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color(nsColor: .textBackgroundColor))
                             .clipShape(RoundedRectangle(cornerRadius: 5))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 5)
                                     .strokeBorder(
-                                        appearanceMode.usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor),
+                                        surfaceTheme.divider,
                                         lineWidth: 1
                                     )
                             )
@@ -216,10 +217,10 @@ struct GitHistoryView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
+            .background(surfaceTheme.layeredSurface)
 
             Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                .overlay(surfaceTheme.divider)
         }
     }
 
@@ -227,9 +228,7 @@ struct GitHistoryView: View {
 
     private var commitListColumn: some View {
         VStack(spacing: 0) {
-            if appearanceMode.usesBrandSkin {
-                columnHeader("提交历史")
-            }
+            columnHeader("提交历史")
 
             if let commitsError = model.commitsError {
                 inlineError(commitsError)
@@ -253,8 +252,8 @@ struct GitHistoryView: View {
                     }
                 }
                 .accessibilityLabel("提交列表")
-                .scrollContentBackground(appearanceMode.usesBrandSkin ? .hidden : .automatic)
-                .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+                .scrollContentBackground(surfaceTheme.isBrandSkin ? .hidden : .automatic)
+                .background(surfaceTheme.primarySurface)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -269,18 +268,18 @@ struct GitHistoryView: View {
                 .lineLimit(1)
             Text(commit.hash)
                 .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
             HStack(spacing: 6) {
                 Text(commit.authorName)
                     .font(.caption)
-                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                    .foregroundStyle(surfaceTheme.secondaryText)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Text(Self.dateFormatter.string(from: commit.authorDate))
                     .font(.caption)
-                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                    .foregroundStyle(surfaceTheme.secondaryText)
                     .monospacedDigit()
                     .lineLimit(1)
                     .fixedSize()
@@ -291,7 +290,8 @@ struct GitHistoryView: View {
         .background(
             HistoryListSelectionBackground(
                 isSelected: model.selectedCommit?.hash == commit.hash,
-                usesBrandSkin: appearanceMode.usesBrandSkin
+                usesBrandSkin: surfaceTheme.isBrandSkin,
+                selectionColor: surfaceTheme.selection
             )
         )
         .help(Self.commitTooltip(for: commit))
@@ -309,9 +309,7 @@ struct GitHistoryView: View {
 
     private var changedFilesColumn: some View {
         VStack(spacing: 0) {
-            if appearanceMode.usesBrandSkin {
-                columnHeader("已更改文件（\(model.changedFiles.count)）")
-            }
+            columnHeader("已更改文件（\(model.changedFiles.count)）")
 
             if let changedFilesError = model.changedFilesError {
                 inlineError(changedFilesError)
@@ -333,8 +331,8 @@ struct GitHistoryView: View {
                     }
                 }
                 .accessibilityLabel("变更文件")
-                .scrollContentBackground(appearanceMode.usesBrandSkin ? .hidden : .automatic)
-                .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+                .scrollContentBackground(surfaceTheme.isBrandSkin ? .hidden : .automatic)
+                .background(surfaceTheme.primarySurface)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -354,7 +352,8 @@ struct GitHistoryView: View {
         .background(
             HistoryListSelectionBackground(
                 isSelected: model.selectedFile?.path == file.path,
-                usesBrandSkin: appearanceMode.usesBrandSkin
+                usesBrandSkin: surfaceTheme.isBrandSkin,
+                selectionColor: surfaceTheme.selection
             )
         )
         .help(displayPath(of: file))
@@ -451,24 +450,11 @@ struct GitHistoryView: View {
     private func selectedFileDiff(_ patchText: String) -> some View {
         VStack(spacing: 0) {
             if let file = model.selectedFile {
-                if appearanceMode.usesBrandSkin {
-                    columnHeader(displayPath(of: file))
-                } else {
-                    Text(displayPath(of: file))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(displayPath(of: file))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Divider()
-                }
+                columnHeader(displayPath(of: file))
             }
             InlineDiffView(patchText: patchText)
                 .equatable()
-                .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+                .background(surfaceTheme.primarySurface)
         }
     }
 
@@ -476,25 +462,23 @@ struct GitHistoryView: View {
         VStack(spacing: 0) {
             Text(title)
                 .font(.callout.weight(.medium))
+                .foregroundStyle(surfaceTheme.primaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(title)
                 .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color.clear)
+                .background(surfaceTheme.headerSurface)
             Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                .overlay(surfaceTheme.divider)
         }
     }
 
-    @ViewBuilder
-    private var brandDivider: some View {
-        if appearanceMode.usesBrandSkin {
-            Rectangle()
-                .fill(BrandPalette.divider)
-                .frame(width: 1)
-                .allowsHitTesting(false)
-        }
+    private var columnDivider: some View {
+        Rectangle()
+            .fill(surfaceTheme.divider)
+            .frame(width: 1)
+            .allowsHitTesting(false)
     }
 
     // MARK: - 列表选中绑定
@@ -535,14 +519,14 @@ struct GitHistoryView: View {
                     .accessibilityHidden(true)
                 Text(error.localizedDescription)
                     .font(.caption)
-                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                    .foregroundStyle(surfaceTheme.secondaryText)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .windowBackgroundColor))
+            .background(surfaceTheme.layeredSurface)
             Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                .overlay(surfaceTheme.divider)
         }
     }
 

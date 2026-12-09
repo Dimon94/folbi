@@ -11,8 +11,8 @@ import UniformTypeIdentifiers
 /// 不做全尺寸解码上屏。外部改动不自动刷新，重新选中即最新（既有 FSEvents 行为不扩展）。
 struct ImagePanel: View {
     let url: URL
-    let brandSkinEnabled: Bool
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.surfaceTheme) private var surfaceTheme
     @State private var content: Content = .loading
     @State private var loadedPath: String?
 
@@ -23,7 +23,7 @@ struct ImagePanel: View {
             let maxPixelSize = Self.quantizedPixelSize(rawPixelSize)
             view(for: content)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(brandSkinEnabled ? BrandPalette.surface : Color(nsColor: .windowBackgroundColor))
+                .background(surfaceTheme.primarySurface)
                 .task(id: TaskKey(path: url.path, maxPixelSize: maxPixelSize)) {
                     let targetPath = url.path
                     guard Self.shouldReload(
@@ -82,11 +82,11 @@ struct ImagePanel: View {
         VStack(spacing: 12) {
             Image(systemName: "photo")
                 .font(.system(size: 38))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .accessibilityHidden(true)
             Text(message)
                 .font(.title3)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .multilineTextAlignment(.center)
         }
         .padding()

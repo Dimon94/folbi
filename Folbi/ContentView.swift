@@ -29,6 +29,14 @@ struct ContentView: View {
         detailMode.isShowingHistory
     }
 
+    private var surfaceTheme: SurfaceTheme {
+        SurfaceTheme.resolve(
+            appearanceMode: appearanceMode,
+            selectedTheme: model.selectedTheme,
+            colorScheme: colorScheme
+        )
+    }
+
     var body: some View {
         NavigationSplitView {
             Group {
@@ -42,7 +50,7 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color.clear)
+            .background(surfaceTheme.isBrandSkin ? surfaceTheme.layeredSurface : Color.clear)
         } detail: {
             VStack(spacing: 0) {
                 if let notice = model.unsupportedSelectionNotice {
@@ -68,8 +76,6 @@ struct ContentView: View {
                                     if isPreviewing {
                                         MarkdownPreviewView(
                                             text: model.text,
-                                            background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background),
-                                            brandSkinEnabled: appearanceMode.usesBrandSkin,
                                             documentURL: documentURL,
                                             rootURL: model.root(containing: documentURL)?.url
                                         )
@@ -78,7 +84,7 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                                 Divider()
-                                    .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                                    .overlay(surfaceTheme.divider)
 
                                 DocumentStatusBar(model: model, documentURL: documentURL)
                             }
@@ -93,7 +99,7 @@ struct ContentView: View {
                     } else if let historyModel = detailMode.historyModel {
                         GitHistoryView(model: historyModel)
                     } else if case .image(let url) = model.currentContent {
-                        ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
+                        ImagePanel(url: url)
                             .id(url)
                     } else if case .readOnlyPreview(let url, let format) = model.currentContent {
                         FilePreviewView(url: url, format: format)
@@ -106,12 +112,13 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+            .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color.clear)
         }
         .navigationSplitViewStyle(.balanced)
-        .background(appearanceMode.usesBrandSkin ? BrandPalette.window : Color.clear)
-        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
-        .tint(appearanceMode.usesBrandSkin ? BrandPalette.primaryAction : nil)
+        .background(surfaceTheme.isBrandSkin ? surfaceTheme.windowBackground : Color.clear)
+        .foregroundStyle(surfaceTheme.primaryText)
+        .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
+        .environment(\.surfaceTheme, surfaceTheme)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Menu {
@@ -236,30 +243,30 @@ private struct UnsupportedSelectionNoticeBar: View {
     let onOpenInDefaultApp: () -> Void
     let onRevealInFinder: () -> Void
     let onDismiss: () -> Void
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     private var primaryColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary
+        surfaceTheme.primaryText
     }
 
     private var secondaryColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary
+        surfaceTheme.secondaryText
     }
 
     private var dividerColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor)
+        surfaceTheme.divider
     }
 
     private var backgroundColor: Color {
-        appearanceMode.usesBrandSkin
-            ? BrandPalette.layeredSurface.opacity(0.75)
-            : Color(nsColor: .controlBackgroundColor)
+        surfaceTheme.isBrandSkin
+            ? surfaceTheme.layeredSurface.opacity(0.75)
+            : surfaceTheme.layeredSurface
     }
 
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                .overlay(surfaceTheme.isBrandSkin ? surfaceTheme.divider : Color.clear)
 
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
@@ -314,20 +321,20 @@ private struct UnsupportedSelectionNoticeBar: View {
             .background(backgroundColor)
 
             Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                .overlay(surfaceTheme.isBrandSkin ? surfaceTheme.divider : Color.clear)
         }
     }
 }
 
 private struct EmptySidebar: View {
     @ObservedObject var model: WorkspaceModel
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "folder")
                 .font(.title)
-                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .accessibilityHidden(true)
             Button("打开文件夹…") {
                 model.chooseFolder()
@@ -382,7 +389,7 @@ private struct EmptyEditor: View {
 private struct DocumentStatusBar: View {
     @ObservedObject var model: WorkspaceModel
     let documentURL: URL
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         HStack(spacing: 8) {
@@ -401,7 +408,7 @@ private struct DocumentStatusBar: View {
                         .help("\(error) 按 ⌘S 手动保存。")
                 } else {
                     Text("未保存")
-                        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                        .foregroundStyle(surfaceTheme.secondaryText)
                 }
             }
         }
