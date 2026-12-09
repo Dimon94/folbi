@@ -36,6 +36,12 @@ enum FolbiError: Error, Equatable, LocalizedError {
     }
 }
 
+enum MultiRootOpenChoice: Equatable {
+    case replaceAll
+    case addToSidebar
+    case cancel
+}
+
 enum DocumentIO {
     static let maximumDocumentBytes = 5 * 1_024 * 1_024
 
@@ -225,6 +231,22 @@ final class WorkspaceModel: ObservableObject {
         inFlightWriteTask != nil
     }
 
+    var canModifySelectedTreeItem: Bool {
+        guard let selectedURL = treeSelectionURL else { return false }
+        return isModifiableItem(at: selectedURL)
+    }
+
+    func isModifiableItem(at url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let standardized = url.standardizedFileURL
+        guard let root = root(containing: standardized) else { return false }
+        return root.url != standardized
+    }
+
+    func canModifyItem(at url: URL) -> Bool {
+        isModifiableItem(at: url)
+    }
+
     private var savedText = ""
     private var fingerprint: FileFingerprint?
     private var pendingAutomaticSave: Task<Void, Never>?
@@ -247,8 +269,9 @@ final class WorkspaceModel: ObservableObject {
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
-    private let gitReader: GitRepositoryReader
-    private let errorPresenter: (@MainActor (Error, String) -> Void)?
+    private let gitRepositoryReader: GitRepositoryReader
+    private let errorPresenter: @MainActor (Error, String) -> Void
+    private let multiRootOpenConfirmer: @MainActor (URL, Int) -> MultiRootOpenChoice
     private let watcher = FSEventsWatcher()
 
     init(
@@ -260,8 +283,9 @@ final class WorkspaceModel: ObservableObject {
         directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
             try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
         },
-        gitReader: GitRepositoryReader = GitRepositoryReader(),
-        errorPresenter: (@MainActor (Error, String) -> Void)? = nil
+        gitRepositoryReader: GitRepositoryReader = GitRepositoryReader(),
+        errorPresenter: @escaping @MainActor (Error, String) -> Void = WorkspaceModel.defaultPresentError,
+        multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
@@ -270,16 +294,32 @@ final class WorkspaceModel: ObservableObject {
             scanObserver: directoryScanObserver,
             readEntries: directoryEntryReader
         )
-        self.gitReader = gitReader
+        self.gitRepositoryReader = gitRepositoryReader
         self.errorPresenter = errorPresenter
+        self.multiRootOpenConfirmer = multiRootOpenConfirmer
         recentFolders = recentFoldersStore.load()
     }
 
     func chooseFolder() {
         guard let url = chooseDirectory(title: "选择根文件夹", prompt: "打开") else { return }
         Task {
-            await openRootFolder(url)
+            await openInteractiveFolder(url)
         }
+    }
+
+    @discardableResult
+    func openInteractiveFolder(_ url: URL, presentsError: Bool = true) async -> Bool {
+        if roots.count > 1 {
+            switch multiRootOpenConfirmer(url, roots.count) {
+            case .replaceAll:
+                return await openRootFolder(url, presentsError: presentsError)
+            case .addToSidebar:
+                return addRootFolder(url, presentsError: presentsError)
+            case .cancel:
+                return false
+            }
+        }
+        return await openRootFolder(url, presentsError: presentsError)
     }
 
     private func chooseDirectory(title: String, prompt: String) -> URL? {
@@ -387,7 +427,7 @@ final class WorkspaceModel: ObservableObject {
         selection.flatMap { root(containing: $0) }?.url ?? roots.first?.url
     }
 
-    func waitForGitHistoryDiscovery() async {
+    func waitForGitHistoryRefresh() async {
         await gitHistoryTask?.value
     }
 
@@ -399,13 +439,17 @@ final class WorkspaceModel: ObservableObject {
         gitHistoryTask = nil
         gitHistory?.cancelPendingTasks()
         gitHistory = nil
-        guard let rootURL else { return }
 
+        guard let rootURL else { return }
         let generation = gitHistoryGeneration
-        let reader = gitReader
+        let reader = gitRepositoryReader
+
         gitHistoryTask = Task { [weak self] in
-            let repositoryURL = await reader.repositoryTopLevel(of: rootURL)
-            guard let self, !Task.isCancelled, self.gitHistoryGeneration == generation else { return }
+            let repositoryURL = await reader.repositoryTopLevelAsync(of: rootURL)
+            guard let self,
+                  !Task.isCancelled,
+                  self.gitHistoryGeneration == generation,
+                  self.activeRootURL(for: self.treeSelectionURL) == rootURL else { return }
             self.gitHistoryTask = nil
             self.gitHistory = repositoryURL.flatMap {
                 GitHistoryModel(repositoryURL: $0, reader: reader)
@@ -635,11 +679,18 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openFile(at url: URL) async -> Bool {
-        let content = WorkspaceContent(fileURL: url.standardizedFileURL)
+    func openFile(at url: URL, presentsError: Bool = true) async -> Bool {
+        let standardizedURL = url.standardizedFileURL
+        do {
+            try validateOpenableFile(at: standardizedURL)
+        } catch {
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+
+        let content = WorkspaceContent(fileURL: standardizedURL)
         switch content {
         case .document(let url):
-            return await openDocument(at: url)
+            return await openValidatedDocument(at: url, presentsError: presentsError)
         case .image, .readOnlyPreview:
             if currentContent == content {
                 cancelPendingLoad()
@@ -655,8 +706,17 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openDocument(at url: URL) async -> Bool {
+    func openDocument(at url: URL, presentsError: Bool = true) async -> Bool {
         let standardizedURL = url.standardizedFileURL
+        do {
+            try validateOpenableFile(at: standardizedURL)
+        } catch {
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+        return await openValidatedDocument(at: standardizedURL, presentsError: presentsError)
+    }
+
+    private func openValidatedDocument(at standardizedURL: URL, presentsError: Bool) async -> Bool {
         if standardizedURL == documentURL {
             cancelPendingLoad()
             unsupportedSelectionNotice = nil
@@ -674,12 +734,38 @@ final class WorkspaceModel: ObservableObject {
         } catch is CancellationError {
             return false
         } catch {
-            unsupportedSelectionNotice = UnsupportedSelectionNotice(
-                url: standardizedURL,
-                reason: error.localizedDescription
-            )
-            treeSelectionURL = standardizedURL
-            return true
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+    }
+
+    private func showUnsupportedSelection(_ url: URL, error: any Error, presentsError: Bool) -> Bool {
+        guard presentsError else { return false }
+        unsupportedSelectionNotice = UnsupportedSelectionNotice(url: url, reason: error.localizedDescription)
+        treeSelectionURL = url
+        return true
+    }
+
+    private func validateOpenableFile(at standardizedURL: URL) throws {
+        guard standardizedURL.isFileURL else {
+            throw FolbiError.notRegularFile
+        }
+        let values: URLResourceValues
+        do {
+            values = try standardizedURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        } catch {
+            throw FolbiError.notRegularFile
+        }
+        guard values.isSymbolicLink != true, values.isRegularFile == true else {
+            throw FolbiError.notRegularFile
+        }
+        guard !roots.isEmpty else { return }
+        let resolvedURL = standardizedURL.resolvingSymlinksInPath().standardizedFileURL
+        let isWithinActiveRoot = roots.contains { root in
+            let resolvedRoot = root.url.resolvingSymlinksInPath().standardizedFileURL
+            return resolvedURL.pathComponents.starts(with: resolvedRoot.pathComponents)
+        }
+        guard isWithinActiveRoot else {
+            throw FolbiError.notRegularFile
         }
     }
 
@@ -819,6 +905,200 @@ final class WorkspaceModel: ObservableObject {
         return newURL
     }
 
+    @discardableResult
+    func performRenameItem(at itemURL: URL, to newName: String, presentsError: Bool = true) async -> Bool {
+        await renameItem(at: itemURL, to: newName, presentsError: presentsError)
+    }
+
+    @discardableResult
+    func renameItem(at url: URL, to newName: String, presentsError: Bool = true) async -> Bool {
+        let sourceURL = url.standardizedFileURL
+        guard isModifiableItem(at: sourceURL), let root = root(containing: sourceURL) else {
+            return false
+        }
+        if newName == sourceURL.lastPathComponent {
+            return true
+        }
+
+        let parentURL = sourceURL.deletingLastPathComponent().standardizedFileURL
+        let destinationURL: URL
+        do {
+            try DocumentIO.validateNewItemName(newName)
+            let values = try? sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let isDirectory = values?.isDirectory == true && values?.isSymbolicLink != true
+            destinationURL = parentURL
+                .appendingPathComponent(newName, isDirectory: isDirectory)
+                .standardizedFileURL
+            let affectsCurrentContent = currentContent.map {
+                Self.url($0.url, isSameOrDescendantOf: sourceURL)
+            } ?? false
+            if affectsCurrentContent, let activeWrite = inFlightWriteTask {
+                await activeWrite.value
+            }
+            try Self.moveItem(from: sourceURL, to: destinationURL)
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法重命名")
+            }
+            return false
+        }
+
+        if let selectedURL = treeSelectionURL,
+           let remappedSelection = Self.remappedURL(selectedURL, from: sourceURL, to: destinationURL) {
+            treeSelectionURL = remappedSelection
+        }
+
+        if let notice = unsupportedSelectionNotice,
+           Self.url(notice.url, isSameOrDescendantOf: sourceURL) {
+            dismissUnsupportedSelectionNotice()
+        }
+
+        if let existingContent = currentContent,
+           let remappedContentURL = Self.remappedURL(existingContent.url, from: sourceURL, to: destinationURL) {
+            let updatedContent = WorkspaceContent(fileURL: remappedContentURL)
+            switch (existingContent, updatedContent) {
+            case (.document, .document(let newDocumentURL)):
+                currentContent = .document(newDocumentURL)
+                fingerprint = try? FileFingerprint(url: newDocumentURL)
+            case (.document, .image), (.document, .readOnlyPreview):
+                resetContent(to: updatedContent)
+            case (.image, .image), (.image, .readOnlyPreview),
+                 (.readOnlyPreview, .image), (.readOnlyPreview, .readOnlyPreview):
+                currentContent = updatedContent
+            case (.image, .document(let newDocumentURL)),
+                 (.readOnlyPreview, .document(let newDocumentURL)):
+                do {
+                    _ = try await loadDocument(at: newDocumentURL)
+                } catch {
+                    resetContent()
+                    if presentsError {
+                        presentError(error, title: "无法打开文件")
+                    }
+                }
+            }
+        }
+
+        if let parentNode = root.loadedNode(at: parentURL) {
+            parentNode.invalidateChildren()
+            publishTreeUpdate(.reloadNodes([parentNode]))
+        } else {
+            publishTreeUpdate(.fullReload)
+        }
+        return true
+    }
+
+    @discardableResult
+    func trashSelectedItem(presentsError: Bool = true) async -> Bool {
+        guard let selectedURL = treeSelectionURL, isModifiableItem(at: selectedURL) else {
+            return false
+        }
+        return await trashItem(at: selectedURL, presentsError: presentsError)
+    }
+
+    @discardableResult
+    func performTrashItem(at itemURL: URL, presentsError: Bool = true) async -> Bool {
+        await trashItem(at: itemURL, presentsError: presentsError)
+    }
+
+    @discardableResult
+    func trashItem(at url: URL, presentsError: Bool = true) async -> Bool {
+        let targetURL = url.standardizedFileURL
+        guard isModifiableItem(at: targetURL), let root = root(containing: targetURL) else {
+            return false
+        }
+
+        let affectsCurrentContent = currentContent.map {
+            Self.url($0.url, isSameOrDescendantOf: targetURL)
+        } ?? false
+        if affectsCurrentContent {
+            guard await confirmCanAbandonCurrentDocument() else { return false }
+        }
+
+        do {
+            _ = try Self.moveItemToTrash(at: targetURL)
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法移到废纸篓")
+            }
+            return false
+        }
+
+        let parentURL = targetURL.deletingLastPathComponent().standardizedFileURL
+        if affectsCurrentContent {
+            resetContent()
+        }
+        if let notice = unsupportedSelectionNotice,
+           Self.url(notice.url, isSameOrDescendantOf: targetURL) {
+            dismissUnsupportedSelectionNotice()
+        }
+        if let selectedURL = treeSelectionURL, Self.url(selectedURL, isSameOrDescendantOf: targetURL) {
+            treeSelectionURL = parentURL
+        }
+        if let parentNode = root.loadedNode(at: parentURL) {
+            parentNode.invalidateChildren()
+            publishTreeUpdate(.reloadNodes([parentNode]))
+        } else {
+            publishTreeUpdate(.fullReload)
+        }
+        return true
+    }
+
+    nonisolated static func renameSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
+        FilenameStemSelection.range(for: name, isDirectory: isDirectory)
+    }
+
+    nonisolated static func moveItem(from sourceURL: URL, to destinationURL: URL) throws {
+        var destInfo = stat()
+        if lstat(destinationURL.path, &destInfo) == 0 {
+            var srcInfo = stat()
+            let isSameInode = lstat(sourceURL.path, &srcInfo) == 0
+                && srcInfo.st_dev == destInfo.st_dev
+                && srcInfo.st_ino == destInfo.st_ino
+            if !isSameInode {
+                throw FolbiError.itemAlreadyExists
+            }
+        } else if errno != ENOENT {
+            throw posixError(errno)
+        }
+
+        do {
+            try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            throw FolbiError.itemAlreadyExists
+        } catch let error as POSIXError where error.code == .EEXIST {
+            throw FolbiError.itemAlreadyExists
+        }
+    }
+
+    @discardableResult
+    nonisolated static func moveItemToTrash(at url: URL) throws -> URL? {
+        var resultingURL: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+        return resultingURL as URL?
+    }
+
+    nonisolated static func url(_ candidate: URL, isSameOrDescendantOf ancestor: URL) -> Bool {
+        candidate.standardizedFileURL.pathComponents.starts(with: ancestor.standardizedFileURL.pathComponents)
+    }
+
+    nonisolated static func remappedURL(_ url: URL, from sourceURL: URL, to destinationURL: URL) -> URL? {
+        let standardizedTarget = url.standardizedFileURL
+        let targetComponents = standardizedTarget.pathComponents
+        let sourceComponents = sourceURL.standardizedFileURL.pathComponents
+        guard targetComponents.starts(with: sourceComponents) else { return nil }
+        let suffix = Array(targetComponents.dropFirst(sourceComponents.count))
+        if suffix.isEmpty {
+            return destinationURL.standardizedFileURL
+        }
+        var result = destinationURL.standardizedFileURL
+        for (index, component) in suffix.enumerated() {
+            let isLast = index == suffix.count - 1
+            let componentIsDirectory = isLast ? standardizedTarget.hasDirectoryPath : true
+            result = result.appendingPathComponent(component, isDirectory: componentIsDirectory)
+        }
+        return result.standardizedFileURL
+    }
+
     private nonisolated static func posixError(_ code: Int32) -> Error {
         if let posixCode = POSIXErrorCode(rawValue: code) {
             return POSIXError(posixCode)
@@ -849,13 +1129,33 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func presentError(_ error: Error, title: String) {
-        if let errorPresenter {
-            errorPresenter(error, title)
-            return
-        }
+        errorPresenter(error, title)
+    }
+
+    private static func defaultPresentError(_ error: Error, title: String) {
         let alert = NSAlert(error: error)
         alert.messageText = title
         alert.runModal()
+    }
+
+    private static func defaultConfirmMultiRootOpen(url: URL, currentRootCount: Int) -> MultiRootOpenChoice {
+        let folderName = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "当前侧边栏已打开 \(currentRootCount) 个根文件夹"
+        alert.informativeText = "要替换为“\(folderName)”，还是将其添加到侧边栏？"
+        alert.addButton(withTitle: "替换全部")
+        alert.addButton(withTitle: "添加到侧边栏")
+        alert.addButton(withTitle: "取消")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return .replaceAll
+        case .alertSecondButtonReturn:
+            return .addToSidebar
+        default:
+            return .cancel
+        }
     }
 
     /// 失效判定（spec #38 §6）：路径不存在或不再是目录，不区分删除/移动/无权限。
@@ -1145,7 +1445,6 @@ final class WorkspaceModel: ObservableObject {
                     watchedRootURLs: watchedURLs
                 )
                 guard !Task.isCancelled,
-                      let self,
                       self.rootGeneration == generation,
                       self.refreshGeneration == currentRefreshGeneration else {
                     return

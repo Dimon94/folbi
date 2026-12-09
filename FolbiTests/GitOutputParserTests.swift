@@ -98,6 +98,100 @@ final class GitOutputParserTests: XCTestCase {
         }
     }
 
+    func testValidateCommitHashAcceptsSHA1AndSHA256AndRejectsInvalidValues() throws {
+        let validHashes = [
+            "0123456789abcdef0123456789abcdef01234567",
+            "0123456789ABCDEF0123456789ABCDEF01234567",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+        ]
+        for hash in validHashes {
+            XCTAssertNoThrow(try GitOutputParser.validateCommitHash(hash))
+        }
+
+        let invalidHashes = [
+            "",
+            "--help",
+            String(repeating: "a", count: 39),
+            String(repeating: "a", count: 41),
+            String(repeating: "a", count: 63),
+            String(repeating: "a", count: 65),
+            String(repeating: "a", count: 39) + "g",
+            String(repeating: "f", count: 63) + "Z",
+        ]
+        for hash in invalidHashes {
+            XCTAssertThrowsError(try GitOutputParser.validateCommitHash(hash)) { error in
+                XCTAssertEqual(error as? GitError, .parseFailed)
+            }
+        }
+
+        let invalidCommitOutput = nulData([
+            String(repeating: "a", count: 39) + "g",
+            "张三",
+            "zhang@example.com",
+            "2026-08-24T10:00:00+08:00",
+            "invalid hash",
+        ])
+        XCTAssertThrowsError(
+            try GitOutputParser.commits(stdout: invalidCommitOutput, exitCode: 0)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+    }
+
+    func testPatchRespectsExactOneMiBBoundaryAndSkipsUTF8DecodingWhenOversized() throws {
+        let limit = 1_048_576
+        let exactData = Data(repeating: 0x61, count: limit)
+        let exactPatch = try GitOutputParser.patch(stdout: exactData, exitCode: 0, maximumBytes: limit)
+        XCTAssertEqual(exactPatch.text.utf8.count, limit)
+
+        let overLimitData = Data(repeating: 0x61, count: limit + 1)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: overLimitData, exitCode: 0, maximumBytes: limit)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+
+        let overLimitInvalidUTF8 = Data(repeating: 0xFF, count: limit + 1)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: overLimitInvalidUTF8, exitCode: 0, maximumBytes: limit)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+
+        let withinLimitInvalidUTF8 = Data(repeating: 0xFF, count: limit)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: withinLimitInvalidUTF8, exitCode: 0, maximumBytes: limit)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+    }
+
+    func testTruncatedPatchBypassesExitCodeAndNonTruncatedExit128ThrowsNotRepository() {
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(
+                stdout: Data([0xFF]),
+                exitCode: 15,
+                isTruncated: true,
+                maximumBytes: 1_048_576
+            )
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+
+        let oversized = Data(repeating: 0x61, count: 1_048_577)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(
+                stdout: oversized,
+                exitCode: 128,
+                isTruncated: false,
+                maximumBytes: 1_048_576
+            )
+        ) { error in
+            XCTAssertEqual(error as? GitError, .notRepository)
+        }
+    }
+
     func testPatchShortCircuitsOversizeBeforeUTF8DecodingAndExitCode() {
         let invalidUTF8 = Data([0xFF, 0xFE])
 

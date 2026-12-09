@@ -52,12 +52,10 @@ final class GitHistoryModel: ObservableObject {
         self.reader = reader
     }
 
-    init?(rootFolderURL: URL, pageSize: Int = 100, reader: GitRepositoryReader = GitRepositoryReader()) async {
+    convenience init?(rootFolderURL: URL, pageSize: Int = 100, reader: GitRepositoryReader = GitRepositoryReader()) {
         guard pageSize > 0 else { return nil }
-        guard let repositoryURL = await reader.repositoryTopLevel(of: rootFolderURL) else { return nil }
-        self.repositoryURL = repositoryURL
-        self.pageSize = pageSize
-        self.reader = reader
+        guard let repositoryURL = reader.repositoryTopLevel(of: rootFolderURL) else { return nil }
+        self.init(repositoryURL: repositoryURL, pageSize: pageSize, reader: reader)
     }
 
     func cancelPendingTasks() {
@@ -97,7 +95,7 @@ final class GitHistoryModel: ObservableObject {
 
     /// 用已加载数作为 skip 增量读取；失败时保留已有提交。
     func loadNextPage() {
-        guard hasMoreCommits, !isLoadingCommits, commitsTask == nil else { return }
+        guard hasMoreCommits, commitsTask == nil else { return }
         let generation = commitsGeneration
         let skip = commits.count
         let repositoryURL = self.repositoryURL
@@ -107,7 +105,7 @@ final class GitHistoryModel: ObservableObject {
 
         commitsTask = Task { [weak self] in
             do {
-                let page = try await reader.commits(
+                let page = try await reader.commitsAsync(
                     in: repositoryURL,
                     skip: skip,
                     maxCount: pageSize
@@ -132,11 +130,6 @@ final class GitHistoryModel: ObservableObject {
         }
     }
 
-    func retryCommits() {
-        commitsError = nil
-        loadNextPage()
-    }
-
     /// 选择提交后按需读取变更文件；空输出按合并提交占位处理。
     func selectCommit(_ commit: GitCommit?) {
         changedFilesGeneration &+= 1
@@ -145,12 +138,12 @@ final class GitHistoryModel: ObservableObject {
         changedFilesTask = nil
         patchTask?.cancel()
         patchTask = nil
-        isLoadingChangedFiles = false
         isLoadingPatch = false
 
         selectedCommit = commit
         selectedFile = nil
         guard let commit else {
+            isLoadingChangedFiles = false
             changedFiles = []
             patchResult = nil
             changedFilesError = nil
@@ -164,7 +157,7 @@ final class GitHistoryModel: ObservableObject {
 
         changedFilesTask = Task { [weak self] in
             do {
-                let files = try await reader.changedFiles(of: commit.hash, in: repositoryURL)
+                let files = try await reader.changedFilesAsync(of: commit.hash, in: repositoryURL)
                 guard let self, !Task.isCancelled, self.changedFilesGeneration == generation else { return }
                 self.changedFilesTask = nil
                 self.isLoadingChangedFiles = false
@@ -185,30 +178,20 @@ final class GitHistoryModel: ObservableObject {
         }
     }
 
-    func retryChangedFiles() {
-        guard let commit = selectedCommit else { return }
-        changedFilesError = nil
-        selectCommit(commit)
-    }
-
     /// 选择文件后只读取该文件 patch；失败时把最近的文本内容带入失败结果。
     func selectFile(_ file: GitFileChange?) {
         patchGeneration &+= 1
         patchTask?.cancel()
         patchTask = nil
-        isLoadingPatch = false
 
         selectedFile = file
         guard let file, let commit = selectedCommit else {
+            isLoadingPatch = false
             patchResult = nil
             return
         }
 
-        let retainedContent: String? = switch patchResult {
-        case .content(let text): text
-        case .failure(_, let text): text
-        default: nil
-        }
+        let retainedContent = retainedPatchText
 
         let generation = patchGeneration
         let repositoryURL = self.repositoryURL
@@ -217,7 +200,7 @@ final class GitHistoryModel: ObservableObject {
 
         patchTask = Task { [weak self] in
             do {
-                let patch = try await reader.patch(of: commit.hash, path: file.path, in: repositoryURL)
+                let patch = try await reader.patchAsync(of: commit.hash, path: file.path, in: repositoryURL)
                 guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchTask = nil
                 self.isLoadingPatch = false
@@ -241,19 +224,60 @@ final class GitHistoryModel: ObservableObject {
         }
     }
 
+    func retryCommits() {
+        commitsError = nil
+        loadNextPage()
+    }
+
+    func retryChangedFiles() {
+        guard let selectedCommit else { return }
+        changedFilesError = nil
+        selectCommit(selectedCommit)
+    }
+
     func retryPatch() {
-        guard let file = selectedFile else { return }
-        selectFile(file)
+        guard let selectedFile else { return }
+        selectFile(selectedFile)
+    }
+
+    var retainedPatchText: String? {
+        switch patchResult {
+        case .content(let text), .failure(_, let text?): text
+        default: nil
+        }
     }
 
     private func classify(_ patch: GitPatch) -> GitPatchResult {
-        if patch.text.utf8.count > Self.maximumPatchBytes { return .exceedsLimit }
-        if patch.text.split(separator: "\n").contains(where: {
-            $0.hasPrefix("Binary files ") && $0.hasSuffix(" differ")
-        }) {
+        if patch.text.utf8.count > Self.maximumPatchBytes {
+            return .exceedsLimit
+        }
+        if Self.containsBinaryMarker(in: patch.text) {
             return .binary
         }
         return patch.text.isEmpty ? .mergeCommit : .content(patch.text)
+    }
+
+    private static let binaryLinePrefix = Array("Binary files ".utf8)
+    private static let binaryLineSuffix = Array(" differ".utf8)
+
+    private static func containsBinaryMarker(in text: String) -> Bool {
+        let utf8 = text.utf8
+        let prefix = binaryLinePrefix
+        let suffix = binaryLineSuffix
+        var lineStart = utf8.startIndex
+
+        while lineStart < utf8.endIndex {
+            let lineEnd = utf8[lineStart...].firstIndex(of: 0x0A) ?? utf8.endIndex
+            let line = utf8[lineStart..<lineEnd]
+            if line.starts(with: prefix),
+               let suffixStart = utf8.index(lineEnd, offsetBy: -suffix.count, limitedBy: lineStart),
+               utf8[suffixStart..<lineEnd].elementsEqual(suffix) {
+                return true
+            }
+            guard lineEnd < utf8.endIndex else { break }
+            lineStart = utf8.index(after: lineEnd)
+        }
+        return false
     }
 
     private func gitError(_ error: Error) -> GitError {

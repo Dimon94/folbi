@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
 @testable import Folbi
@@ -6,6 +7,11 @@ import XCTest
 final class GitHistoryViewTests: XCTestCase {
     @MainActor
     func testCreamDiffUsesBrandSurfaceForHunkAndContextGutter() throws {
+        let surfaceTheme = SurfaceTheme.resolve(
+            appearanceMode: .folbiCream,
+            selectedTheme: .default,
+            colorScheme: .light
+        )
         let hostingView = NSHostingView(rootView:
             VStack(spacing: 0) {
                 InlineDiffView(patchText: "@@ -1 +1 @@\n 上下文\n")
@@ -14,6 +20,7 @@ final class GitHistoryViewTests: XCTestCase {
                     .frame(height: 10)
             }
                 .environment(\.appearanceMode, .folbiCream)
+                .environment(\.surfaceTheme, surfaceTheme)
                 .frame(width: 240, height: 90)
                 .background(BrandPalette.surface)
         )
@@ -358,6 +365,83 @@ final class GitHistoryViewTests: XCTestCase {
         ))
     }
 
+    func testHunkTextExtractsEnclosingHunkAcrossMultipleHunks() {
+        let patch = patchText([
+            "diff --git a/f.txt b/f.txt",
+            "index 1111111..2222222 100644",
+            "--- a/f.txt",
+            "+++ b/f.txt",
+            "@@ -1,3 +1,3 @@",
+            " 上下文",
+            "-旧行",
+            "+新行",
+            "@@ -10,2 +10,2 @@",
+            "-旧尾",
+            "\\ No newline at end of file",
+            "+新尾",
+        ])
+
+        let expectedFirstHunk = [
+            "@@ -1,3 +1,3 @@",
+            " 上下文",
+            "-旧行",
+            "+新行",
+        ].joined(separator: "\n")
+        let expectedSecondHunk = [
+            "@@ -10,2 +10,2 @@",
+            "-旧尾",
+            "\\ No newline at end of file",
+            "+新尾",
+        ].joined(separator: "\n")
+
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 0, in: patch), expectedFirstHunk)
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 2, in: patch), expectedFirstHunk)
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 4, in: patch), expectedSecondHunk)
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 7, in: patch), expectedSecondHunk)
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: -1, in: patch))
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: 8, in: patch))
+    }
+
+    func testHunkTextReturnsNilWhenPatchHasNoHunks() {
+        let renamePatch = [
+            "diff --git a/旧名.txt b/新名.txt",
+            "similarity index 100%",
+            "rename from 旧名.txt",
+            "rename to 新名.txt",
+        ].joined(separator: "\n")
+
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: 0, in: renamePatch))
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: 0, in: ""))
+    }
+
+    @MainActor
+    func testDiffTextViewCopyCurrentHunk() {
+        let patch = patchText([
+            "diff --git a/f.txt b/f.txt",
+            "index 1111111..2222222 100644",
+            "--- a/f.txt",
+            "+++ b/f.txt",
+            "@@ -1,2 +1,2 @@",
+            "-old1",
+            "+new1",
+            "@@ -10,2 +10,2 @@",
+            "-old2",
+            "+new2",
+        ])
+        let rows = InlineDiffParser.rows(from: patch)
+        let palette = InlineDiffPalette(appearanceMode: .light, colorScheme: .light)
+        let document = InlineDiffDocument(rows: rows, palette: palette)
+        let textView = makeDiffTextView()
+        textView.apply(document: document, rawPatchText: patch, palette: palette)
+
+        textView.setSelectedRange(NSRange(location: document.lineRanges[4].location, length: 0))
+        textView.copyCurrentHunk(nil)
+        XCTAssertEqual(
+            NSPasteboard.general.string(forType: .string),
+            ["@@ -10,2 +10,2 @@", "-old2", "+new2"].joined(separator: "\n")
+        )
+    }
+
     private func patchText(_ lines: [String]) -> String {
         lines.joined(separator: "\n") + "\n"
     }
@@ -374,8 +458,7 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
         try GitTestSupport.commitText("two\n", path: "note.txt", subject: "second", in: repository)
 
-        let createdModel = await GitHistoryModel(rootFolderURL: repository)
-        let model = try XCTUnwrap(createdModel)
+        let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
         model.enterHistory()
         await model.waitForPendingTasks()
         let binding = GitHistoryView.commitSelectionBinding(model: model)
@@ -406,8 +489,7 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
         try GitTestSupport.commitText("two\n", path: "other.txt", subject: "second", in: repository)
 
-        let createdModel = await GitHistoryModel(rootFolderURL: repository)
-        let model = try XCTUnwrap(createdModel)
+        let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
         model.enterHistory()
         await model.waitForPendingTasks()
         model.selectCommit(try XCTUnwrap(model.commits.first { $0.subject == "second" }))
@@ -427,48 +509,105 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         XCTAssertNil(model.patchResult)
     }
 
-    func testHistoryViewShowsLoadingStateDuringActiveLoadAndClearsOnCompletion() async throws {
-        let repository = try GitTestSupport.makeRepository()
-        defer { try? FileManager.default.removeItem(at: repository) }
-        try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
+    func testResignEditorFocusClearsWindowFirstResponder() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        window.contentView?.addSubview(textView)
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        XCTAssertTrue(window.firstResponder === textView)
 
-        let started = AsyncStream<Void>.makeStream()
-        let release = AsyncStream<Void>.makeStream()
-        let reader = GitRepositoryReader(boundedExecutor: { arguments, maxBytes, timeout in
-            if arguments.contains("log") {
-                started.continuation.yield()
-                for await _ in release.stream {
-                    break
-                }
-            }
-            return try await GitRepositoryReader.run(arguments, maxBytes: maxBytes, timeout: timeout)
-        })
-
-        let model = try XCTUnwrap(GitHistoryModel(repositoryURL: repository, reader: reader))
-        let hostingView = NSHostingView(rootView: GitHistoryView(model: model))
-        hostingView.frame = NSRect(x: 0, y: 0, width: 900, height: 500)
-
-        model.enterHistory()
-        for await _ in started.stream {
-            break
-        }
-        hostingView.layoutSubtreeIfNeeded()
-        XCTAssertTrue(model.isLoadingCommits)
-        XCTAssertTrue(containsProgressIndicator(in: hostingView))
-
-        release.continuation.yield()
-        release.continuation.finish()
-        await model.waitForPendingTasks()
-        hostingView.layoutSubtreeIfNeeded()
-        XCTAssertFalse(model.isLoadingCommits)
-        XCTAssertEqual(model.commits.map(\.subject), ["first"])
-        XCTAssertFalse(containsProgressIndicator(in: hostingView))
+        ContentView.resignEditorFocus(in: window)
+        XCTAssertTrue(window.firstResponder !== textView)
     }
 
-    private func containsProgressIndicator(in view: NSView) -> Bool {
-        if view is NSProgressIndicator {
-            return true
+    func testEnteringHistoryResignsFirstResponderAndBlocksHiddenEditorEdits() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let original = "initial\n"
+        try GitTestSupport.commitText(original, path: "note.txt", subject: "first", in: repository)
+        let file = repository.appendingPathComponent("note.txt")
+
+        let suiteName = "GitHistoryViewTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(repository, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        XCTAssertNotNil(model.gitHistory)
+        let openedDocument = await model.openDocument(at: file)
+        XCTAssertTrue(openedDocument)
+
+        let toggleHistory = PassthroughSubject<Void, Never>()
+        weak var hostWindow: NSWindow?
+        let window = NSWindow(
+            contentViewController: NSHostingController(
+                rootView: ContentView(
+                    model: model,
+                    historyToggle: toggleHistory.eraseToAnyPublisher(),
+                    focusWindow: { hostWindow }
+                )
+            )
+        )
+        hostWindow = window
+        defer { window.orderOut(nil) }
+        window.setContentSize(NSSize(width: 900, height: 650))
+        window.orderFront(nil)
+        let contentView = try XCTUnwrap(window.contentView)
+        contentView.layoutSubtreeIfNeeded()
+
+        let editor = try XCTUnwrap(findEditor(in: contentView))
+        let input = try XCTUnwrap(editor as? NSTextInputClient)
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        XCTAssertTrue(window.firstResponder === editor)
+
+        toggleHistory.send()
+        let focusResigned = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in window.firstResponder !== editor },
+            object: nil
+        )
+        await fulfillment(of: [focusResigned], timeout: 2)
+        try await Task.sleep(for: .milliseconds(50))
+        contentView.layoutSubtreeIfNeeded()
+
+        let selection = NSRange(location: NSNotFound, length: 0)
+        input.insertText("hidden-edit", replacementRange: selection)
+        let unexpectedEdit = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                model.text != original
+                    || model.isDirty
+                    || (try? String(contentsOf: file, encoding: .utf8)) != original
+            },
+            object: nil
+        )
+        unexpectedEdit.isInverted = true
+        await fulfillment(of: [unexpectedEdit], timeout: 0.9)
+        XCTAssertEqual(model.text, original)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original)
+
+        toggleHistory.send()
+        try await Task.sleep(for: .milliseconds(50))
+        contentView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        editor.setAccessibilitySelectedTextRange(NSRange(location: original.utf16.count, length: 0))
+        input.insertText("after", replacementRange: selection)
+        let restoredEdit = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in model.text == "initial\nafter" },
+            object: nil
+        )
+        await fulfillment(of: [restoredEdit], timeout: 2)
+    }
+
+    private func findEditor(in view: NSView) -> NSView? {
+        if view is NSTextInputClient, view.accessibilityRole() == .textArea { return view }
+        for subview in view.subviews {
+            if let editor = findEditor(in: subview) { return editor }
         }
-        return view.subviews.contains { containsProgressIndicator(in: $0) }
+        return nil
     }
 }
