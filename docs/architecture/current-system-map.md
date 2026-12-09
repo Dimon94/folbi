@@ -33,7 +33,7 @@ Status: active
 | `WorkspaceModel` | 有序根文件夹组（`roots`，由模型集中写入）、最近文件夹、启动恢复、当前文档、当前图片、编辑缓冲区、当前会话的编辑器主题选择、选中分流、自动保存与显式保存、冲突裁决、Git 历史模型句柄（活动根 URL 变化时重建，活动根 = 选中项所在根，无选中时为首个根） | 编辑器颜色与图片渲染、Git 会话状态 | `roots`、`openRootFolder`、`restoreRootFoldersAtLaunch`、`addRootFolder`、`chooseFolderToAdd`、`removeRootFolder`、`root(containing:)`、`openFile` 与可观察状态 | `MultiRootScenarioTests`、`FolbiCoreTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
 | `RecentFolderList` | 最近文件夹的路径标准化、MRU 去重、10 条上限、移除、清空和菜单条目投影 | 持久读写与根文件夹打开 | `record`、`remove`、`clear`、`paths`、`menuItems` | `RecentFolderListTests` |
 | `RecentFoldersStore` | 分别读写 UserDefaults 的 `recentFolderPaths` 和 `rootFolderPaths`。后者保存有序路径，区分缺少记录（`nil`）和空组（`[]`） | MRU 规则与工作区状态 | `load`、`save`、`loadRootFolderPaths`、`saveRootFolderPaths` | `RecentFoldersStoreTests`、`MultiRootScenarioTests` |
-| `FileNode` | 一个目录的惰性子节点快照 | 全局选择、磁盘写入 | `loadChildren`、`refreshLoadedSubtree` | `FolbiCoreTests` |
+| `FileNode` | 一个目录的惰性子节点快照 | 全局选择、磁盘写入 | `loadChildren`、`refreshLoadedChildren` | `FolbiCoreTests` |
 | `GitHistoryModel` | 当前 Git 仓库、提交列表分页、选中提交、选中文件与该文件 patch 结果 | 工作区状态、UI、Git 写操作 | `enterHistory`、`loadNextPage`、`selectCommit`、`selectFile` 与可观察状态 | `GitHistoryModelTests` |
 | `GitRepositoryReader` | git CLI 四个只读命令的进程起停与错误映射 | Git 会话状态、UI、Git 写操作 | `repositoryTopLevel`、`commits`、`changedFiles`、`patch` | `GitRepositoryReaderTests` |
 | `GitOutputParser` | stdout Data 与退出码到 Git 领域值的纯函数解析 | 进程起停、Git 会话状态 | 四类机器格式解析函数 | `GitOutputParserTests` |
@@ -59,6 +59,11 @@ Status: active
 - 不静默丢弃未保存修改，也不静默覆盖外部修改。
 - `WorkspaceModel` 是工作区状态和磁盘写副作用的唯一 owner；UI 与编辑器只是投影。Git 会话状态归 Git 历史模型（ADR 0002，#36），只读且无磁盘副作用。
 - 符号链接目录不按目录递归，避免循环遍历。
+
+## 文件系统事件
+
+- `FSEventsWatcher` 把每批文件事件合并为受影响的目录。目录重命名、创建或系统要求重扫时，同时刷新受影响的已加载子树。丢失事件或事件 ID 回卷时重扫所有已加载的根。
+- `WorkspaceModel` 在主线程刷新受影响的已加载目录。子项列表改变时才发布文件树版本。每批在独立的 `autoreleasepool` 中处理，并继续检查当前文档的外部修改。
 
 ## 验证
 

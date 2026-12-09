@@ -37,6 +37,34 @@ final class FolbiCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testExternalDocumentEditDoesNotReloadAnUnchangedFileTree() async throws {
+        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let file = root.appendingPathComponent("notes.md")
+        try "# Original\n".write(to: file, atomically: true, encoding: .utf8)
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        XCTAssertTrue(model.openRootFolder(root, presentsError: false))
+        let node = try XCTUnwrap(model.roots.first)
+        XCTAssertEqual(try node.loadChildren().map(\.url), [file])
+        XCTAssertTrue(model.openDocument(at: file))
+        let treeRevision = model.treeRevision
+
+        let reloaded = expectation(description: "监听器重新载入外部修改")
+        let observation = model.$text.dropFirst().sink { text in
+            if text == "# External edit\n" { reloaded.fulfill() }
+        }
+        try "# External edit\n".write(to: file, atomically: false, encoding: .utf8)
+        await fulfillment(of: [reloaded], timeout: 2)
+
+        XCTAssertEqual(model.text, "# External edit\n")
+        XCTAssertEqual(model.treeRevision, treeRevision, "内容变化无需重新加载文件树")
+        withExtendedLifetime(observation) {}
+    }
+
+    @MainActor
     func testAutomaticSaveKeepsBothEditsWhenDiskChangesBeforeTheWatcherReportsIt() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

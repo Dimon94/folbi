@@ -217,6 +217,33 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTFail("S10：FSEvents 应让已展开的根 B 列出 new.txt")
     }
 
+    func testFileTreeRefreshesAnExpandedDirectoryReplacedAtTheSamePath() async throws {
+        let fixture = try makeFixture()
+        let root = try fixture.folder("Root")
+        let folder = try fixture.folder("Root/Expanded")
+        let replacement = try fixture.folder("Replacement")
+        let oldFile = try fixture.file("old.txt", in: folder)
+        _ = try fixture.file("new.txt", in: replacement)
+        let model = fixture.makeModel()
+        XCTAssertTrue(model.openRootFolder(root, presentsError: false))
+        let rootNode = try XCTUnwrap(model.roots.first)
+        let expandedNode = try XCTUnwrap(try rootNode.loadChildren().first)
+        XCTAssertEqual(try expandedNode.loadChildren().map(\.url), [oldFile])
+
+        try FileManager.default.moveItem(at: folder, to: fixture.directory.appendingPathComponent("Moved"))
+        try FileManager.default.moveItem(at: replacement, to: folder)
+
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(2))
+        while clock.now < deadline {
+            if rootNode.children?.first?.children?.map(\.name) == ["new.txt"] {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTFail("同名目录被替换后，已展开的子树应显示新文件")
+    }
+
     func testS11OutlineDataSourceListsEveryRoot() throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")

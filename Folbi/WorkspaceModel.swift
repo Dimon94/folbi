@@ -101,17 +101,28 @@ final class FileNode: NSObject {
         return loaded
     }
 
-    func refreshLoadedSubtree(fileManager: FileManager = .default) throws {
-        guard isDirectory, let existingChildren = children else { return }
+    func refreshLoadedChildren(recursively: Bool) -> Bool {
+        guard let existingChildren = children,
+              let diskChildren = try? Self.readChildren(of: url, fileManager: .default) else { return false }
         let existingByPath = Dictionary(uniqueKeysWithValues: existingChildren.map { ($0.url.path, $0) })
-        let latestChildren = try Self.readChildren(of: url, fileManager: fileManager).map { latest in
+        let latestChildren = diskChildren.map { latest in
             guard let existing = existingByPath[latest.url.path], existing.isDirectory == latest.isDirectory else {
                 return latest
             }
-            try existing.refreshLoadedSubtree(fileManager: fileManager)
             return existing
         }
-        children = latestChildren
+        var changed = existingChildren != latestChildren
+        if changed {
+            children = latestChildren
+        }
+        if recursively {
+            for child in latestChildren where child.children != nil {
+                if child.refreshLoadedChildren(recursively: true) {
+                    changed = true
+                }
+            }
+        }
+        return changed
     }
 
     func invalidateChildren() {
@@ -119,12 +130,19 @@ final class FileNode: NSObject {
     }
 
     func loadedNode(at targetURL: URL) -> FileNode? {
-        let targetPath = targetURL.standardizedFileURL.path
-        if url.path == targetPath { return self }
-        for child in children ?? [] {
-            if let match = child.loadedNode(at: targetURL) { return match }
+        let base = url.pathComponents
+        let target = targetURL.standardizedFileURL.pathComponents
+        guard target.starts(with: base) else { return nil }
+        return loadedNode(relativePath: target.dropFirst(base.count))
+    }
+
+    func loadedNode(relativePath: ArraySlice<String>) -> FileNode? {
+        var node = self
+        for component in relativePath {
+            guard let child = node.children?.first(where: { $0.name == component }) else { return nil }
+            node = child
         }
-        return nil
+        return node
     }
 
     private static func readChildren(of url: URL, fileManager: FileManager) throws -> [FileNode] {
@@ -312,8 +330,9 @@ final class WorkspaceModel: ObservableObject {
         recentFoldersStore.saveRootFolderPaths(rootURLs.map(\.path))
         refreshGitHistory(previousRootURL: previousRootURL)
         treeRevision += 1
-        watcher.start(rootURLs: rootURLs) { [weak self] in
-            self?.handleFileSystemChange()
+        let watchedURLs = rootURLs.map { $0.resolvingSymlinksInPath() }
+        watcher.start(rootURLs: watchedURLs) { [weak self] changes in
+            self?.handleFileSystemChange(changes, watchedURLs: watchedURLs)
         }
     }
 
@@ -636,19 +655,8 @@ final class WorkspaceModel: ObservableObject {
         NSPasteboard.general.setString(string, forType: .string)
     }
 
-    private func handleFileSystemChange() {
-        var didRefreshTree = false
-        for root in roots {
-            do {
-                try root.refreshLoadedSubtree()
-                didRefreshTree = true
-            } catch {
-                continue
-            }
-        }
-        if didRefreshTree {
-            treeRevision += 1
-        }
+    private func handleFileSystemChange(_ changes: DirectoryChanges, watchedURLs: [URL]) {
+        refreshFileTree(changes, watchedURLs: watchedURLs)
 
         guard let documentURL else { return }
         do {
@@ -663,18 +671,101 @@ final class WorkspaceModel: ObservableObject {
             hasExternalConflict = true
         }
     }
+
+    private func refreshFileTree(_ changes: DirectoryChanges, watchedURLs: [URL]) {
+        var targets: [FileNode: DirectoryChanges.Scope] = [:]
+        switch changes {
+        case .allRoots:
+            for root in roots {
+                targets[root] = .subtree
+            }
+        case .directories(let directories):
+            let watchedRoots = zip(roots, watchedURLs).map { ($0, $1.pathComponents) }
+            for (path, scope) in directories {
+                let components = URL(fileURLWithPath: path, isDirectory: true)
+                    .resolvingSymlinksInPath().pathComponents
+                for (root, rootPath) in watchedRoots {
+                    if components.starts(with: rootPath),
+                       let node = root.loadedNode(relativePath: components.dropFirst(rootPath.count)) {
+                        targets[node] = targets[node] == .subtree ? .subtree : scope
+                    } else if scope == .subtree, rootPath.starts(with: components) {
+                        targets[root] = .subtree
+                    }
+                }
+            }
+        }
+
+        var changed = false
+        for (node, scope) in targets {
+            if node.refreshLoadedChildren(recursively: scope == .subtree) {
+                changed = true
+            }
+        }
+        if changed {
+            treeRevision += 1
+        }
+    }
+}
+
+private enum DirectoryChanges {
+    enum Scope {
+        case children
+        case subtree
+    }
+
+    case directories([String: Scope])
+    case allRoots
+
+    init(paths: UnsafeRawPointer, flags: UnsafePointer<FSEventStreamEventFlags>, count: Int) {
+        let paths = paths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
+        let droppedEvents = FSEventStreamEventFlags(
+            kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped
+                | kFSEventStreamEventFlagEventIdsWrapped
+        )
+        let subtreeEvent = FSEventStreamEventFlags(
+            kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged
+        )
+        let directory = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir)
+        let directoryReplacement = FSEventStreamEventFlags(
+            kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemCreated
+        )
+
+        var directories: [String: Scope] = [:]
+        for index in 0..<count {
+            let flag = flags[index]
+            if flag & droppedEvents != 0 {
+                self = .allRoots
+                return
+            }
+
+            let path = String(cString: paths[index])
+            if flag & subtreeEvent != 0 {
+                directories[path] = .subtree
+                continue
+            }
+
+            let parent = (path as NSString).deletingLastPathComponent
+            if directories[parent] == nil {
+                directories[parent] = .children
+            }
+            if flag & directory != 0, flag & directoryReplacement != 0 {
+                directories[path] = .subtree
+            }
+        }
+        self = .directories(directories)
+    }
 }
 
 private final class FSEventsWatcher {
     private var stream: FSEventStreamRef?
-    private var handler: (() -> Void)?
+    private var handler: ((DirectoryChanges) -> Void)?
     private let queue = DispatchQueue(label: "com.dimon.folbi.fsevents", qos: .utility)
 
     deinit {
         stop()
     }
 
-    func start(rootURLs: [URL], handler: @escaping () -> Void) {
+    func start(rootURLs: [URL], handler: @escaping (DirectoryChanges) -> Void) {
         stop()
         guard !rootURLs.isEmpty else { return }
         self.handler = handler
@@ -686,14 +777,14 @@ private final class FSEventsWatcher {
             release: nil,
             copyDescription: nil
         )
-        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, eventPaths, eventFlags, _ in
             guard let info else { return }
             let watcher = Unmanaged<FSEventsWatcher>.fromOpaque(info).takeUnretainedValue()
-            watcher.receiveEvent()
+            let changes = autoreleasepool {
+                DirectoryChanges(paths: eventPaths, flags: eventFlags, count: count)
+            }
+            watcher.receive(changes)
         }
-        let flags = FSEventStreamCreateFlags(
-            kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot
-        )
         stream = FSEventStreamCreate(
             kCFAllocatorDefault,
             callback,
@@ -701,7 +792,7 @@ private final class FSEventsWatcher {
             rootURLs.map(\.path) as CFArray,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             0.25,
-            flags
+            FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot)
         )
         guard let stream else { return }
         FSEventStreamSetDispatchQueue(stream, queue)
@@ -717,9 +808,11 @@ private final class FSEventsWatcher {
         handler = nil
     }
 
-    private func receiveEvent() {
+    private func receive(_ changes: DirectoryChanges) {
         DispatchQueue.main.async { [weak self] in
-            self?.handler?()
+            autoreleasepool {
+                self?.handler?(changes)
+            }
         }
     }
 }
