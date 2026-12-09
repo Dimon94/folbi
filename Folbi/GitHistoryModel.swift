@@ -20,7 +20,7 @@ final class GitHistoryModel: ObservableObject {
     /// PARAM: maximumPatchBytes，单文件 patch 的 UTF-8 字节上限，固定为 1 MiB（spec #42 §4）。
     /// FAIL: 超过上限返回 exceedsLimit，不回滚文件选择。
     /// TEST: repo://FolbiTests/GitHistoryModelTests.swift
-    static let maximumPatchBytes = 1_024 * 1_024
+    nonisolated static let maximumPatchBytes = GitRepositoryReader.maximumPatchBytes
 
     let repositoryURL: URL
 
@@ -35,18 +35,42 @@ final class GitHistoryModel: ObservableObject {
 
     private let reader: GitRepositoryReader
     private let pageSize: Int
+    private var commitsTask: Task<Void, Never>?
+    private var changedFilesTask: Task<Void, Never>?
+    private var patchTask: Task<Void, Never>?
+    private var commitsGeneration: UInt64 = 0
+    private var changedFilesGeneration: UInt64 = 0
+    private var patchGeneration: UInt64 = 0
 
-    init?(rootFolderURL: URL, pageSize: Int = 100) {
+    init?(rootFolderURL: URL, pageSize: Int = 100, reader: GitRepositoryReader = GitRepositoryReader()) {
         guard pageSize > 0 else { return nil }
-        let reader = GitRepositoryReader()
         guard let repositoryURL = reader.repositoryTopLevel(of: rootFolderURL) else { return nil }
         self.repositoryURL = repositoryURL
         self.pageSize = pageSize
         self.reader = reader
     }
 
+    func cancelPendingTasks() {
+        commitsGeneration &+= 1
+        changedFilesGeneration &+= 1
+        patchGeneration &+= 1
+        commitsTask?.cancel()
+        commitsTask = nil
+        changedFilesTask?.cancel()
+        changedFilesTask = nil
+        patchTask?.cancel()
+        patchTask = nil
+    }
+
+    func waitForPendingTasks() async {
+        await commitsTask?.value
+        await changedFilesTask?.value
+        await patchTask?.value
+    }
+
     /// 每次进入历史视图时清空浏览状态，并只读取最新一页。
     func enterHistory() {
+        cancelPendingTasks()
         commits = []
         hasMoreCommits = true
         selectedCommit = nil
@@ -60,23 +84,46 @@ final class GitHistoryModel: ObservableObject {
 
     /// 用已加载数作为 skip 增量读取；失败时保留已有提交。
     func loadNextPage() {
-        guard hasMoreCommits else { return }
-        do {
-            let page = try reader.commits(
-                in: repositoryURL,
-                skip: commits.count,
-                maxCount: pageSize
-            )
-            commits.append(contentsOf: page)
-            hasMoreCommits = page.count == pageSize
-            commitsError = nil
-        } catch {
-            commitsError = gitError(error)
+        guard hasMoreCommits, commitsTask == nil else { return }
+        let generation = commitsGeneration
+        let skip = commits.count
+        let repositoryURL = self.repositoryURL
+        let pageSize = self.pageSize
+        let reader = self.reader
+
+        commitsTask = Task { [weak self] in
+            do {
+                let page = try await reader.commitsAsync(
+                    in: repositoryURL,
+                    skip: skip,
+                    maxCount: pageSize
+                )
+                guard let self, !Task.isCancelled, self.commitsGeneration == generation else { return }
+                self.commitsTask = nil
+                self.commits.append(contentsOf: page)
+                self.hasMoreCommits = page.count == pageSize
+                self.commitsError = nil
+            } catch is CancellationError {
+                if let self, self.commitsGeneration == generation {
+                    self.commitsTask = nil
+                }
+            } catch {
+                guard let self, !Task.isCancelled, self.commitsGeneration == generation else { return }
+                self.commitsTask = nil
+                self.commitsError = self.gitError(error)
+            }
         }
     }
 
     /// 选择提交后按需读取变更文件；空输出按合并提交占位处理。
     func selectCommit(_ commit: GitCommit?) {
+        changedFilesGeneration &+= 1
+        patchGeneration &+= 1
+        changedFilesTask?.cancel()
+        changedFilesTask = nil
+        patchTask?.cancel()
+        patchTask = nil
+
         selectedCommit = commit
         selectedFile = nil
         guard let commit else {
@@ -86,18 +133,36 @@ final class GitHistoryModel: ObservableObject {
             return
         }
 
-        do {
-            let files = try reader.changedFiles(of: commit.hash, in: repositoryURL)
-            changedFiles = files
-            patchResult = files.isEmpty ? .mergeCommit : nil
-            changedFilesError = nil
-        } catch {
-            changedFilesError = gitError(error)
+        let generation = changedFilesGeneration
+        let repositoryURL = self.repositoryURL
+        let reader = self.reader
+
+        changedFilesTask = Task { [weak self] in
+            do {
+                let files = try await reader.changedFilesAsync(of: commit.hash, in: repositoryURL)
+                guard let self, !Task.isCancelled, self.changedFilesGeneration == generation else { return }
+                self.changedFilesTask = nil
+                self.changedFiles = files
+                self.patchResult = files.isEmpty ? .mergeCommit : nil
+                self.changedFilesError = nil
+            } catch is CancellationError {
+                if let self, self.changedFilesGeneration == generation {
+                    self.changedFilesTask = nil
+                }
+            } catch {
+                guard let self, !Task.isCancelled, self.changedFilesGeneration == generation else { return }
+                self.changedFilesTask = nil
+                self.changedFilesError = self.gitError(error)
+            }
         }
     }
 
     /// 选择文件后只读取该文件 patch；失败时把最近的文本内容带入失败结果。
     func selectFile(_ file: GitFileChange?) {
+        patchGeneration &+= 1
+        patchTask?.cancel()
+        patchTask = nil
+
         selectedFile = file
         guard let file, let commit = selectedCommit else {
             patchResult = nil
@@ -110,11 +175,29 @@ final class GitHistoryModel: ObservableObject {
         default: nil
         }
 
-        do {
-            let patch = try reader.patch(of: commit.hash, path: file.path, in: repositoryURL)
-            patchResult = classify(patch)
-        } catch {
-            patchResult = .failure(gitError(error), retainedContent: retainedContent)
+        let generation = patchGeneration
+        let repositoryURL = self.repositoryURL
+        let reader = self.reader
+
+        patchTask = Task { [weak self] in
+            do {
+                let patch = try await reader.patchAsync(of: commit.hash, path: file.path, in: repositoryURL)
+                guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
+                self.patchTask = nil
+                self.patchResult = self.classify(patch)
+            } catch GitError.exceedsLimit {
+                guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
+                self.patchTask = nil
+                self.patchResult = .exceedsLimit
+            } catch is CancellationError {
+                if let self, self.patchGeneration == generation {
+                    self.patchTask = nil
+                }
+            } catch {
+                guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
+                self.patchTask = nil
+                self.patchResult = .failure(self.gitError(error), retainedContent: retainedContent)
+            }
         }
     }
 

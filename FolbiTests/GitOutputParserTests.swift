@@ -86,6 +86,67 @@ final class GitOutputParserTests: XCTestCase {
         }
     }
 
+    func testValidateCommitHashAcceptsSHA1AndSHA256AndRejectsInvalidValues() throws {
+        let validHashes = [
+            "0123456789abcdef0123456789abcdef01234567",
+            "0123456789ABCDEF0123456789ABCDEF01234567",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+        ]
+        for hash in validHashes {
+            XCTAssertNoThrow(try GitOutputParser.validateCommitHash(hash))
+        }
+
+        let invalidHashes = [
+            "",
+            "--help",
+            String(repeating: "a", count: 39),
+            String(repeating: "a", count: 41),
+            String(repeating: "a", count: 63),
+            String(repeating: "a", count: 65),
+            String(repeating: "a", count: 39) + "g",
+            String(repeating: "f", count: 63) + "Z",
+        ]
+        for hash in invalidHashes {
+            XCTAssertThrowsError(try GitOutputParser.validateCommitHash(hash)) { error in
+                XCTAssertEqual(error as? GitError, .parseFailed)
+            }
+        }
+
+        let invalidCommitOutput = nulData([
+            String(repeating: "a", count: 39) + "g",
+            "张三",
+            "zhang@example.com",
+            "2026-08-24T10:00:00+08:00",
+            "invalid hash",
+        ])
+        XCTAssertThrowsError(
+            try GitOutputParser.commits(stdout: invalidCommitOutput, exitCode: 0)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+    }
+
+    func testPatchShortCircuitsOversizeBeforeUTF8DecodingAndExitCode() {
+        let invalidUTF8 = Data([0xFF, 0xFE])
+
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: invalidUTF8, exitCode: 141, isTruncated: true)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(
+                stdout: Data(repeating: 0xFF, count: 5),
+                exitCode: 0,
+                maximumBytes: 4
+            )
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+    }
+
     private func nulData(_ fields: [String]) -> Data {
         Data((fields.joined(separator: "\0") + "\0").utf8)
     }

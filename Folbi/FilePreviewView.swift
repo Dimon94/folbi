@@ -1,3 +1,4 @@
+import AppKit
 import PDFKit
 import QuickLookUI
 import SwiftUI
@@ -5,6 +6,7 @@ import SwiftUI
 struct FilePreviewView: NSViewRepresentable {
     let url: URL
     let format: FilePreviewFormat
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     func makeNSView(context: Context) -> NSView {
         switch format {
@@ -13,6 +15,7 @@ struct FilePreviewView: NSViewRepresentable {
             let preview = PDFView()
             preview.document = document
             preview.autoScales = true
+            preview.backgroundColor = NSColor(surfaceTheme.primarySurface)
             return preview
         case .office:
             guard let preview = QLPreviewView(frame: .zero, style: .normal) else { return unavailableView() }
@@ -22,18 +25,37 @@ struct FilePreviewView: NSViewRepresentable {
         }
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSView, context: Context) {
+        if let pdfView = view as? PDFView {
+            pdfView.backgroundColor = NSColor(surfaceTheme.primarySurface)
+        } else if let hostingView = view as? NSHostingView<FilePreviewUnavailableView> {
+            hostingView.rootView = FilePreviewUnavailableView(url: url, surfaceTheme: surfaceTheme)
+        }
+    }
 
     static func dismantleNSView(_ view: NSView, coordinator: ()) {
         (view as? QLPreviewView)?.close()
     }
 
     private func unavailableView() -> NSView {
-        NSHostingView(rootView: VStack(spacing: 12) {
+        NSHostingView(rootView: FilePreviewUnavailableView(url: url, surfaceTheme: surfaceTheme))
+    }
+}
+
+private struct FilePreviewUnavailableView: View {
+    let url: URL
+    let surfaceTheme: SurfaceTheme
+
+    var body: some View {
+        VStack(spacing: 12) {
             Text("无法预览“\(url.lastPathComponent)”")
+                .foregroundStyle(surfaceTheme.primaryText)
             Button("在 Finder 中显示") {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity))
+            .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceTheme.primarySurface)
     }
 }

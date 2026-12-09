@@ -6,7 +6,7 @@ import Foundation
 // POS: Git 机器格式的纯解析层；不启动进程，不读取文件。
 // TEST: repo://FolbiTests/GitOutputParserTests.swift
 
-struct GitCommit: Equatable {
+struct GitCommit: Equatable, Sendable {
     let hash: String
     let authorName: String
     let authorEmail: String
@@ -14,8 +14,8 @@ struct GitCommit: Equatable {
     let subject: String
 }
 
-struct GitFileChange: Equatable {
-    enum Status: Equatable {
+struct GitFileChange: Equatable, Sendable {
+    enum Status: Equatable, Sendable {
         case added
         case modified
         case deleted
@@ -34,7 +34,7 @@ struct GitFileChange: Equatable {
     }
 }
 
-struct GitPatch: Equatable {
+struct GitPatch: Equatable, Sendable {
     let text: String
 }
 
@@ -64,10 +64,8 @@ enum GitOutputParser {
 
         return try stride(from: 0, to: fields.count, by: 5).map { index in
             let hash = fields[index]
-            guard (hash.count == 40 || hash.count == 64),
-                  hash.allSatisfy(\.isHexDigit),
-                  let authorDate = dateFormatter.date(from: fields[index + 3])
-            else {
+            try validateCommitHash(hash)
+            guard let authorDate = dateFormatter.date(from: fields[index + 3]) else {
                 throw GitError.parseFailed
             }
             return GitCommit(
@@ -124,12 +122,26 @@ enum GitOutputParser {
         return changes
     }
 
-    static func patch(stdout: Data, exitCode: Int32) throws -> GitPatch {
+    static func patch(
+        stdout: Data,
+        exitCode: Int32,
+        isTruncated: Bool = false,
+        maximumBytes: Int? = nil
+    ) throws -> GitPatch {
+        if isTruncated || (maximumBytes.map { stdout.count > $0 } ?? false) {
+            throw GitError.exceedsLimit
+        }
         try requireSuccess(exitCode)
         guard let text = String(data: stdout, encoding: .utf8) else {
             throw GitError.parseFailed
         }
         return GitPatch(text: text)
+    }
+
+    static func validateCommitHash(_ hash: String) throws {
+        guard (hash.count == 40 || hash.count == 64), hash.allSatisfy(\.isHexDigit) else {
+            throw GitError.parseFailed
+        }
     }
 
     private static func requireSuccess(_ exitCode: Int32) throws {
