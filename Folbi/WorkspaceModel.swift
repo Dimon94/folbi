@@ -312,11 +312,11 @@ final class WorkspaceModel: ObservableObject {
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
-    private let abandonDocumentPrompt: @MainActor (String) -> AbandonDocumentDecision
-    private let externalConflictPrompt: @MainActor () -> ExternalConflictDecision
     private let gitRepositoryReader: GitRepositoryReader
     private let errorPresenter: @MainActor (Error, String) -> Void
     private let multiRootOpenConfirmer: @MainActor (URL, Int) -> MultiRootOpenChoice
+    private let abandonDocumentPrompt: @MainActor (String) -> AbandonDocumentDecision
+    private let externalConflictPrompt: @MainActor () -> ExternalConflictDecision
     private let watcher = FSEventsWatcher()
 
     init(
@@ -328,11 +328,11 @@ final class WorkspaceModel: ObservableObject {
         directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
             try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
         },
-        abandonDocumentPrompt: (@MainActor (String) -> AbandonDocumentDecision)? = nil,
-        externalConflictPrompt: (@MainActor () -> ExternalConflictDecision)? = nil,
         gitRepositoryReader: GitRepositoryReader = GitRepositoryReader(),
         errorPresenter: @escaping @MainActor (Error, String) -> Void = WorkspaceModel.defaultPresentError,
-        multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen
+        multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen,
+        abandonDocumentPrompt: (@MainActor (String) -> AbandonDocumentDecision)? = nil,
+        externalConflictPrompt: (@MainActor () -> ExternalConflictDecision)? = nil
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
@@ -341,11 +341,11 @@ final class WorkspaceModel: ObservableObject {
             scanObserver: directoryScanObserver,
             readEntries: directoryEntryReader
         )
-        self.abandonDocumentPrompt = abandonDocumentPrompt ?? Self.presentAbandonDocumentAlert
-        self.externalConflictPrompt = externalConflictPrompt ?? Self.presentExternalConflictAlert
         self.gitRepositoryReader = gitRepositoryReader
         self.errorPresenter = errorPresenter
         self.multiRootOpenConfirmer = multiRootOpenConfirmer
+        self.abandonDocumentPrompt = abandonDocumentPrompt ?? Self.presentAbandonDocumentAlert
+        self.externalConflictPrompt = externalConflictPrompt ?? Self.presentExternalConflictAlert
         recentFolders = recentFoldersStore.load()
     }
 

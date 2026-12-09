@@ -567,7 +567,7 @@ private struct StatusBarActionButton: View {
     let title: String
     let style: Style
     let action: () -> Void
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         Button(action: action) {
@@ -592,23 +592,23 @@ private struct StatusBarActionButton: View {
     private var foregroundColor: Color {
         switch style {
         case .primary:
-            return appearanceMode.usesBrandSkin ? BrandPalette.primaryAction : Color.accentColor
+            return surfaceTheme.accent
         case .secondary:
-            return appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary
+            return surfaceTheme.primaryText
         }
     }
 
     private var backgroundColor: Color {
         switch style {
         case .primary:
-            return (appearanceMode.usesBrandSkin ? BrandPalette.primaryAction : Color.accentColor).opacity(0.14)
+            return surfaceTheme.accent.opacity(0.14)
         case .secondary:
-            return appearanceMode.usesBrandSkin ? BrandPalette.surface : Color(nsColor: .controlBackgroundColor)
+            return surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : surfaceTheme.layeredSurface
         }
     }
 
     private var borderColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor)
+        surfaceTheme.divider
     }
 }
 
