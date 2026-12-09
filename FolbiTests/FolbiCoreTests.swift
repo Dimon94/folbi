@@ -534,23 +534,23 @@ final class FolbiCoreTests: XCTestCase {
 
     func testRenameSelectionRangeSelectsStemForFilesAndFullNameForDirectoriesAndDotfiles() {
         XCTAssertEqual(
-            WorkspaceModel.renameSelectionRange(for: "INDEX.md", isDirectory: false),
+            InlineRenameSelection.selectedRange(for: "INDEX.md", isDirectory: false),
             NSRange(location: 0, length: 5)
         )
         XCTAssertEqual(
-            WorkspaceModel.renameSelectionRange(for: "archive.tar.gz", isDirectory: false),
+            InlineRenameSelection.selectedRange(for: "archive.tar.gz", isDirectory: false),
             NSRange(location: 0, length: 11)
         )
         XCTAssertEqual(
-            WorkspaceModel.renameSelectionRange(for: ".gitignore", isDirectory: false),
+            InlineRenameSelection.selectedRange(for: ".gitignore", isDirectory: false),
             NSRange(location: 0, length: 10)
         )
         XCTAssertEqual(
-            WorkspaceModel.renameSelectionRange(for: "Makefile", isDirectory: false),
+            InlineRenameSelection.selectedRange(for: "Makefile", isDirectory: false),
             NSRange(location: 0, length: 8)
         )
         XCTAssertEqual(
-            WorkspaceModel.renameSelectionRange(for: "v1.0", isDirectory: true),
+            InlineRenameSelection.selectedRange(for: "v1.0", isDirectory: true),
             NSRange(location: 0, length: 4)
         )
     }
@@ -577,7 +577,7 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertTrue(model.isDirty)
         let revisionBefore = model.treeRevision
 
-        let renamed = await model.performRenameItem(at: originalFile, to: "RENAMED.md", presentsError: false)
+        let renamed = await model.renameItem(at: originalFile, to: "RENAMED.md", presentsError: false)
         let renamedFile = root.appendingPathComponent("RENAMED.md").standardizedFileURL
 
         XCTAssertTrue(renamed)
@@ -618,7 +618,7 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertTrue(openedDoc)
 
         model.text = "# Edited inside folder\n"
-        let renamed = await model.performRenameItem(at: docsFolder, to: "guides", presentsError: false)
+        let renamed = await model.renameItem(at: docsFolder, to: "guides", presentsError: false)
         let expectedFile = root
             .appendingPathComponent("guides", isDirectory: true)
             .appendingPathComponent("NOTES.md")
@@ -660,11 +660,11 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertTrue(openedDoc)
         let revisionBefore = model.treeRevision
 
-        let emptyResult = await model.performRenameItem(at: fileA, to: "   ", presentsError: false)
-        let slashResult = await model.performRenameItem(at: fileA, to: "sub/a.md", presentsError: false)
-        let dotResult = await model.performRenameItem(at: fileA, to: "..", presentsError: false)
-        let collisionResult = await model.performRenameItem(at: fileA, to: "b.md", presentsError: false)
-        let rootResult = await model.performRenameItem(at: root, to: "renamed-root", presentsError: false)
+        let emptyResult = await model.renameItem(at: fileA, to: "   ", presentsError: false)
+        let slashResult = await model.renameItem(at: fileA, to: "sub/a.md", presentsError: false)
+        let dotResult = await model.renameItem(at: fileA, to: "..", presentsError: false)
+        let collisionResult = await model.renameItem(at: fileA, to: "b.md", presentsError: false)
+        let rootResult = await model.renameItem(at: root, to: "renamed-root", presentsError: false)
 
         XCTAssertFalse(emptyResult)
         XCTAssertFalse(slashResult)
@@ -699,18 +699,18 @@ final class FolbiCoreTests: XCTestCase {
         let openedKeep = await model.openDocument(at: keepFile)
         XCTAssertTrue(openedKeep)
 
-        let rootTrashed = await model.performTrashItem(at: root, presentsError: false)
+        let rootTrashed = await model.trashItem(at: root, presentsError: false)
         XCTAssertFalse(rootTrashed)
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.path))
 
-        let unrelatedTrashed = await model.performTrashItem(at: scratchFile, presentsError: false)
+        let unrelatedTrashed = await model.trashItem(at: scratchFile, presentsError: false)
         XCTAssertTrue(unrelatedTrashed)
         XCTAssertFalse(FileManager.default.fileExists(atPath: scratchFile.path))
         XCTAssertEqual(model.documentURL, keepFile.standardizedFileURL)
 
         let openedNested = await model.openDocument(at: nestedFile)
         XCTAssertTrue(openedNested)
-        let folderTrashed = await model.performTrashItem(at: folder, presentsError: false)
+        let folderTrashed = await model.trashItem(at: folder, presentsError: false)
         XCTAssertTrue(folderTrashed)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
         XCTAssertNil(model.currentContent)

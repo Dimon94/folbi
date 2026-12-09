@@ -150,7 +150,6 @@ private struct FolbiCommands: Commands {
                     await model.trashSelectedItem()
                 }
             }
-            .keyboardShortcut(.delete, modifiers: .command)
             .disabled(!model.canModifySelectedTreeItem)
         }
 

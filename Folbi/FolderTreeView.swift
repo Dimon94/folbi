@@ -3,6 +3,7 @@ import Combine
 import SwiftUI
 
 extension Notification.Name {
+    static let beginInlineRename = Notification.Name("FolbiBeginInlineRename")
     static let renameSelectedSidebarItem = Notification.Name("FolbiRenameSelectedSidebarItem")
 }
 
@@ -20,6 +21,12 @@ enum FilenameStemSelection {
             return NSRange(location: 0, length: fullLength)
         }
         return NSRange(location: 0, length: dotRange.location)
+    }
+}
+
+enum InlineRenameSelection {
+    static func selectedRange(for name: String, isDirectory: Bool) -> NSRange {
+        FilenameStemSelection.range(for: name, isDirectory: isDirectory)
     }
 }
 
@@ -63,10 +70,12 @@ struct FolderTreeView: NSViewRepresentable {
         outlineView.contextMenuProvider = context.coordinator.contextMenu(for:)
         outlineView.emptyAreaContextMenuProvider = context.coordinator.emptyAreaContextMenu
         outlineView.onReturnKey = { [weak coordinator = context.coordinator] in
-            Task { @MainActor in
-                coordinator?.beginInlineRenameForSelectedItem()
-            }
+            coordinator?.beginInlineRenameForSelectedItem()
         }
+        outlineView.onTrashKey = { [weak coordinator = context.coordinator] in
+            coordinator?.trashSelection()
+        }
+        outlineView.sidebarUndoManager = model.sidebarUndoManager
         outlineView.backgroundColor = appearanceMode.usesBrandSkin
             ? NSColor(BrandPalette.layeredSurface)
             : .controlBackgroundColor
@@ -89,9 +98,12 @@ struct FolderTreeView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.model = model
         context.coordinator.onFileActivated = onFileActivated
-        (scrollView.documentView as? NSOutlineView)?.backgroundColor = appearanceMode.usesBrandSkin
-            ? NSColor(BrandPalette.layeredSurface)
-            : .controlBackgroundColor
+        if let outlineView = scrollView.documentView as? ContextOutlineView {
+            outlineView.sidebarUndoManager = model.sidebarUndoManager
+            outlineView.backgroundColor = appearanceMode.usesBrandSkin
+                ? NSColor(BrandPalette.layeredSurface)
+                : .controlBackgroundColor
+        }
         context.coordinator.update(
             roots: model.roots,
             revision: model.treeRevision,
@@ -108,7 +120,6 @@ struct FolderTreeView: NSViewRepresentable {
             let selectedURL: URL?
             let usesBrandSkin: Bool
         }
-
         var model: WorkspaceModel
         var onFileActivated: @MainActor () -> Void
         weak var outlineView: NSOutlineView?
@@ -124,19 +135,22 @@ struct FolderTreeView: NSViewRepresentable {
         private var isCancellingRename = false
         private var isCommittingRename = false
         private var deferredUpdate: PendingViewUpdate?
-        private var renameCommandCancellable: AnyCancellable?
+        private var renameCommandCancellables = Set<AnyCancellable>()
 
         init(model: WorkspaceModel, onFileActivated: @escaping @MainActor () -> Void = {}) {
             self.model = model
             self.onFileActivated = onFileActivated
             super.init()
-            renameCommandCancellable = NotificationCenter.default
-                .publisher(for: .renameSelectedSidebarItem)
-                .sink { [weak self] _ in
-                    Task { @MainActor [weak self] in
-                        self?.beginInlineRenameForSelectedItem()
+            for name in [Notification.Name.renameSelectedSidebarItem, .beginInlineRename] {
+                NotificationCenter.default
+                    .publisher(for: name)
+                    .sink { [weak self] _ in
+                        Task { @MainActor [weak self] in
+                            self?.beginInlineRenameForSelectedItem()
+                        }
                     }
-                }
+                    .store(in: &renameCommandCancellables)
+            }
         }
 
         func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
@@ -369,7 +383,10 @@ struct FolderTreeView: NSViewRepresentable {
             } else {
                 menu.addItem(.separator())
                 menu.addItem(menuItem("重命名", action: #selector(renameItem(_:)), node: node))
-                menu.addItem(menuItem("移到废纸篓", action: #selector(trashItem(_:)), node: node))
+                let trashMenuItem = menuItem("移到废纸篓", action: #selector(trashItem(_:)), node: node)
+                trashMenuItem.keyEquivalent = "\u{8}"
+                trashMenuItem.keyEquivalentModifierMask = .command
+                menu.addItem(trashMenuItem)
             }
             return menu
         }
@@ -397,6 +414,17 @@ struct FolderTreeView: NSViewRepresentable {
             guard let row = findRow(for: selectedURL, in: outlineView),
                   let node = outlineView.item(atRow: row) as? FileNode else { return }
             beginInlineRename(for: node)
+        }
+
+        @MainActor func trashSelection() {
+            guard let outlineView,
+                  outlineView.selectedRow >= 0,
+                  let node = outlineView.item(atRow: outlineView.selectedRow) as? FileNode,
+                  !roots.contains(node) else { return }
+            let url = node.url
+            Task {
+                _ = await model.trashItem(at: url)
+            }
         }
 
         @MainActor func beginInlineRename(for node: FileNode) {
@@ -497,14 +525,13 @@ struct FolderTreeView: NSViewRepresentable {
         }
 
         @MainActor @objc private func trashItem(_ sender: NSMenuItem) {
-            if let node = sender.representedObject as? FileNode {
+            if let node = sender.representedObject as? FileNode, !roots.contains(node) {
                 let url = node.url
                 Task {
                     _ = await model.trashItem(at: url)
                 }
             }
         }
-
         @MainActor @objc private func removeRootFolder(_ sender: NSMenuItem) {
             if let node = sender.representedObject as? FileNode {
                 let url = node.url
@@ -657,7 +684,32 @@ struct FolderTreeView: NSViewRepresentable {
 private final class ContextOutlineView: NSOutlineView {
     var contextMenuProvider: ((FileNode) -> NSMenu)?
     var emptyAreaContextMenuProvider: (() -> NSMenu)?
-    var onReturnKey: (() -> Void)?
+    var onReturnKey: (@MainActor () -> Void)?
+    var onTrashKey: (@MainActor () -> Void)?
+    weak var sidebarUndoManager: UndoManager?
+
+    override var undoManager: UndoManager? {
+        sidebarUndoManager
+    }
+
+    @objc func undo(_ sender: Any?) {
+        sidebarUndoManager?.undo()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        sidebarUndoManager?.redo()
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(undo(_:)) {
+            return sidebarUndoManager?.canUndo == true
+        }
+        if item.action == #selector(redo(_:)) {
+            return sidebarUndoManager?.canRedo == true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
     private(set) var selectedRowBeforeMouseDown: Int?
 
     override func mouseDown(with event: NSEvent) {
@@ -682,6 +734,17 @@ private final class ContextOutlineView: NSOutlineView {
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers == .command && event.keyCode == 51,
+           window?.firstResponder === self,
+           let onTrashKey {
+            onTrashKey()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }
 
