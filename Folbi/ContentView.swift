@@ -1,4 +1,5 @@
 import AppKit
+import CodeEditLanguages
 import CodeEditSourceEditor
 import Combine
 import SwiftUI
@@ -15,7 +16,9 @@ struct EmptyStateEntrancePolicy {
 }
 
 struct ContentView: View {
-    @ObservedObject var model: WorkspaceModel
+    let model: WorkspaceModel
+    @ObservedObject private var tree: WorkspaceTreeState
+    @ObservedObject private var status: DocumentStatusState
 
     /// 预览模式开关（spec #10 §2）：视图层状态，值为正在预览的文档 URL，不进入 WorkspaceModel。
     /// 切换文档后 URL 不再匹配即回到编辑模式；onChange 再清空，切回旧文档也不恢复预览（不做按文档记忆）。
@@ -24,10 +27,15 @@ struct ContentView: View {
     /// 进入历史视图时由 model.gitHistory 重建并拉取第一页；切回编辑器时恢复进入前状态。
     @State private var historyModel: GitHistoryModel?
     @Environment(\.appearanceMode) private var appearanceMode
-    @Environment(\.colorScheme) private var colorScheme
+
+    init(model: WorkspaceModel) {
+        self.model = model
+        _tree = ObservedObject(wrappedValue: model.tree)
+        _status = ObservedObject(wrappedValue: model.status)
+    }
 
     private var isPreviewing: Bool {
-        previewingDocumentURL != nil && previewingDocumentURL == model.documentURL
+        previewingDocumentURL != nil && previewingDocumentURL == status.documentURL
     }
 
     private var isShowingHistory: Bool {
@@ -37,10 +45,10 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             Group {
-                if model.roots.isEmpty {
-                    EmptySidebar(model: model)
+                if tree.roots.isEmpty {
+                    EmptySidebar(model: model, tree: tree)
                 } else {
-                    FolderTreeView(model: model)
+                    FolderTreeView(model: model, tree: tree)
                         .accessibilityLabel("文件树")
                 }
             }
@@ -48,20 +56,25 @@ struct ContentView: View {
             .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color.clear)
         } detail: {
             Group {
-                if let documentURL = model.documentURL {
+                if let documentURL = status.documentURL {
                     ZStack {
                         VStack(spacing: 0) {
                             ZStack {
                                 // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
-                                EditorPane(model: model, documentURL: documentURL)
-                                    .id(model.documentRevision)
+                                EditorPane(
+                                    model: model,
+                                    status: status,
+                                    buffer: model.buffer,
+                                    documentURL: documentURL
+                                )
+                                    .id(status.documentRevision)
                                     .opacity(isPreviewing ? 0 : 1)
                                     .allowsHitTesting(!isPreviewing)
                                     .accessibilityHidden(isPreviewing)
                                 if isPreviewing {
-                                    MarkdownPreviewView(
-                                        text: model.text,
-                                        background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background),
+                                    MarkdownPreviewPane(
+                                        buffer: model.buffer,
+                                        status: status,
                                         brandSkinEnabled: appearanceMode.usesBrandSkin,
                                         documentURL: documentURL,
                                         rootURL: model.root(containing: documentURL)?.url
@@ -73,7 +86,7 @@ struct ContentView: View {
                             Divider()
                                 .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
 
-                            DocumentStatusBar(model: model, documentURL: documentURL)
+                            DocumentStatusBar(status: status, documentURL: documentURL)
                         }
                         .opacity(isShowingHistory ? 0 : 1)
                         .allowsHitTesting(!isShowingHistory)
@@ -85,15 +98,15 @@ struct ContentView: View {
                     }
                 } else if let historyModel = historyModel {
                     GitHistoryView(model: historyModel)
-                } else if case .image(let url) = model.currentContent {
+                } else if case .image(let url) = status.currentContent {
                     ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
                         .id(url)
-                } else if case .readOnlyPreview(let url, let format) = model.currentContent {
+                } else if case .readOnlyPreview(let url, let format) = status.currentContent {
                     FilePreviewView(url: url, format: format)
                         .id(url)
                 } else {
-                    EmptyEditor(model: model)
-                        .id(model.roots.isEmpty)
+                    EmptyEditor(model: model, tree: tree)
+                        .id(tree.roots.isEmpty)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -113,7 +126,7 @@ struct ContentView: View {
                 .help("打开根文件夹")
             }
 
-            if model.documentURL != nil {
+            if status.documentURL != nil {
                 ToolbarItem(placement: .automatic) {
                     Button {
                         Task {
@@ -122,13 +135,16 @@ struct ContentView: View {
                     } label: {
                         Label("保存", systemImage: "square.and.arrow.down")
                     }
-                    .disabled(!model.isDirty)
+                    .disabled(!status.isDirty)
                     .help("保存当前文件（⌘S）")
                 }
 
                 if !appearanceMode.usesBrandSkin {
                     ToolbarItem(placement: .automatic) {
-                        Picker("主题", selection: $model.selectedTheme) {
+                        Picker("主题", selection: Binding(
+                            get: { status.selectedTheme },
+                            set: { model.selectedTheme = $0 }
+                        )) {
                             ForEach(EditorThemeName.allCases) { theme in
                                 Text(theme.rawValue).tag(theme)
                             }
@@ -139,7 +155,7 @@ struct ContentView: View {
                 }
             }
 
-            if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
+            if MarkdownPreviewability.isPreviewable(documentURL: status.documentURL) {
                 ToolbarItem(placement: .automatic) {
                     Button {
                         togglePreview()
@@ -151,7 +167,7 @@ struct ContentView: View {
                 }
             }
 
-            if model.gitHistory != nil {
+            if tree.gitHistory != nil {
                 ToolbarItem(placement: .automatic) {
                     Button {
                         toggleHistory()
@@ -165,13 +181,13 @@ struct ContentView: View {
                 }
             }
         }
-        .onChange(of: model.currentContent) { content in
+        .onChange(of: status.currentContent) { content in
             previewingDocumentURL = nil
             if case .readOnlyPreview = content {
                 historyModel = nil
             }
         }
-        .onChange(of: model.gitHistory.map { ObjectIdentifier($0) }) { _ in
+        .onChange(of: tree.gitHistory.map { ObjectIdentifier($0) }) { _ in
             historyModel = nil
         }
         .onAppear {
@@ -186,14 +202,14 @@ struct ContentView: View {
 
     /// 编辑/预览双向切换：工具栏按钮与 View 菜单通知共用同一入口。
     private func togglePreview() {
-        guard MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) else { return }
+        guard MarkdownPreviewability.isPreviewable(documentURL: status.documentURL) else { return }
         if isPreviewing {
             previewingDocumentURL = nil
         } else {
             // 编辑器保持挂载但不可见，先交出键盘焦点，避免按键落入不可见编辑器。
             historyModel = nil
             NSApp.keyWindow?.makeFirstResponder(nil)
-            previewingDocumentURL = model.documentURL
+            previewingDocumentURL = status.documentURL
         }
     }
 
@@ -201,7 +217,7 @@ struct ContentView: View {
     private func toggleHistory() {
         if isShowingHistory {
             historyModel = nil
-        } else if let gitHistory = model.gitHistory {
+        } else if let gitHistory = tree.gitHistory {
             // 进入历史视图时刷新一次：重置浏览状态并拉取第一页。
             gitHistory.enterHistory()
             historyModel = gitHistory
@@ -209,8 +225,28 @@ struct ContentView: View {
     }
 }
 
+private struct MarkdownPreviewPane: View {
+    @ObservedObject var buffer: DocumentBufferState
+    @ObservedObject var status: DocumentStatusState
+    let brandSkinEnabled: Bool
+    let documentURL: URL
+    let rootURL: URL?
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        MarkdownPreviewView(
+            text: buffer.text,
+            background: Color(nsColor: EditorThemes.theme(status.selectedTheme, colorScheme: colorScheme).background),
+            brandSkinEnabled: brandSkinEnabled,
+            documentURL: documentURL,
+            rootURL: rootURL
+        )
+    }
+}
+
 private struct EmptySidebar: View {
-    @ObservedObject var model: WorkspaceModel
+    let model: WorkspaceModel
+    @ObservedObject var tree: WorkspaceTreeState
     @Environment(\.appearanceMode) private var appearanceMode
 
     var body: some View {
@@ -229,14 +265,15 @@ private struct EmptySidebar: View {
 }
 
 private struct EmptyEditor: View {
-    @ObservedObject var model: WorkspaceModel
+    let model: WorkspaceModel
+    @ObservedObject var tree: WorkspaceTreeState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var entrancePolicy = EmptyStateEntrancePolicy()
     @State private var isIllustrationVisible = false
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(model.roots.isEmpty
+            Image(tree.roots.isEmpty
                   ? "OpenFolderEmptyStateIllustration"
                   : "ContentEmptyStateIllustration")
                 .resizable()
@@ -246,9 +283,9 @@ private struct EmptyEditor: View {
                 .opacity(isIllustrationVisible ? 1 : 0)
                 .offset(y: isIllustrationVisible ? 0 : 4)
                 .accessibilityHidden(true)
-            Text(model.roots.isEmpty ? "打开一个文件夹开始" : "从左侧选择一个文件")
+            Text(tree.roots.isEmpty ? "打开一个文件夹开始" : "从左侧选择一个文件")
                 .font(.title3)
-            if model.roots.isEmpty {
+            if tree.roots.isEmpty {
                 Button("打开文件夹…") {
                     model.chooseFolder()
                 }
@@ -270,7 +307,7 @@ private struct EmptyEditor: View {
 
 /// 文档状态栏：路径 + 未保存/外部冲突提示。编辑与预览两种模式下都保持可见。
 private struct DocumentStatusBar: View {
-    @ObservedObject var model: WorkspaceModel
+    @ObservedObject var status: DocumentStatusState
     let documentURL: URL
     @Environment(\.appearanceMode) private var appearanceMode
 
@@ -281,11 +318,11 @@ private struct DocumentStatusBar: View {
                 .truncationMode(.middle)
                 .help(documentURL.path)
             Spacer()
-            if model.hasExternalConflict {
+            if status.hasExternalConflict {
                 Label("磁盘内容已变化", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-            } else if model.isDirty {
-                if let error = model.automaticSaveError {
+            } else if status.isDirty {
+                if let error = status.automaticSaveError {
                     Label("自动保存失败", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .help("\(error) 按 ⌘S 手动保存。")
@@ -302,37 +339,40 @@ private struct DocumentStatusBar: View {
 }
 
 private struct EditorPane: View {
-    @ObservedObject var model: WorkspaceModel
+    let model: WorkspaceModel
+    @ObservedObject var status: DocumentStatusState
+    @ObservedObject var buffer: DocumentBufferState
     let documentURL: URL
 
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
     @State private var editorState = SourceEditorState()
     @State private var editorInput = EditorInput()
+    @State private var languageCache = LanguageCache()
 
     var body: some View {
         SourceEditor(
             committedText,
-            language: .detectLanguageFrom(
-                url: documentURL,
-                prefixBuffer: String(model.text.prefix(1_024)),
-                suffixBuffer: String(model.text.suffix(1_024))
+            language: languageCache.language(
+                for: documentURL,
+                revision: status.documentRevision,
+                text: { buffer.text }
             ),
             configuration: configuration,
             state: $editorState,
             coordinators: [editorInput]
         )
-        .accessibilityLabel("\(model.documentDisplayName) 编辑器")
+        .accessibilityLabel("\(status.documentDisplayName) 编辑器")
     }
 
     private var committedText: Binding<String> {
-        let revision = model.documentRevision
-        return Binding(get: { model.text }, set: { _ in
+        let revision = status.documentRevision
+        return Binding(get: { buffer.text }, set: { _ in
             DispatchQueue.main.async {
-                guard model.documentURL == documentURL, model.documentRevision == revision,
+                guard status.documentURL == documentURL, status.documentRevision == revision,
                       let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
                 let text = textView.string
-                if model.text != text {
+                if buffer.text.utf8.count != text.utf8.count || buffer.text != text {
                     model.text = text
                 }
             }
@@ -343,7 +383,7 @@ private struct EditorPane: View {
         SourceEditorConfiguration(
             appearance: .init(
                 theme: EditorThemes.effectiveTheme(
-                    selected: model.selectedTheme,
+                    selected: status.selectedTheme,
                     appearanceMode: appearanceMode,
                     colorScheme: colorScheme
                 ),
@@ -364,6 +404,28 @@ private struct EditorPane: View {
                 showFoldingRibbon: false
             )
         )
+    }
+}
+
+private final class LanguageCache {
+    private var cachedURL: URL?
+    private var cachedRevision: Int?
+    private var cachedLanguage: CodeLanguage?
+
+    func language(for url: URL, revision: Int, text: () -> String) -> CodeLanguage {
+        if cachedURL == url, cachedRevision == revision, let cachedLanguage {
+            return cachedLanguage
+        }
+        let sample = text()
+        let detected = CodeLanguage.detectLanguageFrom(
+            url: url,
+            prefixBuffer: String(sample.prefix(1_024)),
+            suffixBuffer: String(sample.suffix(1_024))
+        )
+        cachedURL = url
+        cachedRevision = revision
+        cachedLanguage = detected
+        return detected
     }
 }
 

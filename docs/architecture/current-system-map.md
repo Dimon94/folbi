@@ -18,7 +18,7 @@ Status: active
 
     FolbiApp -> WindowSurfaceBridge -> NSWindow 背景与标题栏投影
       |
-      +-> ContentView / FolderTreeView -> WorkspaceModel -> FileManager / FSEvents -> 本地文件夹
+      +-> ContentView / FolderTreeView / FolbiCommands -> WorkspaceModel（经 WorkspaceTreeState / DocumentStatusState / DocumentBufferState 只读子存储按域投影） -> FileManager / FSEvents -> 本地文件夹
                                       |
                                       +-> EditorPane -> CodeEditSourceEditor -> CodeEditLanguages
                                       +-> ImagePanel（当前图片，内容源 = 图片文件；品牌皮肤只换承载表面） -> ImageOpenPolicy 判定 -> GIF 走 AnimatedImageView（NSImageView 包装，按帧时长播放）；其余格式走 ImageIO 降采样
@@ -31,7 +31,7 @@ Status: active
 | Module | Owns | Does not own | Public interface | Verification |
 | --- | --- | --- | --- | --- |
 | `FolbiApp` / `WindowSurfaceBridge` | `appearanceMode` UserDefaults 偏好、单窗口入口与窗口壳层投影 | 工作区、编辑器主题、内容状态、第二份外观状态 | `FolbiApp` scene、`WindowSurfaceBridge.update` | `AppearanceModeTests` + repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
-| `WorkspaceModel` | 有序根文件夹组（`roots`，由模型集中写入）、最近文件夹、启动恢复、内容选中、编辑缓冲区、当前会话的编辑器主题选择、选中分流、自动保存与显式保存、冲突裁决、Git 历史模型句柄（活动根 URL 变化时重建，活动根 = 选中项所在根，无选中时为首个根） | 编辑器颜色、图片和文件预览渲染、Git 会话状态 | `roots`、`openRootFolder`、`restoreRootFoldersAtLaunch`、`addRootFolder`、`chooseFolderToAdd`、`removeRootFolder`、`root(containing:)`、`openFile` 与可观察状态 | `MultiRootScenarioTests`、`FolbiCoreTests`、`FilePreviewScenarioTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
+| `WorkspaceModel` | 有序根文件夹组（`roots`，由模型集中写入）、最近文件夹、启动恢复、内容选中、编辑缓冲区、当前会话的编辑器主题选择、选中分流、自动保存与显式保存、冲突裁决、Git 历史模型句柄（活动根 URL 变化时重建，活动根 = 选中项所在根，无选中时为首个根）；并持有三个 `@MainActor` `ObservableObject` 只读子存储（`WorkspaceTreeState`、`DocumentStatusState`、`DocumentBufferState`，`fileprivate(set)`）按域向视图与命令投影 | 编辑器颜色、图片和文件预览渲染、Git 会话状态 | `tree`、`status`、`buffer`、`roots`、`openRootFolder`、`restoreRootFoldersAtLaunch`、`addRootFolder`、`chooseFolderToAdd`、`removeRootFolder`、`root(containing:)`、`openFile` 与转发属性 / `$text` / `$hasExternalConflict` | `MultiRootScenarioTests`、`FolbiCoreTests`、`WorkspaceStateIsolationTests`、`FilePreviewScenarioTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
 | `WorkspaceContent`（repo://Folbi/WorkspaceContent.swift） | 内容选中的互斥类型与文件分流，先复用 `ImageOpenPolicy`，再判断预览扩展名，最后走文档路径 | 内容选中的当前值、渲染与文件写入 | `WorkspaceContent(fileURL:)`、`FilePreviewFormat` | `FilePreviewScenarioTests`、`WorkspaceModelImageRoutingTests` |
 | `RecentFolderList` | 最近文件夹的路径标准化、MRU 去重、10 条上限、移除、清空和菜单条目投影 | 持久读写与根文件夹打开 | `record`、`remove`、`clear`、`paths`、`menuItems` | `RecentFolderListTests` |
 | `RecentFoldersStore` | 分别读写 UserDefaults 的 `recentFolderPaths` 和 `rootFolderPaths`。后者保存有序路径，区分缺少记录（`nil`）和空组（`[]`） | MRU 规则与工作区状态 | `load`、`save`、`loadRootFolderPaths`、`saveRootFolderPaths` | `RecentFoldersStoreTests`、`MultiRootScenarioTests` |
@@ -60,7 +60,7 @@ Status: active
 - 文件树不隐藏点文件，只加载已展开目录，并让文件夹排在文件之前。
 - 只编辑普通 UTF-8 文本文件；单文件不超过 5 MiB。
 - 不静默丢弃未保存修改，也不静默覆盖外部修改。
-- `WorkspaceModel` 是工作区状态和磁盘写副作用的唯一 owner；UI 与编辑器只是投影。Git 会话状态归 Git 历史模型（ADR 0002，#36），只读且无磁盘副作用。
+- `WorkspaceModel` 是工作区状态和磁盘写副作用的唯一 owner；`WorkspaceTreeState`、`DocumentStatusState`、`DocumentBufferState` 是其 `fileprivate(set)` 只读投影，UI 与命令只订阅所需切片，不能绕过 `WorkspaceModel` 写入。Git 会话状态归 Git 历史模型（ADR 0002，#36），只读且无磁盘副作用。
 - 符号链接目录不按目录递归，避免循环遍历。
 
 选择只读文件时，`WorkspaceModel.openFile` 先完成现有待保存修改处理，再切换内容选中。保存与外部冲突检测只读取 `documentURL`，该 URL 只由文档类型投影。移除当前内容所在根时清空内容选中。

@@ -165,32 +165,45 @@ final class FileNode: NSObject {
     }
 }
 
-@MainActor
-final class WorkspaceModel: ObservableObject {
-    static let shared = WorkspaceModel()
+@propertyWrapper
+struct CurrentValueProjected<Value> {
+    private let subject: CurrentValueSubject<Value, Never>
 
-    @Published private(set) var roots: [FileNode] = []
-    @Published private(set) var recentFolders: RecentFolderList
-    @Published private(set) var gitHistory: GitHistoryModel?
-    @Published private(set) var treeRevision = 0
-    @Published var treeSelectionURL: URL? {
-        didSet {
-            refreshGitHistory(previousRootURL: activeRootURL(for: oldValue))
-        }
+    var wrappedValue: Value {
+        get { subject.value }
+        nonmutating set { subject.send(newValue) }
     }
-    @Published private(set) var currentContent: WorkspaceContent?
-    @Published private(set) var documentRevision = 0
-    @Published private(set) var isDirty = false
-    @Published private(set) var hasExternalConflict = false
-    @Published private(set) var automaticSaveError: String?
-    @Published var selectedTheme = EditorThemeName.default
-    @Published var text = "" {
-        didSet {
-            guard !isApplyingDiskContent else { return }
-            isDirty = text != savedText
-            scheduleAutomaticSave()
-        }
+
+    var projectedValue: AnyPublisher<Value, Never> {
+        subject.eraseToAnyPublisher()
     }
+
+    init(wrappedValue: Value) {
+        subject = CurrentValueSubject(wrappedValue)
+    }
+}
+
+@MainActor
+final class WorkspaceTreeState: ObservableObject {
+    @Published fileprivate(set) var roots: [FileNode] = []
+    @Published fileprivate(set) var treeRevision = 0
+    @Published fileprivate(set) var treeSelectionURL: URL?
+    @Published fileprivate(set) var recentFolders: RecentFolderList
+    @Published fileprivate(set) var gitHistory: GitHistoryModel?
+
+    fileprivate init(recentFolders: RecentFolderList) {
+        self.recentFolders = recentFolders
+    }
+}
+
+@MainActor
+final class DocumentStatusState: ObservableObject {
+    @Published fileprivate(set) var currentContent: WorkspaceContent?
+    @Published fileprivate(set) var documentRevision = 0
+    @Published fileprivate(set) var isDirty = false
+    @Published fileprivate(set) var hasExternalConflict = false
+    @Published fileprivate(set) var automaticSaveError: String?
+    @Published fileprivate(set) var selectedTheme = EditorThemeName.default
 
     var documentURL: URL? {
         guard case .document(let url) = currentContent else { return nil }
@@ -199,6 +212,72 @@ final class WorkspaceModel: ObservableObject {
 
     var documentDisplayName: String {
         documentURL?.lastPathComponent ?? "未选择文件"
+    }
+
+    fileprivate init() {}
+}
+
+@MainActor
+final class DocumentBufferState: ObservableObject {
+    @Published fileprivate(set) var text = ""
+
+    fileprivate init() {}
+}
+
+@MainActor
+final class WorkspaceModel {
+    static let shared = WorkspaceModel()
+
+    let tree: WorkspaceTreeState
+    let status: DocumentStatusState
+    let buffer: DocumentBufferState
+
+    var roots: [FileNode] { tree.roots }
+    var recentFolders: RecentFolderList { tree.recentFolders }
+    var gitHistory: GitHistoryModel? { tree.gitHistory }
+    var treeRevision: Int { tree.treeRevision }
+    var treeSelectionURL: URL? {
+        get { tree.treeSelectionURL }
+        set {
+            guard tree.treeSelectionURL != newValue else { return }
+            let previousRootURL = activeRootURL(for: tree.treeSelectionURL)
+            tree.treeSelectionURL = newValue
+            refreshGitHistory(previousRootURL: previousRootURL)
+        }
+    }
+    var currentContent: WorkspaceContent? { status.currentContent }
+    var documentRevision: Int { status.documentRevision }
+    var isDirty: Bool { status.isDirty }
+    @CurrentValueProjected private(set) var hasExternalConflict = false {
+        didSet {
+            if status.hasExternalConflict != hasExternalConflict {
+                status.hasExternalConflict = hasExternalConflict
+            }
+        }
+    }
+    var automaticSaveError: String? { status.automaticSaveError }
+    var selectedTheme: EditorThemeName {
+        get { status.selectedTheme }
+        set {
+            guard status.selectedTheme != newValue else { return }
+            status.selectedTheme = newValue
+        }
+    }
+    @CurrentValueProjected var text = "" {
+        didSet {
+            buffer.text = text
+            guard !isApplyingDiskContent else { return }
+            updateDirtyState()
+            scheduleAutomaticSave()
+        }
+    }
+
+    var documentURL: URL? {
+        status.documentURL
+    }
+
+    var documentDisplayName: String {
+        status.documentDisplayName
     }
 
     var hasActiveWrite: Bool {
@@ -223,7 +302,9 @@ final class WorkspaceModel: ObservableObject {
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
-        recentFolders = recentFoldersStore.load()
+        self.tree = WorkspaceTreeState(recentFolders: recentFoldersStore.load())
+        self.status = DocumentStatusState()
+        self.buffer = DocumentBufferState()
     }
 
     func chooseFolder() {
@@ -336,16 +417,16 @@ final class WorkspaceModel: ObservableObject {
     private func refreshGitHistory(previousRootURL: URL?) {
         let rootURL = activeRootURL(for: treeSelectionURL)
         guard rootURL != previousRootURL else { return }
-        gitHistory = rootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
+        tree.gitHistory = rootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
     }
 
     private func replaceRoots(with newRoots: [FileNode]) {
         let previousRootURL = activeRootURL(for: treeSelectionURL)
-        roots = newRoots
+        tree.roots = newRoots
         let rootURLs = newRoots.map(\.url)
         recentFoldersStore.saveRootFolderPaths(rootURLs.map(\.path))
         refreshGitHistory(previousRootURL: previousRootURL)
-        treeRevision += 1
+        tree.treeRevision += 1
         let watchedURLs = rootURLs.map { $0.resolvingSymlinksInPath() }
         watcher.start(rootURLs: watchedURLs) { [weak self] changes in
             self?.handleFileSystemChange(changes, watchedURLs: watchedURLs)
@@ -353,8 +434,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func recordRecentFolder(_ url: URL) {
-        recentFolders.record(url)
-        recentFoldersStore.save(recentFolders)
+        tree.recentFolders.record(url)
+        recentFoldersStore.save(tree.recentFolders)
     }
 
     /// IN: 最近文件夹列表中的路径（File 菜单「打开最近」点选入口，spec #38 §5/§6）。
@@ -369,20 +450,20 @@ final class WorkspaceModel: ObservableObject {
             if presentsError {
                 presentError(FolbiError.notRegularFile, title: "无法打开文件夹")
             }
-            recentFolders.remove(url)
-            recentFoldersStore.save(recentFolders)
+            tree.recentFolders.remove(url)
+            recentFoldersStore.save(tree.recentFolders)
             return
         }
         let opened = await openRootFolder(url, presentsError: presentsError)
         guard !opened, !Self.isExistingDirectory(url) else { return }
-        recentFolders.remove(url)
-        recentFoldersStore.save(recentFolders)
+        tree.recentFolders.remove(url)
+        recentFoldersStore.save(tree.recentFolders)
     }
 
     /// OUT: 清空最近文件夹并立即持久化，不弹确认（spec #38 §5）。
     func clearRecentFolders() {
-        recentFolders.clear()
-        recentFoldersStore.save(recentFolders)
+        tree.recentFolders.clear()
+        recentFoldersStore.save(tree.recentFolders)
     }
 
     func restoreRootFoldersAtLaunch() async {
@@ -406,8 +487,8 @@ final class WorkspaceModel: ObservableObject {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         let opened = await openRootFolder(url, presentsError: false)
         guard !opened else { return }
-        recentFolders.remove(url)
-        recentFoldersStore.save(recentFolders)
+        tree.recentFolders.remove(url)
+        recentFoldersStore.save(tree.recentFolders)
     }
 
     @discardableResult
@@ -539,7 +620,7 @@ final class WorkspaceModel: ObservableObject {
             let newURL = try Self.createItem(named: nameField.stringValue, in: parentURL, isDirectory: isDirectory)
 
             root.loadedNode(at: parentURL)?.invalidateChildren()
-            treeRevision += 1
+            tree.treeRevision += 1
             if isDirectory {
                 treeSelectionURL = newURL
             } else {
@@ -618,6 +699,13 @@ final class WorkspaceModel: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
+    private func updateDirtyState() {
+        let nextDirty = text.utf8.count != savedText.utf8.count || text != savedText
+        if status.isDirty != nextDirty {
+            status.isDirty = nextDirty
+        }
+    }
+
     private func scheduleAutomaticSave() {
         cancelAutomaticSave()
         guard isDirty, !hasExternalConflict else { return }
@@ -672,7 +760,10 @@ final class WorkspaceModel: ObservableObject {
                 }
             } catch {
                 if documentURL == url {
-                    automaticSaveError = error.localizedDescription
+                    let message = error.localizedDescription
+                    if status.automaticSaveError != message {
+                        status.automaticSaveError = message
+                    }
                 }
                 return false
             }
@@ -728,10 +819,12 @@ final class WorkspaceModel: ObservableObject {
         guard documentURL == url else { return }
         fingerprint = updatedFingerprint
         savedText = textSnapshot
-        isDirty = text != savedText
+        updateDirtyState()
         hasExternalConflict = false
-        automaticSaveError = nil
-        if isDirty {
+        if status.automaticSaveError != nil {
+            status.automaticSaveError = nil
+        }
+        if status.isDirty {
             scheduleAutomaticSave()
         }
     }
@@ -770,18 +863,22 @@ final class WorkspaceModel: ObservableObject {
             }
         }
         cancelAutomaticSave()
-        if documentURL != url || text != loaded.text {
-            documentRevision += 1
+        if documentURL != url || text.utf8.count != loaded.text.utf8.count || text != loaded.text {
+            status.documentRevision += 1
         }
         isApplyingDiskContent = true
         text = loaded.text
         isApplyingDiskContent = false
         savedText = loaded.text
-        currentContent = .document(url)
+        status.currentContent = .document(url)
         fingerprint = loaded.fingerprint
-        isDirty = false
+        if status.isDirty {
+            status.isDirty = false
+        }
         hasExternalConflict = false
-        automaticSaveError = nil
+        if status.automaticSaveError != nil {
+            status.automaticSaveError = nil
+        }
         return true
     }
 
@@ -792,11 +889,15 @@ final class WorkspaceModel: ObservableObject {
         text = ""
         isApplyingDiskContent = false
         savedText = ""
-        currentContent = content
+        status.currentContent = content
         fingerprint = nil
-        isDirty = false
+        if status.isDirty {
+            status.isDirty = false
+        }
         hasExternalConflict = false
-        automaticSaveError = nil
+        if status.automaticSaveError != nil {
+            status.automaticSaveError = nil
+        }
     }
 
     func directoryForNewItem(from selectedURL: URL, rootURL: URL) throws -> URL {
@@ -875,7 +976,7 @@ final class WorkspaceModel: ObservableObject {
             }
         }
         if changed {
-            treeRevision += 1
+            tree.treeRevision += 1
         }
     }
 }

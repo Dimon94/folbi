@@ -4,7 +4,7 @@ import SwiftUI
 @main
 struct FolbiApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var model = WorkspaceModel.shared
+    private let model = WorkspaceModel.shared
     @AppStorage("appearanceMode") private var appearanceMode: AppearanceMode = .system
 
     var body: some Scene {
@@ -19,7 +19,12 @@ struct FolbiApp: App {
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
         .commands {
-            FolbiCommands(model: model, appearanceMode: $appearanceMode)
+            FolbiCommands(
+                model: model,
+                tree: model.tree,
+                status: model.status,
+                appearanceMode: $appearanceMode
+            )
         }
     }
 }
@@ -72,13 +77,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 private struct FolbiCommands: Commands {
-    @ObservedObject var model: WorkspaceModel
+    let model: WorkspaceModel
+    @ObservedObject var tree: WorkspaceTreeState
+    @ObservedObject var status: DocumentStatusState
     @Binding var appearanceMode: AppearanceMode
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
             // 快捷键 ⌘⇧V 单一绑定在菜单项上；非 Markdown 文档（含无文档）时菜单项隐藏。
-            if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
+            if MarkdownPreviewability.isPreviewable(documentURL: status.documentURL) {
                 Button("切换预览") {
                     NotificationCenter.default.post(name: .toggleMarkdownPreview, object: nil)
                 }
@@ -106,7 +113,7 @@ private struct FolbiCommands: Commands {
 
             // 「打开最近」子菜单：条目与置灰由工作区模型发布状态驱动，无第二真相源（spec #38 §5）。
             Menu("打开最近") {
-                ForEach(model.recentFolders.menuItems) { folder in
+                ForEach(tree.recentFolders.menuItems) { folder in
                     Button(folder.displayName) {
                         Task {
                             await model.openRecentFolder(at: folder.path)
@@ -114,13 +121,13 @@ private struct FolbiCommands: Commands {
                     }
                     .help(folder.path)
                 }
-                if !model.recentFolders.isEmpty {
+                if !tree.recentFolders.isEmpty {
                     Divider()
                 }
                 Button("清除最近") {
                     model.clearRecentFolders()
                 }
-                .disabled(model.recentFolders.isEmpty)
+                .disabled(tree.recentFolders.isEmpty)
             }
 
             Divider()
@@ -129,13 +136,13 @@ private struct FolbiCommands: Commands {
                 model.createItem(isDirectory: false)
             }
             .keyboardShortcut("n", modifiers: .command)
-            .disabled(model.roots.isEmpty)
+            .disabled(tree.roots.isEmpty)
 
             Button("新建文件夹…") {
                 model.createItem(isDirectory: true)
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
-            .disabled(model.roots.isEmpty)
+            .disabled(tree.roots.isEmpty)
         }
 
         CommandGroup(replacing: .saveItem) {
@@ -145,7 +152,7 @@ private struct FolbiCommands: Commands {
                 }
             }
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(model.documentURL == nil || !model.isDirty)
+            .disabled(status.documentURL == nil || !status.isDirty)
         }
     }
 }

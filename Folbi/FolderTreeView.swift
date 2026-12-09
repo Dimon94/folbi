@@ -16,7 +16,8 @@ enum FileTreeIcon {
 }
 
 struct FolderTreeView: NSViewRepresentable {
-    @ObservedObject var model: WorkspaceModel
+    let model: WorkspaceModel
+    @ObservedObject var tree: WorkspaceTreeState
     @Environment(\.appearanceMode) private var appearanceMode
 
     func makeCoordinator() -> Coordinator {
@@ -48,9 +49,9 @@ struct FolderTreeView: NSViewRepresentable {
         scrollView.drawsBackground = false
         context.coordinator.outlineView = outlineView
         context.coordinator.update(
-            roots: model.roots,
-            revision: model.treeRevision,
-            selectedURL: model.treeSelectionURL,
+            roots: tree.roots,
+            revision: tree.treeRevision,
+            selectedURL: tree.treeSelectionURL,
             usesBrandSkin: appearanceMode.usesBrandSkin
         )
         return scrollView
@@ -62,9 +63,9 @@ struct FolderTreeView: NSViewRepresentable {
             ? NSColor(BrandPalette.layeredSurface)
             : .controlBackgroundColor
         context.coordinator.update(
-            roots: model.roots,
-            revision: model.treeRevision,
-            selectedURL: model.treeSelectionURL,
+            roots: tree.roots,
+            revision: tree.treeRevision,
+            selectedURL: tree.treeSelectionURL,
             usesBrandSkin: appearanceMode.usesBrandSkin
         )
     }
@@ -74,6 +75,8 @@ struct FolderTreeView: NSViewRepresentable {
         weak var outlineView: NSOutlineView?
         private var roots: [FileNode] = []
         private var lastRevision = -1
+        private var lastSynchronizedRevision = -1
+        private var lastSynchronizedURL: URL?
         private var isSynchronizingSelection = false
         private var usesBrandSkin = false
         private var selectionTask: Task<Void, Never>?
@@ -84,7 +87,8 @@ struct FolderTreeView: NSViewRepresentable {
 
         func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
             let rootsChanged = roots != self.roots
-            if rootsChanged || revision != lastRevision || usesBrandSkin != self.usesBrandSkin {
+            let reloaded = rootsChanged || revision != lastRevision || usesBrandSkin != self.usesBrandSkin
+            if reloaded {
                 self.roots = roots
                 lastRevision = revision
                 self.usesBrandSkin = usesBrandSkin
@@ -95,7 +99,9 @@ struct FolderTreeView: NSViewRepresentable {
                 }
                 isSynchronizingSelection = false
             }
-            synchronizeSelection(to: selectedURL)
+            if reloaded || revision != lastSynchronizedRevision || selectedURL != lastSynchronizedURL {
+                synchronizeSelection(to: selectedURL, revision: revision)
+            }
         }
 
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -157,6 +163,8 @@ struct FolderTreeView: NSViewRepresentable {
             selectionTask?.cancel()
             let previousURL = model.treeSelectionURL
             let targetURL = node.url
+            lastSynchronizedURL = targetURL
+            lastSynchronizedRevision = lastRevision
             model.treeSelectionURL = targetURL
             guard !node.isDirectory else { return }
             selectionTask = Task { @MainActor [weak self] in
@@ -165,7 +173,7 @@ struct FolderTreeView: NSViewRepresentable {
                 guard !Task.isCancelled else { return }
                 if !opened, self.model.treeSelectionURL == targetURL {
                     self.model.treeSelectionURL = previousURL
-                    self.synchronizeSelection(to: previousURL)
+                    self.synchronizeSelection(to: previousURL, revision: self.lastRevision)
                 }
             }
         }
@@ -232,8 +240,10 @@ struct FolderTreeView: NSViewRepresentable {
             }
         }
 
-        private func synchronizeSelection(to url: URL?) {
+        private func synchronizeSelection(to url: URL?, revision: Int) {
             guard let outlineView else { return }
+            lastSynchronizedRevision = revision
+            lastSynchronizedURL = url
             let row = (0..<outlineView.numberOfRows).first { row in
                 (outlineView.item(atRow: row) as? FileNode)?.url == url
             }
