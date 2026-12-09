@@ -9,7 +9,6 @@ enum BrandPalette {
     static let divider = color(0xD8C9B7)
     static let selection = color(0xF4DCC0)
     static let primaryAction = color(0xB9503C)
-    static let brandYellow = color(0xF7C842)
     static let folderGreen = color(0x278F50)
 
     private static func color(_ hex: UInt32) -> Color {

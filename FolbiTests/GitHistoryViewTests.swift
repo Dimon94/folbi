@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
 @testable import Folbi
@@ -6,6 +7,11 @@ import XCTest
 final class GitHistoryViewTests: XCTestCase {
     @MainActor
     func testCreamDiffUsesBrandSurfaceForHunkAndContextGutter() throws {
+        let surfaceTheme = SurfaceTheme.resolve(
+            appearanceMode: .folbiCream,
+            selectedTheme: .default,
+            colorScheme: .light
+        )
         let hostingView = NSHostingView(rootView:
             VStack(spacing: 0) {
                 InlineDiffView(patchText: "@@ -1 +1 @@\n 上下文\n")
@@ -14,11 +20,23 @@ final class GitHistoryViewTests: XCTestCase {
                     .frame(height: 10)
             }
                 .environment(\.appearanceMode, .folbiCream)
+                .environment(\.surfaceTheme, surfaceTheme)
                 .frame(width: 240, height: 90)
                 .background(BrandPalette.surface)
         )
         hostingView.frame = NSRect(x: 0, y: 0, width: 240, height: 90)
         hostingView.layoutSubtreeIfNeeded()
+
+        let scrollView = try XCTUnwrap(firstDescendant(of: InlineDiffScrollView.self, in: hostingView))
+        let textView = try XCTUnwrap(scrollView.documentView as? InlineDiffTextView)
+        let rulerView = try XCTUnwrap(scrollView.verticalRulerView as? InlineDiffGutterRulerView)
+        XCTAssertFalse(textView.isEditable)
+        XCTAssertTrue(textView.isSelectable)
+        XCTAssertTrue(textView.usesFindBar)
+        XCTAssertTrue(scrollView.hasVerticalRuler)
+        XCTAssertTrue(scrollView.rulersVisible)
+        XCTAssertEqual(rulerView.ruleThickness, InlineDiffGutterRulerView.totalWidth)
+
         let bitmap = try XCTUnwrap(hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds))
         hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
         let expected = try XCTUnwrap(bitmap.colorAt(x: 200, y: 5)?.usingColorSpace(.deviceRGB))
@@ -35,6 +53,142 @@ final class GitHistoryViewTests: XCTestCase {
 
         XCTAssertGreaterThan(hunkRows, referenceRows)
         XCTAssertTrue(hasGutterRow)
+    }
+
+    @MainActor
+    func testDocumentCleanMultiLineCopyExcludesLineNumbersAndSigns() {
+        let patch = patchText([
+            "diff --git a/a.swift b/a.swift",
+            "index 1111111..2222222 100644",
+            "--- a/a.swift",
+            "+++ b/a.swift",
+            "@@ -10,3 +10,3 @@",
+            " let keep = 1",
+            "-let oldValue = 2",
+            "+let newValue = 3",
+            " return newValue",
+        ])
+        let rows = InlineDiffParser.rows(from: patch)
+        let palette = InlineDiffPalette(appearanceMode: .folbiCream, colorScheme: .light)
+        let document = InlineDiffDocument(rows: rows, palette: palette)
+
+        XCTAssertEqual(
+            document.attributedString.string,
+            [
+                "@@ -10,3 +10,3 @@",
+                "let keep = 1",
+                "let oldValue = 2",
+                "let newValue = 3",
+                "return newValue",
+            ].joined(separator: "\n")
+        )
+        XCTAssertEqual(document.lineText(atRowIndex: 2), "let oldValue = 2")
+        XCTAssertEqual(document.lineText(atRowIndex: 3), "let newValue = 3")
+
+        let textView = makeDiffTextView()
+        textView.apply(document: document, rawPatchText: patch, palette: palette)
+
+        let deletedRange = document.lineRanges[2]
+        let contextRange = document.lineRanges[4]
+        let selectionRange = NSRange(
+            location: deletedRange.location,
+            length: NSMaxRange(contextRange) - deletedRange.location
+        )
+        textView.setSelectedRange(selectionRange)
+        XCTAssertEqual(
+            textView.selectedCleanText(),
+            "let oldValue = 2\nlet newValue = 3\nreturn newValue"
+        )
+    }
+
+    @MainActor
+    func testDiffTextViewCopyCurrentLineAndCopyFullPatch() {
+        let patch = patchText([
+            "@@ -1,2 +1,2 @@",
+            "-old line",
+            "+new line",
+        ])
+        let rows = InlineDiffParser.rows(from: patch)
+        let palette = InlineDiffPalette(appearanceMode: .light, colorScheme: .light)
+        let document = InlineDiffDocument(rows: rows, palette: palette)
+        let textView = makeDiffTextView()
+        textView.apply(document: document, rawPatchText: patch, palette: palette)
+
+        textView.setSelectedRange(NSRange(location: document.lineRanges[2].location, length: 0))
+        textView.copyCurrentLine(nil)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "new line")
+
+        textView.copyFullPatch(nil)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), patch)
+    }
+
+    func testDiffPaletteSynchronizesAcrossAppearanceModes() {
+        let systemLight = InlineDiffPalette(appearanceMode: .system, colorScheme: .light)
+        let light = InlineDiffPalette(appearanceMode: .light, colorScheme: .light)
+        let dark = InlineDiffPalette(appearanceMode: .dark, colorScheme: .dark)
+        let cream = InlineDiffPalette(appearanceMode: .folbiCream, colorScheme: .light)
+
+        XCTAssertFalse(systemLight.usesBrandSkin)
+        XCTAssertNil(systemLight.effectiveAppearance)
+        XCTAssertEqual(light.effectiveAppearance?.name, .aqua)
+        XCTAssertEqual(dark.effectiveAppearance?.name, .darkAqua)
+        XCTAssertTrue(cream.usesBrandSkin)
+        XCTAssertEqual(cream.effectiveAppearance?.name, .aqua)
+        XCTAssertEqual(cream.background, NSColor(BrandPalette.surface))
+        XCTAssertEqual(cream.gutterBackground, NSColor(BrandPalette.layeredSurface))
+        XCTAssertEqual(cream.hunkBackground, NSColor(BrandPalette.layeredSurface))
+    }
+
+    func testCommitMetadataFormattingAndTooltip() {
+        let hash = String(repeating: "a", count: 40)
+        let commitWithEmail = GitCommit(
+            hash: hash,
+            authorName: "Dimon",
+            authorEmail: "dimon@folbi.app",
+            authorDate: Date(timeIntervalSince1970: 1_700_000_000),
+            subject: "优化历史视图差异栏滚动性能并修复超长主题截断问题"
+        )
+        XCTAssertEqual(GitHistoryView.authorDisplayText(for: commitWithEmail), "Dimon <dimon@folbi.app>")
+        XCTAssertEqual(
+            GitHistoryView.commitTooltip(for: commitWithEmail),
+            "优化历史视图差异栏滚动性能并修复超长主题截断问题\nDimon <dimon@folbi.app>\n\(hash)"
+        )
+
+        let commitWithoutEmail = GitCommit(
+            hash: hash,
+            authorName: "Dimon",
+            authorEmail: "",
+            authorDate: Date(timeIntervalSince1970: 1_700_000_000),
+            subject: "Short subject"
+        )
+        XCTAssertEqual(GitHistoryView.authorDisplayText(for: commitWithoutEmail), "Dimon")
+        XCTAssertEqual(
+            GitHistoryView.commitTooltip(for: commitWithoutEmail),
+            "Short subject\nDimon\n\(hash)"
+        )
+    }
+
+    @MainActor
+    private func makeDiffTextView() -> InlineDiffTextView {
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        let textContainer = NSTextContainer(size: NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude))
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+        return InlineDiffTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 200), textContainer: textContainer)
+    }
+
+    @MainActor
+    private func firstDescendant<T: NSView>(of type: T.Type, in view: NSView) -> T? {
+        if let match = view as? T {
+            return match
+        }
+        for subview in view.subviews {
+            if let match = firstDescendant(of: type, in: subview) {
+                return match
+            }
+        }
+        return nil
     }
 
     @MainActor
@@ -276,5 +430,107 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         binding.wrappedValue = nil
         XCTAssertNil(model.selectedFile)
         XCTAssertNil(model.patchResult)
+    }
+
+    func testResignEditorFocusClearsWindowFirstResponder() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        window.contentView?.addSubview(textView)
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        XCTAssertTrue(window.firstResponder === textView)
+
+        ContentView.resignEditorFocus(in: window)
+        XCTAssertTrue(window.firstResponder !== textView)
+    }
+
+    func testEnteringHistoryResignsFirstResponderAndBlocksHiddenEditorEdits() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let original = "initial\n"
+        try GitTestSupport.commitText(original, path: "note.txt", subject: "first", in: repository)
+        let file = repository.appendingPathComponent("note.txt")
+
+        let suiteName = "GitHistoryViewTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(repository, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        XCTAssertNotNil(model.gitHistory)
+        let openedDocument = await model.openDocument(at: file)
+        XCTAssertTrue(openedDocument)
+
+        let toggleHistory = PassthroughSubject<Void, Never>()
+        weak var hostWindow: NSWindow?
+        let window = NSWindow(
+            contentViewController: NSHostingController(
+                rootView: ContentView(
+                    model: model,
+                    historyToggle: toggleHistory.eraseToAnyPublisher(),
+                    focusWindow: { hostWindow }
+                )
+            )
+        )
+        hostWindow = window
+        defer { window.orderOut(nil) }
+        window.setContentSize(NSSize(width: 900, height: 650))
+        window.orderFront(nil)
+        let contentView = try XCTUnwrap(window.contentView)
+        contentView.layoutSubtreeIfNeeded()
+
+        let editor = try XCTUnwrap(findEditor(in: contentView))
+        let input = try XCTUnwrap(editor as? NSTextInputClient)
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        XCTAssertTrue(window.firstResponder === editor)
+
+        toggleHistory.send()
+        let focusResigned = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in window.firstResponder !== editor },
+            object: nil
+        )
+        await fulfillment(of: [focusResigned], timeout: 2)
+        try await Task.sleep(for: .milliseconds(50))
+        contentView.layoutSubtreeIfNeeded()
+
+        let selection = NSRange(location: NSNotFound, length: 0)
+        input.insertText("hidden-edit", replacementRange: selection)
+        let unexpectedEdit = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                model.text != original
+                    || model.isDirty
+                    || (try? String(contentsOf: file, encoding: .utf8)) != original
+            },
+            object: nil
+        )
+        unexpectedEdit.isInverted = true
+        await fulfillment(of: [unexpectedEdit], timeout: 0.9)
+        XCTAssertEqual(model.text, original)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original)
+
+        toggleHistory.send()
+        try await Task.sleep(for: .milliseconds(50))
+        contentView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        editor.setAccessibilitySelectedTextRange(NSRange(location: original.utf16.count, length: 0))
+        input.insertText("after", replacementRange: selection)
+        let restoredEdit = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in model.text == "initial\nafter" },
+            object: nil
+        )
+        await fulfillment(of: [restoredEdit], timeout: 2)
+    }
+
+    private func findEditor(in view: NSView) -> NSView? {
+        if view is NSTextInputClient, view.accessibilityRole() == .textArea { return view }
+        for subview in view.subviews {
+            if let editor = findEditor(in: subview) { return editor }
+        }
+        return nil
     }
 }
