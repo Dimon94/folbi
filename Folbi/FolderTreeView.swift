@@ -166,7 +166,10 @@ struct FolderTreeView: NSViewRepresentable {
             lastSynchronizedURL = targetURL
             lastSynchronizedRevision = lastRevision
             model.treeSelectionURL = targetURL
-            guard !node.isDirectory else { return }
+            if node.isDirectory {
+                model.dismissUnsupportedSelectionNotice()
+                return
+            }
             selectionTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let opened = await self.model.openFile(at: targetURL)
@@ -295,7 +298,6 @@ private final class ContextOutlineView: NSOutlineView {
         let point = convert(event.locationInWindow, from: nil)
         let clickedRow = row(at: point)
         guard clickedRow >= 0, let node = item(atRow: clickedRow) as? FileNode else { return nil }
-        selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
         return contextMenuProvider?(node)
     }
 }

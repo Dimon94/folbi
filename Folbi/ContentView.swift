@@ -55,59 +55,71 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color.clear)
         } detail: {
-            Group {
-                if let documentURL = status.documentURL {
-                    ZStack {
-                        VStack(spacing: 0) {
-                            ZStack {
-                                // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
-                                EditorPane(
-                                    model: model,
-                                    status: status,
-                                    buffer: model.buffer,
-                                    documentURL: documentURL
-                                )
-                                    .id(status.documentRevision)
-                                    .opacity(isPreviewing ? 0 : 1)
-                                    .allowsHitTesting(!isPreviewing)
-                                    .accessibilityHidden(isPreviewing)
-                                if isPreviewing {
-                                    MarkdownPreviewPane(
-                                        buffer: model.buffer,
-                                        status: status,
-                                        brandSkinEnabled: appearanceMode.usesBrandSkin,
-                                        documentURL: documentURL,
-                                        rootURL: model.root(containing: documentURL)?.url
-                                    )
-                                }
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                            Divider()
-                                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
-
-                            DocumentStatusBar(status: status, documentURL: documentURL)
-                        }
-                        .opacity(isShowingHistory ? 0 : 1)
-                        .allowsHitTesting(!isShowingHistory)
-                        .accessibilityHidden(isShowingHistory)
-
-                        if let historyModel = historyModel {
-                            GitHistoryView(model: historyModel)
-                        }
-                    }
-                } else if let historyModel = historyModel {
-                    GitHistoryView(model: historyModel)
-                } else if case .image(let url) = status.currentContent {
-                    ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
-                        .id(url)
-                } else if case .readOnlyPreview(let url, let format) = status.currentContent {
-                    FilePreviewView(url: url, format: format)
-                        .id(url)
-                } else {
-                    EmptyEditor(model: model, tree: tree)
-                        .id(tree.roots.isEmpty)
+            VStack(spacing: 0) {
+                if let notice = status.unsupportedSelectionNotice {
+                    UnsupportedSelectionNoticeBar(
+                        notice: notice,
+                        onOpenInDefaultApp: { model.openInDefaultApp(notice.url) },
+                        onRevealInFinder: { model.revealInFinder(notice.url) },
+                        onDismiss: { model.dismissUnsupportedSelectionNotice() }
+                    )
                 }
+
+                Group {
+                    if let documentURL = status.documentURL {
+                        ZStack {
+                            VStack(spacing: 0) {
+                                ZStack {
+                                    // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
+                                    EditorPane(
+                                        model: model,
+                                        status: status,
+                                        buffer: model.buffer,
+                                        documentURL: documentURL
+                                    )
+                                        .id(status.documentRevision)
+                                        .opacity(isPreviewing ? 0 : 1)
+                                        .allowsHitTesting(!isPreviewing)
+                                        .accessibilityHidden(isPreviewing)
+                                    if isPreviewing {
+                                        MarkdownPreviewPane(
+                                            buffer: model.buffer,
+                                            status: status,
+                                            brandSkinEnabled: appearanceMode.usesBrandSkin,
+                                            documentURL: documentURL,
+                                            rootURL: model.root(containing: documentURL)?.url
+                                        )
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                                Divider()
+                                    .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+
+                                DocumentStatusBar(status: status, documentURL: documentURL)
+                            }
+                            .opacity(isShowingHistory ? 0 : 1)
+                            .allowsHitTesting(!isShowingHistory)
+                            .accessibilityHidden(isShowingHistory)
+
+                            if let historyModel = historyModel {
+                                GitHistoryView(model: historyModel)
+                            }
+                        }
+                    } else if let historyModel = historyModel {
+                        GitHistoryView(model: historyModel)
+                    } else if case .image(let url) = status.currentContent {
+                        ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
+                            .id(url)
+                    } else if case .readOnlyPreview(let url, let format) = status.currentContent {
+                        FilePreviewView(url: url, format: format)
+                            .id(url)
+                    } else {
+                        EmptyEditor(model: model, tree: tree)
+                            .id(tree.roots.isEmpty)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
@@ -241,6 +253,94 @@ private struct MarkdownPreviewPane: View {
             documentURL: documentURL,
             rootURL: rootURL
         )
+    }
+}
+
+private struct UnsupportedSelectionNoticeBar: View {
+    let notice: UnsupportedSelectionNotice
+    let onOpenInDefaultApp: () -> Void
+    let onRevealInFinder: () -> Void
+    let onDismiss: () -> Void
+    @Environment(\.appearanceMode) private var appearanceMode
+
+    private var primaryColor: Color {
+        appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary
+    }
+
+    private var secondaryColor: Color {
+        appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary
+    }
+
+    private var dividerColor: Color {
+        appearanceMode.usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor)
+    }
+
+    private var backgroundColor: Color {
+        appearanceMode.usesBrandSkin
+            ? BrandPalette.layeredSurface.opacity(0.75)
+            : Color(nsColor: .controlBackgroundColor)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+
+            HStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(secondaryColor)
+                        .accessibilityHidden(true)
+
+                    (Text("\(notice.fileName): ")
+                        .fontWeight(.medium)
+                        .foregroundColor(primaryColor)
+                     + Text(notice.reason)
+                        .foregroundColor(secondaryColor))
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help("\(notice.fileName): \(notice.reason)")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 10) {
+                    Button("用默认应用打开", action: onOpenInDefaultApp)
+                        .buttonStyle(.plain)
+                        .fontWeight(.medium)
+                        .foregroundStyle(primaryColor)
+
+                    Rectangle()
+                        .fill(dividerColor)
+                        .frame(width: 1, height: 12)
+                        .accessibilityHidden(true)
+
+                    Button("在 Finder 中显示", action: onRevealInFinder)
+                        .buttonStyle(.plain)
+                        .fontWeight(.medium)
+                        .foregroundStyle(primaryColor)
+
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(secondaryColor)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+                    .help("关闭提示")
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .font(.callout)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(backgroundColor)
+
+            Divider()
+                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+        }
     }
 }
 

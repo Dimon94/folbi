@@ -287,6 +287,347 @@ final class PreviewImageProviderTests: XCTestCase {
         XCTAssertEqual(image.size, NSSize(width: 16, height: 8))
     }
 
+    func testRouteAvoidsDiskAccessForNonCandidatesAndSVG() {
+        let root = URL(fileURLWithPath: "/nonexistent/root", isDirectory: true)
+        let doc = root.appendingPathComponent("docs/note.md")
+        let localPNG = root.appendingPathComponent("docs/images/pic.png")
+        let localSVG = root.appendingPathComponent("docs/images/vector.svg")
+        let httpsURL = URL(string: "https://example.com/pic.png")!
+        let httpURL = URL(string: "http://example.com/pic.png")!
+        let ftpURL = URL(string: "ftp://example.com/pic.png")!
+
+        XCTAssertEqual(
+            PreviewImageProvider.route(url: nil, documentURL: doc, rootURL: root),
+            .placeholder(name: nil)
+        )
+        XCTAssertEqual(
+            PreviewImageProvider.route(url: ftpURL, documentURL: doc, rootURL: root),
+            .placeholder(name: "pic.png")
+        )
+        XCTAssertEqual(
+            PreviewImageProvider.route(url: httpsURL, documentURL: nil, rootURL: nil),
+            .remote(httpsURL)
+        )
+        XCTAssertEqual(
+            PreviewImageProvider.route(url: httpURL, documentURL: doc, rootURL: root),
+            .remote(httpURL)
+        )
+        XCTAssertEqual(
+            PreviewImageProvider.route(url: localPNG, documentURL: nil, rootURL: nil),
+            .placeholder(name: "pic.png")
+        )
+        XCTAssertEqual(
+            PreviewImageProvider.route(url: localSVG, documentURL: doc, rootURL: root),
+            .placeholder(name: "vector.svg")
+        )
+        XCTAssertEqual(
+            PreviewImageProvider.route(url: localPNG, documentURL: doc, rootURL: root),
+            .localCandidate(url: localPNG, documentURL: doc, rootURL: root)
+        )
+    }
+
+    func testAsyncLoadValidFileAndDownsampledPNG() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let cache = PreviewImageCache()
+
+        let smallLoad = await PreviewImageProvider.loadAsync(
+            url: fixture.insideImageURL,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .local(let smallImage) = smallLoad else {
+            return XCTFail("有效本地图片异步加载应返回 .local，得到 \(smallLoad)")
+        }
+        XCTAssertEqual(smallImage.size, NSSize(width: 2, height: 2))
+
+        let large = fixture.rootURL.appendingPathComponent("docs/images/large-async.png")
+        try writePNG(to: large, width: 64, height: 32)
+        let downsampledLoad = await PreviewImageProvider.loadAsync(
+            url: large,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            maxPixelSize: 16,
+            cache: cache
+        )
+        guard case .local(let downsampledImage) = downsampledLoad else {
+            return XCTFail("大图异步降采样应返回 .local，得到 \(downsampledLoad)")
+        }
+        XCTAssertEqual(downsampledImage.size, NSSize(width: 16, height: 8))
+    }
+
+    func testAsyncLoadCacheHitResetAndModificationInvalidation() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let cache = PreviewImageCache()
+
+        let firstLoad = await PreviewImageProvider.loadLocalAsync(
+            url: fixture.insideImageURL,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .local(let firstImage) = firstLoad else {
+            return XCTFail("首次异步加载应返回 .local，得到 \(firstLoad)")
+        }
+
+        let secondLoad = await PreviewImageProvider.loadLocalAsync(
+            url: fixture.insideImageURL,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .local(let secondImage) = secondLoad else {
+            return XCTFail("缓存命中应返回 .local，得到 \(secondLoad)")
+        }
+        XCTAssertTrue(firstImage === secondImage)
+
+        cache.removeAll()
+        let reloadedLoad = await PreviewImageProvider.loadLocalAsync(
+            url: fixture.insideImageURL,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .local(let reloadedImage) = reloadedLoad else {
+            return XCTFail("清空缓存后重新加载应返回 .local，得到 \(reloadedLoad)")
+        }
+        XCTAssertFalse(firstImage === reloadedImage)
+
+        try writePNG(to: fixture.insideImageURL, width: 12, height: 6)
+        let updatedDate = Date().addingTimeInterval(10)
+        try FileManager.default.setAttributes(
+            [.modificationDate: updatedDate],
+            ofItemAtPath: fixture.insideImageURL.path
+        )
+        let modifiedLoad = await PreviewImageProvider.loadLocalAsync(
+            url: fixture.insideImageURL,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .local(let modifiedImage) = modifiedLoad else {
+            return XCTFail("文件修改时间变化后应重新解码，得到 \(modifiedLoad)")
+        }
+        XCTAssertEqual(modifiedImage.size, NSSize(width: 12, height: 6))
+    }
+
+    func testAsyncLoadRespectsTaskCancellation() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let cache = PreviewImageCache()
+
+        let task = Task { () -> PreviewImageProvider.ImageLoad in
+            while !Task.isCancelled {
+                await Task.yield()
+            }
+            return await PreviewImageProvider.loadLocalAsync(
+                url: fixture.insideImageURL,
+                documentURL: fixture.documentURL,
+                rootURL: fixture.rootURL,
+                cache: cache
+            )
+        }
+        task.cancel()
+        let result = await task.value
+
+        guard case .placeholder(let name) = result else {
+            return XCTFail("已取消的异步加载不应返回解码图片，得到 \(result)")
+        }
+        XCTAssertEqual(name, "pic.png")
+
+        let resolved = fixture.insideImageURL.resolvingSymlinksInPath().standardizedFileURL
+        let modDate = (try? resolved.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let key = PreviewImageCache.cacheKey(
+            url: resolved,
+            modificationDate: modDate,
+            maxPixelSize: PreviewImageProvider.defaultMaxPixelSize
+        )
+        XCTAssertNil(cache.image(forKey: key))
+    }
+
+    func testAsyncLoadRootEscapesSymlinksSVGCorruptAndRemote() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let cache = PreviewImageCache()
+
+        let escaped = await PreviewImageProvider.loadAsync(
+            url: fixture.outsideImageURL,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .placeholder(let escapedName) = escaped else {
+            return XCTFail("越界路径异步加载应走占位，得到 \(escaped)")
+        }
+        XCTAssertEqual(escapedName, "outside.png")
+
+        let escapeLink = fixture.rootURL.appendingPathComponent("docs/images/escape-link.png")
+        try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: fixture.outsideImageURL)
+        let escapeLinkLoad = await PreviewImageProvider.loadAsync(
+            url: escapeLink,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .placeholder(let escapeLinkName) = escapeLinkLoad else {
+            return XCTFail("指向根外文件的符号链接应走占位，得到 \(escapeLinkLoad)")
+        }
+        XCTAssertEqual(escapeLinkName, "escape-link.png")
+
+        let insideLink = fixture.rootURL.appendingPathComponent("docs/images/inside-link.png")
+        try FileManager.default.createSymbolicLink(at: insideLink, withDestinationURL: fixture.insideImageURL)
+        let insideLinkLoad = await PreviewImageProvider.loadAsync(
+            url: insideLink,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .local(let insideLinkImage) = insideLinkLoad else {
+            return XCTFail("根内合法符号链接应异步加载成功，得到 \(insideLinkLoad)")
+        }
+        XCTAssertEqual(insideLinkImage.size, NSSize(width: 2, height: 2))
+
+        let svg = fixture.rootURL.appendingPathComponent("docs/images/vector.svg")
+        try Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"/>".utf8).write(to: svg)
+        let svgLoad = await PreviewImageProvider.loadAsync(
+            url: svg,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .placeholder(let svgName) = svgLoad else {
+            return XCTFail("本地 SVG 异步加载应走占位，得到 \(svgLoad)")
+        }
+        XCTAssertEqual(svgName, "vector.svg")
+
+        let svgLink = fixture.rootURL.appendingPathComponent("docs/images/svg-link.png")
+        try FileManager.default.createSymbolicLink(at: svgLink, withDestinationURL: svg)
+        let svgLinkLoad = await PreviewImageProvider.loadAsync(
+            url: svgLink,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .placeholder(let svgLinkName) = svgLinkLoad else {
+            return XCTFail("指向 SVG 的符号链接异步加载应走占位，得到 \(svgLinkLoad)")
+        }
+        XCTAssertEqual(svgLinkName, "svg-link.png")
+
+        let corrupt = fixture.rootURL.appendingPathComponent("docs/images/corrupt.png")
+        try Data("not an image".utf8).write(to: corrupt)
+        let corruptLoad = await PreviewImageProvider.loadAsync(
+            url: corrupt,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .placeholder(let corruptName) = corruptLoad else {
+            return XCTFail("损坏文件异步加载应走占位，得到 \(corruptLoad)")
+        }
+        XCTAssertEqual(corruptName, "corrupt.png")
+
+        let remote = URL(string: "https://example.com/pic.png")!
+        let remoteLoad = await PreviewImageProvider.loadAsync(
+            url: remote,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+        guard case .remote(let remoteURL) = remoteLoad else {
+            return XCTFail("远程 URL 异步加载应走网络分支，得到 \(remoteLoad)")
+        }
+        XCTAssertEqual(remoteURL, remote)
+    }
+
+    @MainActor
+    func testBenchmarkTwenty4000x3000LocalPNGsBeforeAndAfter() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+
+        let imageCount = 20
+        let pngData = try makePNGData(width: 4000, height: 3000)
+        var imageURLs: [URL] = []
+        imageURLs.reserveCapacity(imageCount)
+        for index in 0..<imageCount {
+            let fileURL = fixture.rootURL.appendingPathComponent(String(format: "docs/images/bench-%02d.png", index))
+            try pngData.write(to: fileURL)
+            imageURLs.append(fileURL)
+        }
+
+        let beforeStart = CFAbsoluteTimeGetCurrent()
+        var beforeDecodedBytes = 0
+        for url in imageURLs {
+            autoreleasepool {
+                guard case .loadable(let fileURL) = ImagePathResolver.resolve(
+                    url.absoluteString,
+                    documentURL: fixture.documentURL,
+                    rootURL: fixture.rootURL
+                ),
+                      let image = NSImage(contentsOf: fileURL),
+                      let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                else {
+                    XCTFail("基线全尺寸解码失败：\(url.lastPathComponent)")
+                    return
+                }
+                beforeDecodedBytes += cgImage.bytesPerRow * cgImage.height
+            }
+        }
+        let beforeMainThreadSeconds = CFAbsoluteTimeGetCurrent() - beforeStart
+
+        let cache = PreviewImageCache()
+        let provider = PreviewImageProvider(
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            cache: cache
+        )
+
+        let afterStart = CFAbsoluteTimeGetCurrent()
+        for url in imageURLs {
+            _ = provider.makeImage(url: url)
+        }
+        let afterMainThreadSeconds = CFAbsoluteTimeGetCurrent() - afterStart
+
+        var afterDecodedBytes = 0
+        for url in imageURLs {
+            let load = await PreviewImageProvider.loadLocalAsync(
+                url: url,
+                documentURL: fixture.documentURL,
+                rootURL: fixture.rootURL,
+                cache: cache
+            )
+            guard case .local(let image) = load else {
+                return XCTFail("异步降采样解码失败：\(url.lastPathComponent)")
+            }
+            XCTAssertLessThanOrEqual(
+                max(image.size.width, image.size.height),
+                CGFloat(PreviewImageProvider.defaultMaxPixelSize)
+            )
+            afterDecodedBytes += Int(image.size.width.rounded(.up)) * Int(image.size.height.rounded(.up)) * 4
+        }
+
+        XCTAssertLessThan(afterMainThreadSeconds, beforeMainThreadSeconds)
+        XCTAssertLessThan(afterDecodedBytes, beforeDecodedBytes)
+        XCTAssertEqual(cache.totalCostLimit, PreviewImageCache.defaultTotalCostLimit)
+    }
+
+    private func makePNGData(width: Int, height: Int) throws -> Data {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+        return try XCTUnwrap(rep?.representation(using: .png, properties: [:]))
+    }
+
     private func policyFixtureURL(_ name: String) -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
