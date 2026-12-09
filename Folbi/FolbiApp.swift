@@ -102,7 +102,7 @@ private struct FolbiCommands: Commands {
         }
 
         CommandGroup(replacing: .newItem) {
-            Button("打开文件夹…") {
+            Button(tree.roots.isEmpty ? "打开文件夹…" : "替换根文件夹…") {
                 model.chooseFolder()
             }
             .keyboardShortcut("o", modifiers: .command)
@@ -110,6 +110,7 @@ private struct FolbiCommands: Commands {
             Button("添加文件夹到侧边栏…") {
                 model.chooseFolderToAdd()
             }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
 
             // 「打开最近」子菜单：条目与置灰由工作区模型发布状态驱动，无第二真相源（spec #38 §5）。
             Menu("打开最近") {
@@ -143,6 +144,21 @@ private struct FolbiCommands: Commands {
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
             .disabled(tree.roots.isEmpty)
+
+            Divider()
+
+            Button("重命名") {
+                NotificationCenter.default.post(name: .renameSelectedSidebarItem, object: nil)
+            }
+            .disabled(!model.canModifySelectedTreeItem)
+
+            Button("移到废纸篓") {
+                Task {
+                    await model.trashSelectedItem()
+                }
+            }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(!model.canModifySelectedTreeItem)
         }
 
         CommandGroup(replacing: .saveItem) {
