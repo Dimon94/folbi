@@ -26,7 +26,8 @@ final class FilePreviewScenarioTests: XCTestCase {
         let workbookBytes = try Data(contentsOf: workbookURL)
 
         let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
-        XCTAssertTrue(model.openRootFolder(root, presentsError: false))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
         let window = NSWindow(contentViewController: NSHostingController(rootView: ContentView(model: model)))
         defer { window.orderOut(nil) }
         window.setContentSize(NSSize(width: 900, height: 650))
@@ -43,10 +44,18 @@ final class FilePreviewScenarioTests: XCTestCase {
         }
 
         try selectFile(named: notesURL.lastPathComponent)
+        let notesLoaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            model.documentURL == notesURL.standardizedFileURL
+        }, object: nil)
+        await fulfillment(of: [notesLoaded], timeout: 3)
         XCTAssertEqual(model.text, "原文")
         model.text = "待保存的修改"
 
         try selectFile(named: pdfURL.lastPathComponent)
+        let pdfSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            model.currentContent == .readOnlyPreview(pdfURL.standardizedFileURL, .pdf)
+        }, object: nil)
+        await fulfillment(of: [pdfSelected], timeout: 3)
         XCTAssertEqual(try String(contentsOf: notesURL, encoding: .utf8), "待保存的修改")
         guard model.documentURL == nil else { return XCTFail("PDF 应在右侧预览，而不是成为可保存的文档") }
         let pdfDisplayed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -61,10 +70,15 @@ final class FilePreviewScenarioTests: XCTestCase {
         }, object: nil)
         await fulfillment(of: [workbookDisplayed], timeout: 3)
         XCTAssertNil(model.documentURL)
-        XCTAssertTrue(model.save())
+        let saved = await model.save()
+        XCTAssertTrue(saved)
         XCTAssertEqual(try Data(contentsOf: workbookURL), workbookBytes)
 
         try selectFile(named: notesURL.lastPathComponent)
+        let notesReloaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            model.documentURL == notesURL.standardizedFileURL
+        }, object: nil)
+        await fulfillment(of: [notesReloaded], timeout: 3)
         XCTAssertEqual(model.text, "待保存的修改")
     }
 

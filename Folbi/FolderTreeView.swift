@@ -76,6 +76,7 @@ struct FolderTreeView: NSViewRepresentable {
         private var lastRevision = -1
         private var isSynchronizingSelection = false
         private var usesBrandSkin = false
+        private var selectionTask: Task<Void, Never>?
 
         init(model: WorkspaceModel) {
             self.model = model
@@ -153,11 +154,19 @@ struct FolderTreeView: NSViewRepresentable {
                   let outlineView,
                   outlineView.selectedRow >= 0,
                   let node = outlineView.item(atRow: outlineView.selectedRow) as? FileNode else { return }
+            selectionTask?.cancel()
             let previousURL = model.treeSelectionURL
-            model.treeSelectionURL = node.url
-            if !node.isDirectory, !model.openFile(at: node.url) {
-                model.treeSelectionURL = previousURL
-                synchronizeSelection(to: previousURL)
+            let targetURL = node.url
+            model.treeSelectionURL = targetURL
+            guard !node.isDirectory else { return }
+            selectionTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let opened = await self.model.openFile(at: targetURL)
+                guard !Task.isCancelled else { return }
+                if !opened, self.model.treeSelectionURL == targetURL {
+                    self.model.treeSelectionURL = previousURL
+                    self.synchronizeSelection(to: previousURL)
+                }
             }
         }
 
@@ -186,7 +195,10 @@ struct FolderTreeView: NSViewRepresentable {
 
         @MainActor @objc private func removeRootFolder(_ sender: NSMenuItem) {
             if let node = sender.representedObject as? FileNode {
-                model.removeRootFolder(node.url)
+                let url = node.url
+                Task {
+                    _ = await model.removeRootFolder(url)
+                }
             }
         }
 

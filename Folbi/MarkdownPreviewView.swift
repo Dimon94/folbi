@@ -55,6 +55,7 @@ struct MarkdownPreviewView: View {
     /// 读写在主线程，经 @State 存储，跨任务捕获比较的是最新值。
     @State private var renderSequence = 0
     @State private var allowRemoteImages = false
+    @State private var imageCache = PreviewImageCache()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -83,7 +84,8 @@ struct MarkdownPreviewView: View {
                                     PreviewImageProvider(
                                         documentURL: documentURL,
                                         rootURL: rootURL,
-                                        allowRemoteImages: allowRemoteImages
+                                        allowRemoteImages: allowRemoteImages,
+                                        cache: imageCache
                                     )
                                 )
                                 .markdownTextStyle {
@@ -108,6 +110,7 @@ struct MarkdownPreviewView: View {
     /// 块的 Markdown 解析在各块视图首次构建时懒执行（Markdown(String) init 内解析）。
     /// 被取代的旧任务不取消（单次切分 ≤ 约 102 ms、成本低），跑完即被序号守卫丢弃。
     private func startRender() {
+        imageCache.removeAll()
         renderSequence += 1
         let sequence = renderSequence
         let source = text

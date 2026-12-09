@@ -18,28 +18,177 @@ struct PreviewImageProvider: ImageProvider {
     /// （相对引用无基准 URL 时在 MarkdownUI 侧已无法解析为 file URL）。
     let documentURL: URL?
     let rootURL: URL?
-    var allowRemoteImages: Bool = false
+    let allowRemoteImages: Bool
+    let cache: PreviewImageCache
+    let maxPixelSize: Int
+
+    init(
+        documentURL: URL?,
+        rootURL: URL?,
+        allowRemoteImages: Bool = false,
+        cache: PreviewImageCache = PreviewImageCache(),
+        maxPixelSize: Int = PreviewImageProvider.defaultMaxPixelSize
+    ) {
+        self.documentURL = documentURL
+        self.rootURL = rootURL
+        self.allowRemoteImages = allowRemoteImages
+        self.cache = cache
+        self.maxPixelSize = max(1, maxPixelSize)
+    }
 
     func makeImage(url: URL?) -> some View {
-        switch Self.classify(
+        switch Self.route(
             url: url,
             documentURL: documentURL,
             rootURL: rootURL,
             allowRemoteImages: allowRemoteImages
         ) {
-        case .local(let image):
+        case .localCandidate(let fileCandidateURL, let documentURL, let rootURL):
             return AnyView(
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    // 上限取自然尺寸：小图不被放大，大图随预览宽度收缩。
-                    .frame(maxWidth: image.size.width, maxHeight: image.size.height)
+                AsyncLocalImageView(
+                    url: fileCandidateURL,
+                    documentURL: documentURL,
+                    rootURL: rootURL,
+                    maxPixelSize: maxPixelSize,
+                    cache: cache
+                )
             )
         case .remote(let remoteURL):
             return AnyView(RemotePreviewImage(url: remoteURL))
         case .placeholder(let name):
             return AnyView(Self.placeholder(name: name))
         }
+    }
+
+    enum ImageRoute: Equatable {
+        case localCandidate(url: URL, documentURL: URL, rootURL: URL)
+        case remote(URL)
+        case placeholder(name: String?)
+    }
+
+    static func route(
+        url: URL?,
+        documentURL: URL?,
+        rootURL: URL?,
+        allowRemoteImages: Bool = false
+    ) -> ImageRoute {
+        guard let url else { return .placeholder(name: nil) }
+        let name = url.lastPathComponent
+        guard url.isFileURL else {
+            guard allowRemoteImages,
+                  let validatedURL = HardenedRemoteImageLoader.validateRemoteURL(url)
+            else {
+                return .placeholder(name: name)
+            }
+            return .remote(validatedURL)
+        }
+        guard let documentURL, let rootURL else { return .placeholder(name: name) }
+        if url.pathExtension.lowercased() == "svg" {
+            return .placeholder(name: name)
+        }
+        return .localCandidate(url: url, documentURL: documentURL, rootURL: rootURL)
+    }
+
+    static func loadAsync(
+        url: URL?,
+        documentURL: URL?,
+        rootURL: URL?,
+        allowRemoteImages: Bool = false,
+        maxPixelSize: Int = defaultMaxPixelSize,
+        cache: PreviewImageCache
+    ) async -> ImageLoad {
+        switch route(
+            url: url,
+            documentURL: documentURL,
+            rootURL: rootURL,
+            allowRemoteImages: allowRemoteImages
+        ) {
+        case .localCandidate(let fileCandidateURL, let documentURL, let rootURL):
+            return await loadLocalAsync(
+                url: fileCandidateURL,
+                documentURL: documentURL,
+                rootURL: rootURL,
+                maxPixelSize: maxPixelSize,
+                cache: cache
+            )
+        case .remote(let remoteURL):
+            return .remote(remoteURL)
+        case .placeholder(let name):
+            return .placeholder(name: name)
+        }
+    }
+
+    static func loadLocalAsync(
+        url: URL,
+        documentURL: URL,
+        rootURL: URL,
+        maxPixelSize: Int = defaultMaxPixelSize,
+        cache: PreviewImageCache
+    ) async -> ImageLoad {
+        if Task.isCancelled {
+            return .placeholder(name: url.lastPathComponent)
+        }
+        let clampedMaxPixelSize = max(1, maxPixelSize)
+        let worker = Task.detached(priority: .userInitiated) { () -> ImageLoad in
+            loadLocalSynchronously(
+                url: url,
+                documentURL: documentURL,
+                rootURL: rootURL,
+                maxPixelSize: clampedMaxPixelSize,
+                cache: cache
+            )
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    private static func loadLocalSynchronously(
+        url: URL,
+        documentURL: URL,
+        rootURL: URL,
+        maxPixelSize: Int,
+        cache: PreviewImageCache
+    ) -> ImageLoad {
+        let name = url.lastPathComponent
+        guard !Task.isCancelled else { return .placeholder(name: name) }
+        guard url.pathExtension.lowercased() != "svg" else { return .placeholder(name: name) }
+        guard case .loadable(let fileURL) = ImagePathResolver.resolve(
+            url.absoluteString,
+            documentURL: documentURL,
+            rootURL: rootURL
+        ) else {
+            return .placeholder(name: name)
+        }
+        guard !Task.isCancelled else { return .placeholder(name: name) }
+
+        let modificationDate = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let cacheKey = PreviewImageCache.cacheKey(
+            url: fileURL,
+            modificationDate: modificationDate,
+            maxPixelSize: maxPixelSize
+        )
+        if let cached = cache.image(forKey: cacheKey), cached.isValid {
+            return .local(cached)
+        }
+
+        guard !Task.isCancelled else { return .placeholder(name: name) }
+        guard ImageOpenPolicy.evaluate(fileURL) == .displayable else {
+            return .placeholder(name: name)
+        }
+        guard !Task.isCancelled else { return .placeholder(name: name) }
+        guard let (image, pixelSize) = ImagePanel.downsample(url: fileURL, maxPixelSize: max(1, maxPixelSize)),
+              image.isValid
+        else {
+            return .placeholder(name: name)
+        }
+        guard !Task.isCancelled else { return .placeholder(name: name) }
+
+        let cost = max(1, Int(pixelSize.width.rounded(.up)) * Int(pixelSize.height.rounded(.up)) * 4)
+        cache.insert(image, forKey: cacheKey, cost: cost)
+        return .local(image)
     }
 
     /// 加载分支：判定与视图构建分离，供单元测试直验。
@@ -51,12 +200,15 @@ struct PreviewImageProvider: ImageProvider {
         case placeholder(name: String?)
     }
 
+    static let defaultMaxPixelSize = 2048
+
     /// 判定一个图片 URL 走哪个分支。纯逻辑（磁盘只读），视图与网络都不参与。
     static func classify(
         url: URL?,
         documentURL: URL?,
         rootURL: URL?,
-        allowRemoteImages: Bool = false
+        allowRemoteImages: Bool = false,
+        maxPixelSize: Int = defaultMaxPixelSize
     ) -> ImageLoad {
         guard let url else { return .placeholder(name: nil) }
         let name = url.lastPathComponent
@@ -69,8 +221,6 @@ struct PreviewImageProvider: ImageProvider {
             return .remote(validatedURL)
         }
         guard let documentURL, let rootURL else { return .placeholder(name: name) }
-        // 本地 SVG 可渲染性 Unknown（ticket #16 推断不支持）：按缺失/不可读走占位分支。
-        guard url.pathExtension.lowercased() != "svg" else { return .placeholder(name: name) }
         // absoluteString 原样回传：解析器的 URL(string:relativeTo:) 对绝对 URL 串原样还原，
         // 边界与存在性规则只在解析器一处定义，这里不复制。
         guard case .loadable(let fileURL) = ImagePathResolver.resolve(
@@ -80,8 +230,13 @@ struct PreviewImageProvider: ImageProvider {
         ) else {
             return .placeholder(name: name)
         }
+        guard ImageOpenPolicy.evaluate(fileURL) == .displayable else {
+            return .placeholder(name: name)
+        }
         // 解码失败（损坏文件、零 representation）同样占位，不崩溃。
-        guard let image = NSImage(contentsOf: fileURL), image.isValid else {
+        guard let (image, _) = ImagePanel.downsample(url: fileURL, maxPixelSize: max(1, maxPixelSize)),
+              image.isValid
+        else {
             return .placeholder(name: name)
         }
         return .local(image)
@@ -101,6 +256,108 @@ struct PreviewImageProvider: ImageProvider {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+final class PreviewImageCache: @unchecked Sendable {
+    static let defaultTotalCostLimit = 64 * 1024 * 1024
+    static let defaultCountLimit = 64
+
+    private let storage = NSCache<NSString, NSImage>()
+
+    var totalCostLimit: Int {
+        storage.totalCostLimit
+    }
+
+    var countLimit: Int {
+        storage.countLimit
+    }
+
+    init(
+        totalCostLimit: Int = defaultTotalCostLimit,
+        countLimit: Int = defaultCountLimit
+    ) {
+        storage.totalCostLimit = max(1, totalCostLimit)
+        storage.countLimit = max(1, countLimit)
+    }
+
+    static func cacheKey(url: URL, modificationDate: Date?, maxPixelSize: Int) -> String {
+        let stamp = modificationDate?.timeIntervalSinceReferenceDate.bitPattern ?? 0
+        return "\(url.standardizedFileURL.path)|\(stamp)|\(maxPixelSize)"
+    }
+
+    func image(forKey key: String) -> NSImage? {
+        storage.object(forKey: key as NSString)
+    }
+
+    func insert(_ image: NSImage, forKey key: String, cost: Int) {
+        storage.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    func removeAll() {
+        storage.removeAllObjects()
+    }
+}
+
+struct AsyncLocalImageView: View {
+    private enum Phase {
+        case loading
+        case loaded(NSImage)
+        case failed(name: String?)
+    }
+
+    private struct TaskKey: Equatable {
+        let url: URL
+        let documentURL: URL
+        let rootURL: URL
+        let maxPixelSize: Int
+    }
+
+    let url: URL
+    let documentURL: URL
+    let rootURL: URL
+    let maxPixelSize: Int
+    let cache: PreviewImageCache
+
+    @State private var phase: Phase = .loading
+
+    var body: some View {
+        Group {
+            switch phase {
+            case .loading:
+                Color.clear
+                    .frame(minHeight: 1)
+            case .loaded(let image):
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: image.size.width, maxHeight: image.size.height)
+            case .failed(let name):
+                PreviewImageProvider.placeholder(name: name)
+            }
+        }
+        .task(id: TaskKey(
+            url: url,
+            documentURL: documentURL,
+            rootURL: rootURL,
+            maxPixelSize: maxPixelSize
+        )) {
+            phase = .loading
+            let result = await PreviewImageProvider.loadLocalAsync(
+                url: url,
+                documentURL: documentURL,
+                rootURL: rootURL,
+                maxPixelSize: maxPixelSize,
+                cache: cache
+            )
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .local(let image):
+                phase = .loaded(image)
+            case .remote, .placeholder:
+                phase = .failed(name: url.lastPathComponent)
+            }
+        }
     }
 }
 

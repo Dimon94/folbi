@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -7,6 +8,12 @@ import UniformTypeIdentifiers
 enum ImageOpenPolicy {
     enum Decision: Equatable {
         case displayable
+        case exceedsPixelLimit
+        case notImage
+    }
+
+    enum Inspection {
+        case displayable(source: CGImageSource, typeIdentifier: String, firstFramePixelSize: CGSize)
         case exceedsPixelLimit
         case notImage
     }
@@ -22,26 +29,28 @@ enum ImageOpenPolicy {
     private static let maxPixelCount: Int64 = 100_000_000
     private static let maxFrameCount = 500
 
-    static func evaluate(_ url: URL) -> Decision {
+    static func inspect(_ url: URL) -> Inspection {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else {
             return .notImage
         }
-        return evaluate(source)
+        return inspect(source)
     }
 
-    static func evaluate(_ data: Data) -> Decision {
+    static func inspect(_ data: Data) -> Inspection {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, options) else {
             return .notImage
         }
-        return evaluate(source)
+        return inspect(source)
     }
 
-    private static func evaluate(_ source: CGImageSource) -> Decision {
-        guard let type = CGImageSourceGetType(source),
-              allowedTypes.contains(type as String)
-        else {
+    private static func inspect(_ source: CGImageSource) -> Inspection {
+        guard let type = CGImageSourceGetType(source) else {
+            return .notImage
+        }
+        let typeIdentifier = type as String
+        guard allowedTypes.contains(typeIdentifier) else {
             return .notImage
         }
 
@@ -54,6 +63,7 @@ enum ImageOpenPolicy {
         }
 
         var totalPixels: Int64 = 0
+        var firstFramePixelSize: CGSize?
         for index in 0..<frameCount {
             guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
                   let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
@@ -62,6 +72,10 @@ enum ImageOpenPolicy {
                   height > 0
             else {
                 return .notImage
+            }
+
+            if index == 0 {
+                firstFramePixelSize = CGSize(width: Double(width), height: Double(height))
             }
 
             let (framePixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
@@ -76,6 +90,33 @@ enum ImageOpenPolicy {
             totalPixels = nextTotal
         }
 
-        return .displayable
+        guard let firstFramePixelSize else {
+            return .notImage
+        }
+
+        return .displayable(
+            source: source,
+            typeIdentifier: typeIdentifier,
+            firstFramePixelSize: firstFramePixelSize
+        )
+    }
+
+    static func evaluate(_ url: URL) -> Decision {
+        decision(from: inspect(url))
+    }
+
+    static func evaluate(_ data: Data) -> Decision {
+        decision(from: inspect(data))
+    }
+
+    private static func decision(from inspection: Inspection) -> Decision {
+        switch inspection {
+        case .displayable:
+            return .displayable
+        case .exceedsPixelLimit:
+            return .exceedsPixelLimit
+        case .notImage:
+            return .notImage
+        }
     }
 }
