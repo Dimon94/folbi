@@ -221,7 +221,7 @@ final class GitHistoryViewTests: XCTestCase {
 @MainActor
 final class GitHistoryViewSelectionTests: XCTestCase {
     /// 提交绑定：写入 hash 选中该提交并加载变更文件；写入 nil 或列表中不存在的 hash 取消选中并清空。
-    func testCommitSelectionBindingDrivesModelSelection() throws {
+    func testCommitSelectionBindingDrivesModelSelection() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
@@ -229,11 +229,13 @@ final class GitHistoryViewSelectionTests: XCTestCase {
 
         let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
         model.enterHistory()
+        await model.waitForPendingTasks()
         let binding = GitHistoryView.commitSelectionBinding(model: model)
         XCTAssertNil(binding.wrappedValue)
 
         let second = try XCTUnwrap(model.commits.first { $0.subject == "second" })
         binding.wrappedValue = second.hash
+        await model.waitForPendingTasks()
         XCTAssertEqual(model.selectedCommit, second)
         XCTAssertEqual(model.changedFiles.map(\.path), ["note.txt"])
 
@@ -243,13 +245,14 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         XCTAssertEqual(model.changedFiles, [])
 
         binding.wrappedValue = second.hash
+        await model.waitForPendingTasks()
         binding.wrappedValue = nil
         XCTAssertNil(model.selectedCommit)
         XCTAssertEqual(model.changedFiles, [])
     }
 
     /// 文件绑定：写入 path 选中该文件并加载其 patch；写入 nil 清空选中与 patch。
-    func testFileSelectionBindingDrivesModelSelection() throws {
+    func testFileSelectionBindingDrivesModelSelection() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
@@ -257,11 +260,14 @@ final class GitHistoryViewSelectionTests: XCTestCase {
 
         let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
         model.enterHistory()
+        await model.waitForPendingTasks()
         model.selectCommit(try XCTUnwrap(model.commits.first { $0.subject == "second" }))
+        await model.waitForPendingTasks()
         let binding = GitHistoryView.fileSelectionBinding(model: model)
         XCTAssertNil(binding.wrappedValue)
 
         binding.wrappedValue = "other.txt"
+        await model.waitForPendingTasks()
         XCTAssertEqual(model.selectedFile?.path, "other.txt")
         guard case .content = model.patchResult else {
             return XCTFail("选中文件应加载该文件 patch")
