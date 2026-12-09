@@ -318,8 +318,8 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertFalse(model.canSave)
 
         let firstConflict = expectation(description: "干净文件被删除后进入外部冲突状态")
-        let firstObservation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
-            if hasConflict { firstConflict.fulfill() }
+        let firstObservation = model.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
+            firstConflict.fulfill()
         }
         try FileManager.default.removeItem(at: file)
         await fulfillment(of: [firstConflict], timeout: 2)
@@ -341,8 +341,8 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Saved\n")
 
         let secondConflict = expectation(description: "再次删除文件触发外部冲突")
-        let secondObservation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
-            if hasConflict { secondConflict.fulfill() }
+        let secondObservation = model.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
+            secondConflict.fulfill()
         }
         try FileManager.default.removeItem(at: file)
         await fulfillment(of: [secondConflict], timeout: 2)
@@ -451,8 +451,8 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertTrue(openedDoc)
 
         let conflict = expectation(description: "外部修改触发脏缓冲区冲突")
-        let observation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
-            if hasConflict { conflict.fulfill() }
+        let observation = model.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
+            conflict.fulfill()
         }
         model.text = "local edit"
         try "external edit".write(to: file, atomically: true, encoding: .utf8)
@@ -471,8 +471,8 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertFalse(model.canSave)
 
         let brokenConflict = expectation(description: "写入非法 UTF-8 触发干净文件冲突")
-        let brokenObservation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
-            if hasConflict { brokenConflict.fulfill() }
+        let brokenObservation = model.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
+            brokenConflict.fulfill()
         }
         try Data([0xFF, 0xFE, 0x80]).write(to: file, options: .atomic)
         await fulfillment(of: [brokenConflict], timeout: 2)
