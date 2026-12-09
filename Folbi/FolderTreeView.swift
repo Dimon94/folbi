@@ -35,6 +35,7 @@ struct FolderTreeView: NSViewRepresentable {
         outlineView.dataSource = context.coordinator
         outlineView.delegate = context.coordinator
         outlineView.target = context.coordinator
+        outlineView.action = #selector(Coordinator.handleClick)
         outlineView.doubleAction = #selector(Coordinator.handleDoubleClick)
         outlineView.contextMenuProvider = context.coordinator.contextMenu(for:)
         outlineView.backgroundColor = appearanceMode.usesBrandSkin
@@ -170,6 +171,23 @@ struct FolderTreeView: NSViewRepresentable {
             }
         }
 
+        @MainActor @objc func handleClick() {
+            guard let outlineView = outlineView as? ContextOutlineView else { return }
+            let row = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
+            guard row >= 0 else { return }
+            if let previousSelectedRow = outlineView.selectedRowBeforeMouseDown, previousSelectedRow != row {
+                return
+            }
+            guard let node = outlineView.item(atRow: row) as? FileNode,
+                  !node.isDirectory,
+                  model.previewURL == node.url else { return }
+            selectionTask?.cancel()
+            let targetURL = node.url
+            selectionTask = Task { @MainActor [weak self] in
+                _ = await self?.model.openFile(at: targetURL)
+            }
+        }
+
         @objc func handleDoubleClick() {
             guard let outlineView,
                   outlineView.clickedRow >= 0,
@@ -280,6 +298,13 @@ struct FolderTreeView: NSViewRepresentable {
 
 private final class ContextOutlineView: NSOutlineView {
     var contextMenuProvider: ((FileNode) -> NSMenu)?
+    private(set) var selectedRowBeforeMouseDown: Int?
+
+    override func mouseDown(with event: NSEvent) {
+        selectedRowBeforeMouseDown = selectedRow
+        defer { selectedRowBeforeMouseDown = nil }
+        super.mouseDown(with: event)
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)

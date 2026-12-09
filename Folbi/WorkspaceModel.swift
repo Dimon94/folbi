@@ -208,6 +208,7 @@ final class WorkspaceModel: ObservableObject {
     }
     @Published private(set) var currentContent: WorkspaceContent?
     @Published private(set) var documentRevision = 0
+    @Published private(set) var previewRevision = 0
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
     @Published private(set) var automaticSaveError: String?
@@ -225,6 +226,11 @@ final class WorkspaceModel: ObservableObject {
         return url
     }
 
+    var previewURL: URL? {
+        guard case .readOnlyPreview(let url, _) = currentContent else { return nil }
+        return url
+    }
+
     var documentDisplayName: String {
         documentURL?.lastPathComponent ?? "未选择文件"
     }
@@ -235,6 +241,7 @@ final class WorkspaceModel: ObservableObject {
 
     private var savedText = ""
     private var fingerprint: FileFingerprint?
+    private var previewFingerprint: FileFingerprint?
     private var pendingAutomaticSave: Task<Void, Never>?
     private var inFlightWriteTask: Task<Void, Never>?
     private var pendingLoadTask: Task<DocumentLoadResult, Error>?
@@ -463,7 +470,7 @@ final class WorkspaceModel: ObservableObject {
         switch content {
         case .document(let url):
             return await openDocument(at: url)
-        case .image, .readOnlyPreview:
+        case .image:
             if currentContent == content {
                 cancelPendingLoad()
                 return true
@@ -472,7 +479,25 @@ final class WorkspaceModel: ObservableObject {
             resetContent(to: content)
             treeSelectionURL = content.url
             return true
+        case .readOnlyPreview(let previewURL, _):
+            if currentContent == content {
+                cancelPendingLoad()
+                reloadActivePreview()
+                return true
+            }
+            guard await confirmCanAbandonCurrentDocument() else { return false }
+            resetContent(to: content)
+            previewFingerprint = try? FileFingerprint(url: previewURL)
+            previewRevision += 1
+            treeSelectionURL = content.url
+            return true
         }
+    }
+
+    func reloadActivePreview() {
+        guard case .readOnlyPreview(let url, _) = currentContent else { return }
+        previewFingerprint = try? FileFingerprint(url: url)
+        previewRevision += 1
     }
 
     @discardableResult
@@ -841,6 +866,7 @@ final class WorkspaceModel: ObservableObject {
         savedText = ""
         currentContent = content
         fingerprint = nil
+        previewFingerprint = nil
         isDirty = false
         hasExternalConflict = false
         automaticSaveError = nil
@@ -867,8 +893,22 @@ final class WorkspaceModel: ObservableObject {
             Task { [weak self] in
                 await self?.reconcileExternalDocumentChange(at: documentURL)
             }
+        } else if let previewURL {
+            Task { [weak self] in
+                await self?.reconcileExternalPreviewChange(at: previewURL)
+            }
         }
         scheduleFileTreeRefresh(changes, watchedURLs: watchedURLs)
+    }
+
+    private func reconcileExternalPreviewChange(at url: URL) async {
+        guard previewURL == url else { return }
+        let currentFingerprint = try? await documentIO.fingerprint(at: url)
+        guard previewURL == url else { return }
+        if currentFingerprint != previewFingerprint {
+            previewFingerprint = currentFingerprint
+            previewRevision += 1
+        }
     }
 
     func waitForTreeRefreshIdle() async {

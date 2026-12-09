@@ -26,7 +26,7 @@ enum WorkspaceContent: Equatable {
     }
 }
 
-enum FilePreviewFormat: Equatable {
+enum FilePreviewFormat: Equatable, Sendable {
     case pdf
     case office
 
