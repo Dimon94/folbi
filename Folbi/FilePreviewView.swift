@@ -31,8 +31,8 @@ struct FilePreviewView: NSViewRepresentable {
     private func unavailableView() -> NSView {
         NSHostingView(rootView: VStack(spacing: 12) {
             Text("无法预览“\(url.lastPathComponent)”")
-            Button("用默认应用打开") {
-                NSWorkspace.shared.open(url)
+            Button("在 Finder 中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity))
     }

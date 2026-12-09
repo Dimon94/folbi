@@ -394,11 +394,21 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openFile(at url: URL) -> Bool {
-        let content = WorkspaceContent(fileURL: url.standardizedFileURL)
+    func openFile(at url: URL, presentsError: Bool = true) -> Bool {
+        let standardizedURL = url.standardizedFileURL
+        do {
+            try validateOpenableFile(at: standardizedURL)
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法打开文件")
+            }
+            return false
+        }
+
+        let content = WorkspaceContent(fileURL: standardizedURL)
         switch content {
         case .document(let url):
-            return openDocument(at: url)
+            return openDocument(at: url, presentsError: presentsError)
         case .image, .readOnlyPreview:
             guard currentContent != content else { return true }
             guard confirmCanAbandonCurrentDocument() else { return false }
@@ -409,18 +419,45 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openDocument(at url: URL) -> Bool {
+    func openDocument(at url: URL, presentsError: Bool = true) -> Bool {
         let standardizedURL = url.standardizedFileURL
         guard standardizedURL != documentURL else { return true }
         guard confirmCanAbandonCurrentDocument() else { return false }
 
         do {
+            try validateOpenableFile(at: standardizedURL)
             try loadDocument(at: standardizedURL)
             treeSelectionURL = standardizedURL
             return true
         } catch {
-            presentError(error, title: "无法打开文件")
+            if presentsError {
+                presentError(error, title: "无法打开文件")
+            }
             return false
+        }
+    }
+
+    private func validateOpenableFile(at standardizedURL: URL) throws {
+        guard standardizedURL.isFileURL else {
+            throw FolbiError.notRegularFile
+        }
+        let values: URLResourceValues
+        do {
+            values = try standardizedURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        } catch {
+            throw FolbiError.notRegularFile
+        }
+        guard values.isSymbolicLink != true, values.isRegularFile == true else {
+            throw FolbiError.notRegularFile
+        }
+        guard !roots.isEmpty else { return }
+        let resolvedURL = standardizedURL.resolvingSymlinksInPath().standardizedFileURL
+        let isWithinActiveRoot = roots.contains { root in
+            let resolvedRoot = root.url.resolvingSymlinksInPath().standardizedFileURL
+            return resolvedURL.pathComponents.starts(with: resolvedRoot.pathComponents)
+        }
+        guard isWithinActiveRoot else {
+            throw FolbiError.notRegularFile
         }
     }
 
