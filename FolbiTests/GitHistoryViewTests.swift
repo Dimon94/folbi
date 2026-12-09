@@ -365,6 +365,83 @@ final class GitHistoryViewTests: XCTestCase {
         ))
     }
 
+    func testHunkTextExtractsEnclosingHunkAcrossMultipleHunks() {
+        let patch = patchText([
+            "diff --git a/f.txt b/f.txt",
+            "index 1111111..2222222 100644",
+            "--- a/f.txt",
+            "+++ b/f.txt",
+            "@@ -1,3 +1,3 @@",
+            " 上下文",
+            "-旧行",
+            "+新行",
+            "@@ -10,2 +10,2 @@",
+            "-旧尾",
+            "\\ No newline at end of file",
+            "+新尾",
+        ])
+
+        let expectedFirstHunk = [
+            "@@ -1,3 +1,3 @@",
+            " 上下文",
+            "-旧行",
+            "+新行",
+        ].joined(separator: "\n")
+        let expectedSecondHunk = [
+            "@@ -10,2 +10,2 @@",
+            "-旧尾",
+            "\\ No newline at end of file",
+            "+新尾",
+        ].joined(separator: "\n")
+
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 0, in: patch), expectedFirstHunk)
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 2, in: patch), expectedFirstHunk)
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 4, in: patch), expectedSecondHunk)
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 7, in: patch), expectedSecondHunk)
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: -1, in: patch))
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: 8, in: patch))
+    }
+
+    func testHunkTextReturnsNilWhenPatchHasNoHunks() {
+        let renamePatch = [
+            "diff --git a/旧名.txt b/新名.txt",
+            "similarity index 100%",
+            "rename from 旧名.txt",
+            "rename to 新名.txt",
+        ].joined(separator: "\n")
+
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: 0, in: renamePatch))
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: 0, in: ""))
+    }
+
+    @MainActor
+    func testDiffTextViewCopyCurrentHunk() {
+        let patch = patchText([
+            "diff --git a/f.txt b/f.txt",
+            "index 1111111..2222222 100644",
+            "--- a/f.txt",
+            "+++ b/f.txt",
+            "@@ -1,2 +1,2 @@",
+            "-old1",
+            "+new1",
+            "@@ -10,2 +10,2 @@",
+            "-old2",
+            "+new2",
+        ])
+        let rows = InlineDiffParser.rows(from: patch)
+        let palette = InlineDiffPalette(appearanceMode: .light, colorScheme: .light)
+        let document = InlineDiffDocument(rows: rows, palette: palette)
+        let textView = makeDiffTextView()
+        textView.apply(document: document, rawPatchText: patch, palette: palette)
+
+        textView.setSelectedRange(NSRange(location: document.lineRanges[4].location, length: 0))
+        textView.copyCurrentHunk(nil)
+        XCTAssertEqual(
+            NSPasteboard.general.string(forType: .string),
+            ["@@ -10,2 +10,2 @@", "-old2", "+new2"].joined(separator: "\n")
+        )
+    }
+
     private func patchText(_ lines: [String]) -> String {
         lines.joined(separator: "\n") + "\n"
     }

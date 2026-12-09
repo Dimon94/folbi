@@ -36,8 +36,7 @@ enum InlineDiffParser {
     ///      hunk 头无法解析时行号为 nil。
     /// TEST: repo://FolbiTests/GitHistoryViewTests.swift
     static func rows(from patchText: String) -> [InlineDiffRow] {
-        var lines = patchText.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.last?.isEmpty == true { lines.removeLast() }
+        let lines = splitLines(from: patchText)
 
         var rows: [InlineDiffRow] = []
         rows.reserveCapacity(lines.count)
@@ -98,6 +97,34 @@ enum InlineDiffParser {
             }
         }
         return rows
+    }
+
+    static func hunkText(forRowID rowID: Int, in patchText: String) -> String? {
+        guard rowID >= 0 else { return nil }
+        let lines = splitLines(from: patchText)
+        guard let firstHunkIndex = lines.firstIndex(where: { $0.hasPrefix("@@") }) else {
+            return nil
+        }
+        let targetIndex = firstHunkIndex + rowID
+        guard targetIndex < lines.count else { return nil }
+
+        var hunkStart = targetIndex
+        while hunkStart > firstHunkIndex && !lines[hunkStart].hasPrefix("@@") {
+            hunkStart -= 1
+        }
+
+        var hunkEnd = targetIndex + 1
+        while hunkEnd < lines.count && !lines[hunkEnd].hasPrefix("@@") {
+            hunkEnd += 1
+        }
+
+        return lines[hunkStart..<hunkEnd].joined(separator: "\n")
+    }
+
+    private static func splitLines(from patchText: String) -> [Substring] {
+        var lines = patchText.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        return lines
     }
 
     /// 从 hunk 头解析两侧起始行号：「@@ -旧起点[,行数] +新起点[,行数] @@」，行数可省略。
@@ -625,6 +652,14 @@ final class InlineDiffTextView: NSTextView {
         copyLineItem.target = self
         menu.addItem(copyLineItem)
 
+        let copyHunkItem = NSMenuItem(
+            title: "复制当前 Hunk",
+            action: #selector(copyCurrentHunk(_:)),
+            keyEquivalent: ""
+        )
+        copyHunkItem.target = self
+        menu.addItem(copyHunkItem)
+
         let copyPatchItem = NSMenuItem(
             title: "复制完整补丁",
             action: #selector(copyFullPatch(_:)),
@@ -638,6 +673,9 @@ final class InlineDiffTextView: NSTextView {
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(copyCurrentLine(_:)) {
             return currentLineTextForCopy() != nil
+        }
+        if menuItem.action == #selector(copyCurrentHunk(_:)) {
+            return currentHunkTextForCopy() != nil
         }
         if menuItem.action == #selector(copyFullPatch(_:)) {
             return !rawPatchText.isEmpty
@@ -657,6 +695,18 @@ final class InlineDiffTextView: NSTextView {
         return diffDocument.lineText(atRowIndex: rowIndex)
     }
 
+    func currentHunkTextForCopy() -> String? {
+        if let rowIndex = contextMenuRowIndex,
+           let hunk = InlineDiffParser.hunkText(forRowID: rowIndex, in: rawPatchText) {
+            return hunk
+        }
+        let selection = selectedRange()
+        guard let rowIndex = diffDocument.rowIndex(forCharacterIndex: selection.location) else {
+            return nil
+        }
+        return InlineDiffParser.hunkText(forRowID: rowIndex, in: rawPatchText)
+    }
+
     func selectedCleanText() -> String {
         let range = selectedRange()
         guard range.length > 0 else { return "" }
@@ -668,6 +718,11 @@ final class InlineDiffTextView: NSTextView {
     @objc func copyCurrentLine(_ sender: Any?) {
         guard let line = currentLineTextForCopy() else { return }
         writeToPasteboard(line)
+    }
+
+    @objc func copyCurrentHunk(_ sender: Any?) {
+        guard let hunk = currentHunkTextForCopy() else { return }
+        writeToPasteboard(hunk)
     }
 
     @objc func copyFullPatch(_ sender: Any?) {

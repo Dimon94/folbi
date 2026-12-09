@@ -450,7 +450,7 @@ struct GitHistoryView: View {
     private func selectedFileDiff(_ patchText: String) -> some View {
         VStack(spacing: 0) {
             if let file = model.selectedFile {
-                columnHeader(displayPath(of: file))
+                columnHeader(displayPath(of: file), patchText: patchText)
             }
             InlineDiffView(patchText: patchText)
                 .equatable()
@@ -458,17 +458,23 @@ struct GitHistoryView: View {
         }
     }
 
-    private func columnHeader(_ title: String) -> some View {
+    private func columnHeader(_ title: String, patchText: String? = nil) -> some View {
         VStack(spacing: 0) {
-            Text(title)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(surfaceTheme.primaryText)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(title)
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                .background(surfaceTheme.headerSurface)
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(surfaceTheme.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(title)
+                if let patchText {
+                    Spacer(minLength: 4)
+                    CopyPatchButton(text: patchText, usesBrandSkin: surfaceTheme.isBrandSkin, onCopy: copyToPasteboard)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .background(surfaceTheme.headerSurface)
             Divider()
                 .overlay(surfaceTheme.divider)
         }
@@ -557,5 +563,66 @@ struct GitHistoryView: View {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(string, forType: .string)
+    }
+}
+
+private struct CopyPatchButton: View {
+    let text: String
+    let usesBrandSkin: Bool
+    let onCopy: (String) -> Void
+    @State private var isCopied = false
+    @State private var resetTask: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            onCopy(text)
+            isCopied = true
+            resetTask?.cancel()
+            resetTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled else { return }
+                isCopied = false
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                    .font(.caption2)
+                Text(isCopied ? "已复制" : "复制补丁")
+                    .font(.caption)
+            }
+            .foregroundStyle(foregroundColor)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(backgroundColor)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(borderColor, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help("复制完整补丁")
+        .onChange(of: text) { _ in
+            resetTask?.cancel()
+            isCopied = false
+        }
+        .onDisappear {
+            resetTask?.cancel()
+        }
+    }
+
+    private var foregroundColor: Color {
+        if isCopied {
+            return usesBrandSkin ? BrandPalette.folderGreen : Color(nsColor: .systemGreen)
+        }
+        return usesBrandSkin ? BrandPalette.primaryText : Color.primary
+    }
+
+    private var backgroundColor: Color {
+        usesBrandSkin ? BrandPalette.surface : Color(nsColor: .controlBackgroundColor)
+    }
+
+    private var borderColor: Color {
+        usesBrandSkin ? BrandPalette.divider : Color.secondary.opacity(0.3)
     }
 }
