@@ -175,11 +175,11 @@ struct PreviewImageProvider: ImageProvider {
         }
 
         guard !Task.isCancelled else { return .placeholder(name: name) }
-        guard ImageOpenPolicy.evaluate(fileURL) == .displayable else {
+        guard case .displayable(let source, _, _) = ImageOpenPolicy.inspect(fileURL) else {
             return .placeholder(name: name)
         }
         guard !Task.isCancelled else { return .placeholder(name: name) }
-        guard let (image, pixelSize) = ImagePanel.downsample(url: fileURL, maxPixelSize: max(1, maxPixelSize)),
+        guard let (image, pixelSize) = ImagePanel.downsample(source: source, maxPixelSize: max(1, maxPixelSize)),
               image.isValid
         else {
             return .placeholder(name: name)
@@ -230,11 +230,11 @@ struct PreviewImageProvider: ImageProvider {
         ) else {
             return .placeholder(name: name)
         }
-        guard ImageOpenPolicy.evaluate(fileURL) == .displayable else {
+        guard case .displayable(let source, _, _) = ImageOpenPolicy.inspect(fileURL) else {
             return .placeholder(name: name)
         }
         // 解码失败（损坏文件、零 representation）同样占位，不崩溃。
-        guard let (image, _) = ImagePanel.downsample(url: fileURL, maxPixelSize: max(1, maxPixelSize)),
+        guard let (image, _) = ImagePanel.downsample(source: source, maxPixelSize: max(1, maxPixelSize)),
               image.isValid
         else {
             return .placeholder(name: name)

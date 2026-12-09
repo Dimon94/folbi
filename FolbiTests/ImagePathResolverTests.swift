@@ -177,7 +177,7 @@ final class ImagePathResolverTests: XCTestCase {
 
     /// 目录结构：base/outside.png 在根文件夹之外；root/docs/note.md 是当前文档。
     private func makeFixture() throws -> Fixture {
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let base = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         let root = base.appendingPathComponent("root", isDirectory: true)
         let docs = root.appendingPathComponent("docs", isDirectory: true)
         try FileManager.default.createDirectory(at: docs.appendingPathComponent("images", isDirectory: true), withIntermediateDirectories: true)

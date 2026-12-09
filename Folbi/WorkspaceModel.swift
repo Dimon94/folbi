@@ -36,6 +36,12 @@ enum FolbiError: Error, Equatable, LocalizedError {
     }
 }
 
+enum MultiRootOpenChoice: Equatable {
+    case replaceAll
+    case addToSidebar
+    case cancel
+}
+
 enum DocumentIO {
     static let maximumDocumentBytes = 5 * 1_024 * 1_024
 
@@ -79,6 +85,15 @@ struct FileFingerprint: Equatable, Sendable {
     }
 }
 
+struct UnsupportedSelectionNotice: Equatable, Sendable {
+    let url: URL
+    let reason: String
+
+    var fileName: String {
+        url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+    }
+}
+
 final class FileNode: NSObject {
     let url: URL
     let isDirectory: Bool
@@ -97,33 +112,34 @@ final class FileNode: NSObject {
         guard isDirectory else { return [] }
         if let children { return children }
 
-        let loaded = try Self.readChildren(of: url, fileManager: fileManager)
+        let entries = try DirectoryScannerActor.readEntries(of: url, fileManager: fileManager)
+        let loaded = entries.map { FileNode(url: $0.url, isDirectory: $0.isDirectory) }
         children = loaded
         return loaded
     }
 
-    func refreshLoadedChildren(recursively: Bool) -> Bool {
-        guard let existingChildren = children,
-              let diskChildren = try? Self.readChildren(of: url, fileManager: .default) else { return false }
+    func applyChildrenSnapshot(_ snapshots: [DirectoryEntrySnapshot]) -> Bool {
+        guard let existingChildren = children else { return false }
         let existingByPath = Dictionary(uniqueKeysWithValues: existingChildren.map { ($0.url.path, $0) })
-        let latestChildren = diskChildren.map { latest in
-            guard let existing = existingByPath[latest.url.path], existing.isDirectory == latest.isDirectory else {
-                return latest
+        let latestChildren = snapshots.map { snapshot in
+            if let existing = existingByPath[snapshot.url.path], existing.isDirectory == snapshot.isDirectory {
+                return existing
             }
-            return existing
+            return FileNode(url: snapshot.url, isDirectory: snapshot.isDirectory)
         }
-        var changed = existingChildren != latestChildren
+        let changed = existingChildren != latestChildren
         if changed {
             children = latestChildren
         }
-        if recursively {
-            for child in latestChildren where child.children != nil {
-                if child.refreshLoadedChildren(recursively: true) {
-                    changed = true
-                }
-            }
-        }
         return changed
+    }
+
+    func setLoadedChildren(_ snapshots: [DirectoryEntrySnapshot]) -> Bool {
+        if children != nil {
+            return applyChildrenSnapshot(snapshots)
+        }
+        children = snapshots.map { FileNode(url: $0.url, isDirectory: $0.isDirectory) }
+        return true
     }
 
     func invalidateChildren() {
@@ -146,23 +162,31 @@ final class FileNode: NSObject {
         return node
     }
 
-    private static func readChildren(of url: URL, fileManager: FileManager) throws -> [FileNode] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        let urls = try fileManager.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: keys,
-            options: []
-        )
-        return try urls.map { childURL in
-            let values = try childURL.resourceValues(forKeys: Set(keys))
-            let followsAsDirectory = values.isDirectory == true && values.isSymbolicLink != true
-            return FileNode(url: childURL, isDirectory: followsAsDirectory)
+    func loadedDirectoryDescriptor(including loadingIDs: Set<ObjectIdentifier>) -> LoadedDirectoryDescriptor {
+        let isLoaded = children != nil || loadingIDs.contains(ObjectIdentifier(self))
+        let loadedChildren = (children ?? []).compactMap { child -> LoadedDirectoryDescriptor? in
+            guard child.isDirectory,
+                  child.children != nil || loadingIDs.contains(ObjectIdentifier(child)) else {
+                return nil
+            }
+            return child.loadedDirectoryDescriptor(including: loadingIDs)
         }
-        .sorted { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
+        return LoadedDirectoryDescriptor(url: url, isLoaded: isLoaded, loadedChildren: loadedChildren)
     }
+
+    static func readEntrySnapshots(of url: URL, fileManager: FileManager = .default) throws -> [DirectoryEntrySnapshot] {
+        try DirectoryScannerActor.readEntries(of: url, fileManager: fileManager)
+    }
+}
+
+struct TreeUpdate: Equatable {
+    enum Kind: Equatable {
+        case fullReload
+        case reloadNodes([FileNode])
+    }
+
+    let revision: Int
+    let kind: Kind
 }
 
 @MainActor
@@ -173,12 +197,14 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var recentFolders: RecentFolderList
     @Published private(set) var gitHistory: GitHistoryModel?
     @Published private(set) var treeRevision = 0
+    @Published private(set) var treeUpdate = TreeUpdate(revision: 0, kind: .fullReload)
     @Published var treeSelectionURL: URL? {
         didSet {
             refreshGitHistory(previousRootURL: activeRootURL(for: oldValue))
         }
     }
     @Published private(set) var currentContent: WorkspaceContent?
+    @Published private(set) var unsupportedSelectionNotice: UnsupportedSelectionNotice?
     @Published private(set) var documentRevision = 0
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
@@ -205,6 +231,22 @@ final class WorkspaceModel: ObservableObject {
         inFlightWriteTask != nil
     }
 
+    var canModifySelectedTreeItem: Bool {
+        guard let selectedURL = treeSelectionURL else { return false }
+        return isModifiableItem(at: selectedURL)
+    }
+
+    func isModifiableItem(at url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let standardized = url.standardizedFileURL
+        guard let root = root(containing: standardized) else { return false }
+        return root.url != standardized
+    }
+
+    func canModifyItem(at url: URL) -> Bool {
+        isModifiableItem(at: url)
+    }
+
     private var savedText = ""
     private var fingerprint: FileFingerprint?
     private var pendingAutomaticSave: Task<Void, Never>?
@@ -213,24 +255,66 @@ final class WorkspaceModel: ObservableObject {
     private var loadGeneration: UInt64 = 0
     private var isApplyingDiskContent = false
     private var hasAttemptedLaunchRestoration = false
+    private var treeUpdateHistory: [TreeUpdate] = []
+    private let maxTreeUpdateHistory = 64
+    private var rootGeneration: UInt64 = 0
+    private var refreshGeneration: UInt64 = 0
+    private var childLoadToken: UInt64 = 0
+    private var activeTreeRefreshTask: Task<Void, Never>?
+    private var activeTreeRefreshIsAllRoots = false
+    private var pendingDirectoryChanges: DirectoryChanges?
+    private var loadingNodeTasks: [ObjectIdentifier: (token: UInt64, task: Task<Void, Never>)] = [:]
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
+    private let directoryScanner: DirectoryScannerActor
+    private let errorPresenter: @MainActor (Error, String) -> Void
+    private let multiRootOpenConfirmer: @MainActor (URL, Int) -> MultiRootOpenChoice
     private let watcher = FSEventsWatcher()
 
     init(
         recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
-        documentIODelay: Duration? = nil
+        documentIODelay: Duration? = nil,
+        directoryScannerDelay: Duration? = nil,
+        directoryScanDelay: Duration? = nil,
+        directoryScanObserver: (@Sendable (Bool) -> Void)? = nil,
+        directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
+            try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
+        },
+        errorPresenter: @escaping @MainActor (Error, String) -> Void = WorkspaceModel.defaultPresentError,
+        multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
+        self.directoryScanner = DirectoryScannerActor(
+            testDelay: directoryScannerDelay ?? directoryScanDelay,
+            scanObserver: directoryScanObserver,
+            readEntries: directoryEntryReader
+        )
+        self.errorPresenter = errorPresenter
+        self.multiRootOpenConfirmer = multiRootOpenConfirmer
         recentFolders = recentFoldersStore.load()
     }
 
     func chooseFolder() {
         guard let url = chooseDirectory(title: "选择根文件夹", prompt: "打开") else { return }
         Task {
-            await openRootFolder(url)
+            await openInteractiveFolder(url)
         }
+    }
+
+    @discardableResult
+    func openInteractiveFolder(_ url: URL, presentsError: Bool = true) async -> Bool {
+        if roots.count > 1 {
+            switch multiRootOpenConfirmer(url, roots.count) {
+            case .replaceAll:
+                return await openRootFolder(url, presentsError: presentsError)
+            case .addToSidebar:
+                return addRootFolder(url, presentsError: presentsError)
+            case .cancel:
+                return false
+            }
+        }
+        return await openRootFolder(url, presentsError: presentsError)
     }
 
     private func chooseDirectory(title: String, prompt: String) -> URL? {
@@ -253,7 +337,7 @@ final class WorkspaceModel: ObservableObject {
         guard await confirmCanAbandonCurrentDocument() else { return false }
         guard Self.isExistingDirectory(url) else {
             if presentsError {
-                presentError(FolbiError.notRegularFile, title: "无法打开文件夹")
+                presentError(FolbiError.invalidRootFolder(url), title: "无法打开文件夹")
             }
             return false
         }
@@ -263,6 +347,7 @@ final class WorkspaceModel: ObservableObject {
         treeSelectionURL = root.url
         resetContent()
         recordRecentFolder(root.url)
+        await preloadChildren(for: root)
         return true
     }
 
@@ -294,6 +379,7 @@ final class WorkspaceModel: ObservableObject {
         replaceRoots(with: roots + [root])
         treeSelectionURL = root.url
         recordRecentFolder(root.url)
+        loadChildrenIfNeeded(for: root, presentsError: false)
         return true
     }
 
@@ -316,6 +402,9 @@ final class WorkspaceModel: ObservableObject {
         guard let rootIndex = roots.firstIndex(where: { $0.url == rootURL }) else { return false }
         if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
             treeSelectionURL = nil
+        }
+        if unsupportedSelectionNotice?.url.pathComponents.starts(with: rootComponents) == true {
+            unsupportedSelectionNotice = nil
         }
         var remainingRoots = roots
         remainingRoots.remove(at: rootIndex)
@@ -342,15 +431,163 @@ final class WorkspaceModel: ObservableObject {
 
     private func replaceRoots(with newRoots: [FileNode]) {
         let previousRootURL = activeRootURL(for: treeSelectionURL)
+        rootGeneration &+= 1
+        cancelTreeTasks()
         roots = newRoots
         let rootURLs = newRoots.map(\.url)
         recentFoldersStore.saveRootFolderPaths(rootURLs.map(\.path))
         refreshGitHistory(previousRootURL: previousRootURL)
-        treeRevision += 1
+        publishTreeUpdate(.fullReload)
         let watchedURLs = rootURLs.map { $0.resolvingSymlinksInPath() }
+        let generation = rootGeneration
         watcher.start(rootURLs: watchedURLs) { [weak self] changes in
-            self?.handleFileSystemChange(changes, watchedURLs: watchedURLs)
+            guard let self, self.rootGeneration == generation else { return }
+            self.handleFileSystemChange(changes, watchedURLs: watchedURLs)
         }
+    }
+
+    func treeUpdateKind(since lastRevision: Int) -> TreeUpdate.Kind? {
+        guard lastRevision != treeRevision else { return nil }
+        guard lastRevision >= 0,
+              let oldest = treeUpdateHistory.first,
+              lastRevision >= oldest.revision - 1 else {
+            return .fullReload
+        }
+
+        var mergedNodes: [FileNode] = []
+        var seen = Set<ObjectIdentifier>()
+        for update in treeUpdateHistory where update.revision > lastRevision {
+            switch update.kind {
+            case .fullReload:
+                return .fullReload
+            case .reloadNodes(let nodes):
+                for node in nodes {
+                    if seen.insert(ObjectIdentifier(node)).inserted {
+                        mergedNodes.append(node)
+                    }
+                }
+            }
+        }
+        return mergedNodes.isEmpty ? nil : .reloadNodes(mergedNodes)
+    }
+
+    func isNodeAttached(_ target: FileNode) -> Bool {
+        for root in roots {
+            if root === target {
+                return true
+            }
+            let base = root.url.pathComponents
+            let targetComponents = target.url.pathComponents
+            guard targetComponents.starts(with: base) else { continue }
+            if root.loadedNode(relativePath: targetComponents.dropFirst(base.count)) === target {
+                return true
+            }
+        }
+        return false
+    }
+
+    func loadChildrenIfNeeded(for node: FileNode, presentsError: Bool = true) {
+        guard node.isDirectory, node.children == nil else { return }
+        let nodeID = ObjectIdentifier(node)
+        guard loadingNodeTasks[nodeID] == nil else { return }
+        startChildLoad(for: node, presentsError: presentsError)
+    }
+
+    func reloadChildren(for node: FileNode, presentsError: Bool = true) {
+        guard node.isDirectory else { return }
+        let nodeID = ObjectIdentifier(node)
+        loadingNodeTasks[nodeID]?.task.cancel()
+        loadingNodeTasks[nodeID] = nil
+        startChildLoad(for: node, presentsError: presentsError)
+    }
+
+    func waitForTreeWork() async {
+        while activeTreeRefreshTask != nil || !loadingNodeTasks.isEmpty {
+            if let refreshTask = activeTreeRefreshTask {
+                await refreshTask.value
+            }
+            let loadTasks = loadingNodeTasks.values.map(\.task)
+            for task in loadTasks {
+                await task.value
+            }
+        }
+    }
+
+    private func preloadChildren(for root: FileNode) async {
+        let generation = rootGeneration
+        guard let entries = try? await directoryScanner.readChildren(of: root.url) else { return }
+        guard !Task.isCancelled, rootGeneration == generation, isNodeAttached(root) else { return }
+        if root.setLoadedChildren(entries) {
+            publishTreeUpdate(.reloadNodes([root]))
+        }
+    }
+
+    private func startChildLoad(for node: FileNode, presentsError: Bool) {
+        let nodeID = ObjectIdentifier(node)
+        let generation = rootGeneration
+        childLoadToken &+= 1
+        let token = childLoadToken
+        let url = node.url
+        let scanner = directoryScanner
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.loadingNodeTasks[nodeID]?.token == token {
+                    self.loadingNodeTasks[nodeID] = nil
+                }
+            }
+            do {
+                let entries = try await scanner.readChildren(of: url)
+                guard !Task.isCancelled,
+                      let self,
+                      self.rootGeneration == generation,
+                      self.loadingNodeTasks[nodeID]?.token == token,
+                      self.isNodeAttached(node) else {
+                    return
+                }
+                if node.setLoadedChildren(entries) {
+                    self.publishTreeUpdate(.reloadNodes([node]))
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self,
+                      self.rootGeneration == generation,
+                      self.loadingNodeTasks[nodeID]?.token == token else {
+                    return
+                }
+                if presentsError {
+                    self.presentError(error, title: "无法读取文件夹")
+                }
+            }
+        }
+        loadingNodeTasks[nodeID] = (token: token, task: task)
+    }
+
+    private func cancelTreeTasks() {
+        refreshGeneration &+= 1
+        activeTreeRefreshTask?.cancel()
+        activeTreeRefreshTask = nil
+        activeTreeRefreshIsAllRoots = false
+        pendingDirectoryChanges = nil
+        for entry in loadingNodeTasks.values {
+            entry.task.cancel()
+        }
+        loadingNodeTasks.removeAll()
+    }
+
+    private func publishTreeUpdate(_ kind: TreeUpdate.Kind) {
+        treeRevision += 1
+        let update = TreeUpdate(revision: treeRevision, kind: kind)
+        switch kind {
+        case .fullReload:
+            treeUpdateHistory = [update]
+        case .reloadNodes:
+            treeUpdateHistory.append(update)
+            if treeUpdateHistory.count > maxTreeUpdateHistory {
+                treeUpdateHistory.removeFirst(treeUpdateHistory.count - maxTreeUpdateHistory)
+            }
+        }
+        treeUpdate = update
     }
 
     private func recordRecentFolder(_ url: URL) {
@@ -358,23 +595,22 @@ final class WorkspaceModel: ObservableObject {
         recentFoldersStore.save(recentFolders)
     }
 
-    /// IN: 最近文件夹列表中的路径（File 菜单「打开最近」点选入口，spec #38 §5/§6）。
-    /// OUT: 路径有效时走 openRootFolder 统一链路（含未保存修改确认）；
-    ///      失效时弹「无法打开文件夹」、移除该条并持久化，当前工作区不变，同一条不弹第二次。
-    /// PARAM: presentsError 为 false 时只抑制失效弹框，供测试与静默场景使用。
-    /// NOTE: 先判失效再进入打开链路，失效条目不触发未保存修改确认；
-    ///      确认停留期间路径失效的，openRootFolder 弹框后在此补做移除。
     func openRecentFolder(at path: String, presentsError: Bool = true) async {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         guard Self.isExistingDirectory(url) else {
             if presentsError {
-                presentError(FolbiError.notRegularFile, title: "无法打开文件夹")
+                presentError(FolbiError.invalidRootFolder(url), title: "无法打开文件夹")
             }
             recentFolders.remove(url)
             recentFoldersStore.save(recentFolders)
             return
         }
-        let opened = await openRootFolder(url, presentsError: presentsError)
+        let opened: Bool
+        if roots.isEmpty {
+            opened = await openRootFolder(url, presentsError: presentsError)
+        } else {
+            opened = addRootFolder(url, presentsError: presentsError)
+        }
         guard !opened, !Self.isExistingDirectory(url) else { return }
         recentFolders.remove(url)
         recentFoldersStore.save(recentFolders)
@@ -399,6 +635,9 @@ final class WorkspaceModel: ObservableObject {
             }
             replaceRoots(with: restoredRoots)
             treeSelectionURL = restoredRoots.first?.url
+            for root in restoredRoots {
+                await preloadChildren(for: root)
+            }
             return
         }
 
@@ -412,14 +651,23 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openFile(at url: URL) async -> Bool {
-        let content = WorkspaceContent(fileURL: url.standardizedFileURL)
+    func openFile(at url: URL, presentsError: Bool = true) async -> Bool {
+        let standardizedURL = url.standardizedFileURL
+        do {
+            try validateOpenableFile(at: standardizedURL)
+        } catch {
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+
+        let content = WorkspaceContent(fileURL: standardizedURL)
         switch content {
         case .document(let url):
-            return await openDocument(at: url)
+            return await openValidatedDocument(at: url, presentsError: presentsError)
         case .image, .readOnlyPreview:
             if currentContent == content {
                 cancelPendingLoad()
+                unsupportedSelectionNotice = nil
+                treeSelectionURL = content.url
                 return true
             }
             guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -430,10 +678,21 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openDocument(at url: URL) async -> Bool {
+    func openDocument(at url: URL, presentsError: Bool = true) async -> Bool {
         let standardizedURL = url.standardizedFileURL
+        do {
+            try validateOpenableFile(at: standardizedURL)
+        } catch {
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+        return await openValidatedDocument(at: standardizedURL, presentsError: presentsError)
+    }
+
+    private func openValidatedDocument(at standardizedURL: URL, presentsError: Bool) async -> Bool {
         if standardizedURL == documentURL {
             cancelPendingLoad()
+            unsupportedSelectionNotice = nil
+            treeSelectionURL = standardizedURL
             return true
         }
         guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -441,13 +700,44 @@ final class WorkspaceModel: ObservableObject {
         do {
             let applied = try await loadDocument(at: standardizedURL)
             guard applied else { return false }
+            unsupportedSelectionNotice = nil
             treeSelectionURL = standardizedURL
             return true
         } catch is CancellationError {
             return false
         } catch {
-            presentError(error, title: "无法打开文件")
-            return false
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+    }
+
+    private func showUnsupportedSelection(_ url: URL, error: any Error, presentsError: Bool) -> Bool {
+        guard presentsError else { return false }
+        unsupportedSelectionNotice = UnsupportedSelectionNotice(url: url, reason: error.localizedDescription)
+        treeSelectionURL = url
+        return true
+    }
+
+    private func validateOpenableFile(at standardizedURL: URL) throws {
+        guard standardizedURL.isFileURL else {
+            throw FolbiError.notRegularFile
+        }
+        let values: URLResourceValues
+        do {
+            values = try standardizedURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        } catch {
+            throw FolbiError.notRegularFile
+        }
+        guard values.isSymbolicLink != true, values.isRegularFile == true else {
+            throw FolbiError.notRegularFile
+        }
+        guard !roots.isEmpty else { return }
+        let resolvedURL = standardizedURL.resolvingSymlinksInPath().standardizedFileURL
+        let isWithinActiveRoot = roots.contains { root in
+            let resolvedRoot = root.url.resolvingSymlinksInPath().standardizedFileURL
+            return resolvedURL.pathComponents.starts(with: resolvedRoot.pathComponents)
+        }
+        guard isWithinActiveRoot else {
+            throw FolbiError.notRegularFile
         }
     }
 
@@ -539,8 +829,9 @@ final class WorkspaceModel: ObservableObject {
             let parentURL = try directoryForNewItem(from: selectedURL, rootURL: root.url)
             let newURL = try Self.createItem(named: nameField.stringValue, in: parentURL, isDirectory: isDirectory)
 
-            root.loadedNode(at: parentURL)?.invalidateChildren()
-            treeRevision += 1
+            if let parentNode = root.loadedNode(at: parentURL) {
+                reloadChildren(for: parentNode)
+            }
             if isDirectory {
                 treeSelectionURL = newURL
             } else {
@@ -586,6 +877,200 @@ final class WorkspaceModel: ObservableObject {
         return newURL
     }
 
+    @discardableResult
+    func performRenameItem(at itemURL: URL, to newName: String, presentsError: Bool = true) async -> Bool {
+        await renameItem(at: itemURL, to: newName, presentsError: presentsError)
+    }
+
+    @discardableResult
+    func renameItem(at url: URL, to newName: String, presentsError: Bool = true) async -> Bool {
+        let sourceURL = url.standardizedFileURL
+        guard isModifiableItem(at: sourceURL), let root = root(containing: sourceURL) else {
+            return false
+        }
+        if newName == sourceURL.lastPathComponent {
+            return true
+        }
+
+        let parentURL = sourceURL.deletingLastPathComponent().standardizedFileURL
+        let destinationURL: URL
+        do {
+            try DocumentIO.validateNewItemName(newName)
+            let values = try? sourceURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let isDirectory = values?.isDirectory == true && values?.isSymbolicLink != true
+            destinationURL = parentURL
+                .appendingPathComponent(newName, isDirectory: isDirectory)
+                .standardizedFileURL
+            let affectsCurrentContent = currentContent.map {
+                Self.url($0.url, isSameOrDescendantOf: sourceURL)
+            } ?? false
+            if affectsCurrentContent, let activeWrite = inFlightWriteTask {
+                await activeWrite.value
+            }
+            try Self.moveItem(from: sourceURL, to: destinationURL)
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法重命名")
+            }
+            return false
+        }
+
+        if let selectedURL = treeSelectionURL,
+           let remappedSelection = Self.remappedURL(selectedURL, from: sourceURL, to: destinationURL) {
+            treeSelectionURL = remappedSelection
+        }
+
+        if let notice = unsupportedSelectionNotice,
+           Self.url(notice.url, isSameOrDescendantOf: sourceURL) {
+            dismissUnsupportedSelectionNotice()
+        }
+
+        if let existingContent = currentContent,
+           let remappedContentURL = Self.remappedURL(existingContent.url, from: sourceURL, to: destinationURL) {
+            let updatedContent = WorkspaceContent(fileURL: remappedContentURL)
+            switch (existingContent, updatedContent) {
+            case (.document, .document(let newDocumentURL)):
+                currentContent = .document(newDocumentURL)
+                fingerprint = try? FileFingerprint(url: newDocumentURL)
+            case (.document, .image), (.document, .readOnlyPreview):
+                resetContent(to: updatedContent)
+            case (.image, .image), (.image, .readOnlyPreview),
+                 (.readOnlyPreview, .image), (.readOnlyPreview, .readOnlyPreview):
+                currentContent = updatedContent
+            case (.image, .document(let newDocumentURL)),
+                 (.readOnlyPreview, .document(let newDocumentURL)):
+                do {
+                    _ = try await loadDocument(at: newDocumentURL)
+                } catch {
+                    resetContent()
+                    if presentsError {
+                        presentError(error, title: "无法打开文件")
+                    }
+                }
+            }
+        }
+
+        if let parentNode = root.loadedNode(at: parentURL) {
+            parentNode.invalidateChildren()
+            publishTreeUpdate(.reloadNodes([parentNode]))
+        } else {
+            publishTreeUpdate(.fullReload)
+        }
+        return true
+    }
+
+    @discardableResult
+    func trashSelectedItem(presentsError: Bool = true) async -> Bool {
+        guard let selectedURL = treeSelectionURL, isModifiableItem(at: selectedURL) else {
+            return false
+        }
+        return await trashItem(at: selectedURL, presentsError: presentsError)
+    }
+
+    @discardableResult
+    func performTrashItem(at itemURL: URL, presentsError: Bool = true) async -> Bool {
+        await trashItem(at: itemURL, presentsError: presentsError)
+    }
+
+    @discardableResult
+    func trashItem(at url: URL, presentsError: Bool = true) async -> Bool {
+        let targetURL = url.standardizedFileURL
+        guard isModifiableItem(at: targetURL), let root = root(containing: targetURL) else {
+            return false
+        }
+
+        let affectsCurrentContent = currentContent.map {
+            Self.url($0.url, isSameOrDescendantOf: targetURL)
+        } ?? false
+        if affectsCurrentContent {
+            guard await confirmCanAbandonCurrentDocument() else { return false }
+        }
+
+        do {
+            _ = try Self.moveItemToTrash(at: targetURL)
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法移到废纸篓")
+            }
+            return false
+        }
+
+        let parentURL = targetURL.deletingLastPathComponent().standardizedFileURL
+        if affectsCurrentContent {
+            resetContent()
+        }
+        if let notice = unsupportedSelectionNotice,
+           Self.url(notice.url, isSameOrDescendantOf: targetURL) {
+            dismissUnsupportedSelectionNotice()
+        }
+        if let selectedURL = treeSelectionURL, Self.url(selectedURL, isSameOrDescendantOf: targetURL) {
+            treeSelectionURL = parentURL
+        }
+        if let parentNode = root.loadedNode(at: parentURL) {
+            parentNode.invalidateChildren()
+            publishTreeUpdate(.reloadNodes([parentNode]))
+        } else {
+            publishTreeUpdate(.fullReload)
+        }
+        return true
+    }
+
+    nonisolated static func renameSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
+        FilenameStemSelection.range(for: name, isDirectory: isDirectory)
+    }
+
+    nonisolated static func moveItem(from sourceURL: URL, to destinationURL: URL) throws {
+        var destInfo = stat()
+        if lstat(destinationURL.path, &destInfo) == 0 {
+            var srcInfo = stat()
+            let isSameInode = lstat(sourceURL.path, &srcInfo) == 0
+                && srcInfo.st_dev == destInfo.st_dev
+                && srcInfo.st_ino == destInfo.st_ino
+            if !isSameInode {
+                throw FolbiError.itemAlreadyExists
+            }
+        } else if errno != ENOENT {
+            throw posixError(errno)
+        }
+
+        do {
+            try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            throw FolbiError.itemAlreadyExists
+        } catch let error as POSIXError where error.code == .EEXIST {
+            throw FolbiError.itemAlreadyExists
+        }
+    }
+
+    @discardableResult
+    nonisolated static func moveItemToTrash(at url: URL) throws -> URL? {
+        var resultingURL: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+        return resultingURL as URL?
+    }
+
+    nonisolated static func url(_ candidate: URL, isSameOrDescendantOf ancestor: URL) -> Bool {
+        candidate.standardizedFileURL.pathComponents.starts(with: ancestor.standardizedFileURL.pathComponents)
+    }
+
+    nonisolated static func remappedURL(_ url: URL, from sourceURL: URL, to destinationURL: URL) -> URL? {
+        let standardizedTarget = url.standardizedFileURL
+        let targetComponents = standardizedTarget.pathComponents
+        let sourceComponents = sourceURL.standardizedFileURL.pathComponents
+        guard targetComponents.starts(with: sourceComponents) else { return nil }
+        let suffix = Array(targetComponents.dropFirst(sourceComponents.count))
+        if suffix.isEmpty {
+            return destinationURL.standardizedFileURL
+        }
+        var result = destinationURL.standardizedFileURL
+        for (index, component) in suffix.enumerated() {
+            let isLast = index == suffix.count - 1
+            let componentIsDirectory = isLast ? standardizedTarget.hasDirectoryPath : true
+            result = result.appendingPathComponent(component, isDirectory: componentIsDirectory)
+        }
+        return result.standardizedFileURL
+    }
+
     private nonisolated static func posixError(_ code: Int32) -> Error {
         if let posixCode = POSIXErrorCode(rawValue: code) {
             return POSIXError(posixCode)
@@ -607,10 +1092,42 @@ final class WorkspaceModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    func openInDefaultApp(_ url: URL) {
+        NSWorkspace.shared.open(url)
+    }
+
+    func dismissUnsupportedSelectionNotice() {
+        unsupportedSelectionNotice = nil
+    }
+
     func presentError(_ error: Error, title: String) {
+        errorPresenter(error, title)
+    }
+
+    private static func defaultPresentError(_ error: Error, title: String) {
         let alert = NSAlert(error: error)
         alert.messageText = title
         alert.runModal()
+    }
+
+    private static func defaultConfirmMultiRootOpen(url: URL, currentRootCount: Int) -> MultiRootOpenChoice {
+        let folderName = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "当前侧边栏已打开 \(currentRootCount) 个根文件夹"
+        alert.informativeText = "要替换为“\(folderName)”，还是将其添加到侧边栏？"
+        alert.addButton(withTitle: "替换全部")
+        alert.addButton(withTitle: "添加到侧边栏")
+        alert.addButton(withTitle: "取消")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return .replaceAll
+        case .alertSecondButtonReturn:
+            return .addToSidebar
+        default:
+            return .cancel
+        }
     }
 
     /// 失效判定（spec #38 §6）：路径不存在或不再是目录，不区分删除/移动/无权限。
@@ -757,6 +1274,7 @@ final class WorkspaceModel: ObservableObject {
             if loadGeneration == generation {
                 pendingLoadTask = nil
             }
+            guard !Task.isCancelled, loadGeneration == generation else { return false }
             throw error
         }
         if loadGeneration == generation {
@@ -779,6 +1297,7 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = loaded.text
         currentContent = .document(url)
+        unsupportedSelectionNotice = nil
         fingerprint = loaded.fingerprint
         isDirty = false
         hasExternalConflict = false
@@ -794,6 +1313,7 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = ""
         currentContent = content
+        unsupportedSelectionNotice = nil
         fingerprint = nil
         isDirty = false
         hasExternalConflict = false
@@ -816,13 +1336,17 @@ final class WorkspaceModel: ObservableObject {
         NSPasteboard.general.setString(string, forType: .string)
     }
 
-    private func handleFileSystemChange(_ changes: DirectoryChanges, watchedURLs: [URL]) {
-        refreshFileTree(changes, watchedURLs: watchedURLs)
-
-        guard let documentURL else { return }
-        Task { [weak self] in
-            await self?.reconcileExternalDocumentChange(at: documentURL)
+    func handleFileSystemChange(_ changes: DirectoryChanges, watchedURLs: [URL]) {
+        if let documentURL {
+            Task { [weak self] in
+                await self?.reconcileExternalDocumentChange(at: documentURL)
+            }
         }
+        enqueueFileSystemRefresh(changes, watchedURLs: watchedURLs)
+    }
+
+    func waitForTreeRefreshIdle() async {
+        await waitForTreeWork()
     }
 
     private func reconcileExternalDocumentChange(at url: URL) async {
@@ -846,87 +1370,94 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    private func refreshFileTree(_ changes: DirectoryChanges, watchedURLs: [URL]) {
-        var targets: [FileNode: DirectoryChanges.Scope] = [:]
-        switch changes {
-        case .allRoots:
-            for root in roots {
-                targets[root] = .subtree
-            }
-        case .directories(let directories):
-            let watchedRoots = zip(roots, watchedURLs).map { ($0, $1.pathComponents) }
-            for (path, scope) in directories {
-                let components = URL(fileURLWithPath: path, isDirectory: true)
-                    .resolvingSymlinksInPath().pathComponents
-                for (root, rootPath) in watchedRoots {
-                    if components.starts(with: rootPath),
-                       let node = root.loadedNode(relativePath: components.dropFirst(rootPath.count)) {
-                        targets[node] = targets[node] == .subtree ? .subtree : scope
-                    } else if scope == .subtree, rootPath.starts(with: components) {
-                        targets[root] = .subtree
-                    }
+    private func enqueueFileSystemRefresh(_ changes: DirectoryChanges, watchedURLs: [URL]) {
+        guard !roots.isEmpty else { return }
+        if activeTreeRefreshTask != nil {
+            if changes.isAllRoots && !activeTreeRefreshIsAllRoots {
+                refreshGeneration &+= 1
+                activeTreeRefreshTask?.cancel()
+                activeTreeRefreshTask = nil
+                activeTreeRefreshIsAllRoots = false
+                pendingDirectoryChanges = nil
+            } else {
+                if pendingDirectoryChanges != nil {
+                    pendingDirectoryChanges?.merge(changes)
+                } else {
+                    pendingDirectoryChanges = changes
                 }
-            }
-        }
-
-        var changed = false
-        for (node, scope) in targets {
-            if node.refreshLoadedChildren(recursively: scope == .subtree) {
-                changed = true
-            }
-        }
-        if changed {
-            treeRevision += 1
-        }
-    }
-}
-
-private enum DirectoryChanges {
-    enum Scope {
-        case children
-        case subtree
-    }
-
-    case directories([String: Scope])
-    case allRoots
-
-    init(paths: UnsafeRawPointer, flags: UnsafePointer<FSEventStreamEventFlags>, count: Int) {
-        let paths = paths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
-        let droppedEvents = FSEventStreamEventFlags(
-            kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped
-                | kFSEventStreamEventFlagEventIdsWrapped
-        )
-        let subtreeEvent = FSEventStreamEventFlags(
-            kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged
-        )
-        let directory = FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir)
-        let directoryReplacement = FSEventStreamEventFlags(
-            kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemCreated
-        )
-
-        var directories: [String: Scope] = [:]
-        for index in 0..<count {
-            let flag = flags[index]
-            if flag & droppedEvents != 0 {
-                self = .allRoots
                 return
             }
+        }
 
-            let path = String(cString: paths[index])
-            if flag & subtreeEvent != 0 {
-                directories[path] = .subtree
+        startFileSystemRefresh(changes, watchedURLs: watchedURLs)
+    }
+
+    private func startFileSystemRefresh(_ initialChanges: DirectoryChanges, watchedURLs: [URL]) {
+        let generation = rootGeneration
+        refreshGeneration &+= 1
+        let currentRefreshGeneration = refreshGeneration
+        activeTreeRefreshIsAllRoots = initialChanges.isAllRoots
+        let scanner = directoryScanner
+
+        activeTreeRefreshTask = Task { @MainActor [weak self] in
+            var nextChanges: DirectoryChanges? = initialChanges
+            while let changesToScan = nextChanges {
+                guard !Task.isCancelled,
+                      let self,
+                      self.rootGeneration == generation,
+                      self.refreshGeneration == currentRefreshGeneration else {
+                    return
+                }
+                self.activeTreeRefreshIsAllRoots = changesToScan.isAllRoots
+                let loadingIDs = Set(self.loadingNodeTasks.keys)
+                let rootDescriptors = self.roots.map { $0.loadedDirectoryDescriptor(including: loadingIDs) }
+                let result = try? await scanner.scan(
+                    changes: changesToScan,
+                    roots: rootDescriptors,
+                    watchedRootURLs: watchedURLs
+                )
+                guard !Task.isCancelled,
+                      self.rootGeneration == generation,
+                      self.refreshGeneration == currentRefreshGeneration else {
+                    return
+                }
+                if let result {
+                    self.applyDirectoryScanResult(result)
+                }
+                nextChanges = self.pendingDirectoryChanges
+                self.pendingDirectoryChanges = nil
+            }
+            guard let self, self.refreshGeneration == currentRefreshGeneration else { return }
+            self.activeTreeRefreshTask = nil
+            self.activeTreeRefreshIsAllRoots = false
+        }
+    }
+
+    private func applyDirectoryScanResult(_ result: DirectoryScanResult) {
+        var changedNodes: [FileNode] = []
+        var seen = Set<ObjectIdentifier>()
+
+        for directoryURL in result.orderedURLs {
+            guard let entries = result.snapshots[directoryURL],
+                  let root = root(containing: directoryURL),
+                  let node = root.loadedNode(at: directoryURL) else {
                 continue
             }
-
-            let parent = (path as NSString).deletingLastPathComponent
-            if directories[parent] == nil {
-                directories[parent] = .children
+            let nodeID = ObjectIdentifier(node)
+            let wasLoading = loadingNodeTasks[nodeID] != nil
+            if wasLoading {
+                loadingNodeTasks[nodeID]?.task.cancel()
+                loadingNodeTasks[nodeID] = nil
             }
-            if flag & directory != 0, flag & directoryReplacement != 0 {
-                directories[path] = .subtree
+            let changed = wasLoading ? node.setLoadedChildren(entries) : node.applyChildrenSnapshot(entries)
+            if changed, seen.insert(nodeID).inserted {
+                changedNodes.append(node)
             }
         }
-        self = .directories(directories)
+
+        if !changedNodes.isEmpty {
+            publishTreeUpdate(.reloadNodes(changedNodes))
+        }
     }
 }
 
