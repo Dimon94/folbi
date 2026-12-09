@@ -89,7 +89,7 @@ struct GitRepositoryReader {
     /// 读取一个提交的变更文件。根提交按对空树的创建事件处理。
     /// PARAM: `-M` 启用 Git 默认重命名检测，输出由 parser 映射为 renamed 与 previousPath。
     func changedFiles(of hash: String, in repository: URL) throws -> [GitFileChange] {
-        try validateHash(hash)
+        try GitOutputParser.validateCommitHash(hash)
         let result = try execute([
             "-C", repository.path,
             "diff-tree", "--no-ext-diff", "--no-textconv", "-r", "-M", "--no-commit-id", "--root", "--name-status", "-z", hash,
@@ -99,7 +99,7 @@ struct GitRepositoryReader {
 
     /// 读取一个提交或其中一个文件的 unified patch。
     func patch(of hash: String, path: String?, in repository: URL) throws -> GitPatch {
-        try validateHash(hash)
+        try GitOutputParser.validateCommitHash(hash)
         var arguments = [
             "--literal-pathspecs",
             "-C", repository.path,
@@ -125,12 +125,6 @@ struct GitRepositoryReader {
 
     private func validateArgument(_ argument: String) throws {
         guard !argument.isEmpty, !argument.unicodeScalars.contains("\0") else {
-            throw GitError.parseFailed
-        }
-    }
-
-    private func validateHash(_ hash: String) throws {
-        guard (hash.count == 40 || hash.count == 64), hash.allSatisfy(\.isHexDigit) else {
             throw GitError.parseFailed
         }
     }
