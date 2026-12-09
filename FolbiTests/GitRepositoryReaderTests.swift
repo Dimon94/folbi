@@ -147,9 +147,20 @@ final class GitRepositoryReaderTests: XCTestCase {
             didExecute = true
             return GitProcessResult(stdout: Data(), exitCode: 0)
         }
+        let repository = URL(fileURLWithPath: "/tmp/repository")
 
         XCTAssertThrowsError(
-            try reader.changedFiles(of: "--help", in: URL(fileURLWithPath: "/tmp/repository"))
+            try reader.changedFiles(of: "--help", in: repository)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+        XCTAssertThrowsError(
+            try reader.patch(of: "--help", path: "note.txt", in: repository)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+        XCTAssertThrowsError(
+            try reader.patch(of: "", path: nil, in: repository)
         ) { error in
             XCTAssertEqual(error as? GitError, .parseFailed)
         }

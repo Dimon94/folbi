@@ -64,10 +64,8 @@ enum GitOutputParser {
 
         return try stride(from: 0, to: fields.count, by: 5).map { index in
             let hash = fields[index]
-            guard (hash.count == 40 || hash.count == 64),
-                  hash.allSatisfy(\.isHexDigit),
-                  let authorDate = dateFormatter.date(from: fields[index + 3])
-            else {
+            try validateCommitHash(hash)
+            guard let authorDate = dateFormatter.date(from: fields[index + 3]) else {
                 throw GitError.parseFailed
             }
             return GitCommit(
@@ -138,6 +136,12 @@ enum GitOutputParser {
             throw GitError.parseFailed
         }
         return GitPatch(text: text)
+    }
+
+    static func validateCommitHash(_ hash: String) throws {
+        guard (hash.count == 40 || hash.count == 64), hash.allSatisfy(\.isHexDigit) else {
+            throw GitError.parseFailed
+        }
     }
 
     private static func requireSuccess(_ exitCode: Int32) throws {
