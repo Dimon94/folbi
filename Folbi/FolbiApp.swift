@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for model: WorkspaceModel,
         reply: @escaping @MainActor (Bool) -> Void
     ) -> NSApplication.TerminateReply {
+        model.flushLiveEditorText()
         guard model.isDirty || model.hasActiveWrite else {
             return .terminateNow
         }

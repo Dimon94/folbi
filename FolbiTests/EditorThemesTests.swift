@@ -30,4 +30,22 @@ final class EditorThemesTests: XCTestCase {
         let relaunchedModel = WorkspaceModel()
         XCTAssertEqual(relaunchedModel.selectedTheme, .default)
     }
+
+    func testCachedThemesReuseAllocatedColorInstances() {
+        let firstDefault = EditorThemes.theme(.default, colorScheme: .light)
+        let secondDefault = EditorThemes.theme(.default, colorScheme: .light)
+        XCTAssertTrue(firstDefault.background === secondDefault.background)
+
+        let firstCream = EditorThemes.effectiveTheme(
+            selected: .github,
+            appearanceMode: .folbiCream,
+            colorScheme: .light
+        )
+        let secondCream = EditorThemes.effectiveTheme(
+            selected: .solarized,
+            appearanceMode: .folbiCream,
+            colorScheme: .dark
+        )
+        XCTAssertTrue(firstCream.background === secondCream.background)
+    }
 }

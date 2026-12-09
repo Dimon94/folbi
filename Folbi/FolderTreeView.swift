@@ -77,6 +77,8 @@ struct FolderTreeView: NSViewRepresentable {
         private var isSynchronizingSelection = false
         private var usesBrandSkin = false
         private var selectionTask: Task<Void, Never>?
+        private var lastSynchronizedSelectionURL: URL?
+        private var hasSynchronizedSelection = false
 
         init(model: WorkspaceModel) {
             self.model = model
@@ -84,7 +86,8 @@ struct FolderTreeView: NSViewRepresentable {
 
         func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
             let rootsChanged = roots != self.roots
-            if rootsChanged || revision != lastRevision || usesBrandSkin != self.usesBrandSkin {
+            let needsReload = rootsChanged || revision != lastRevision || usesBrandSkin != self.usesBrandSkin
+            if needsReload {
                 self.roots = roots
                 lastRevision = revision
                 self.usesBrandSkin = usesBrandSkin
@@ -95,7 +98,9 @@ struct FolderTreeView: NSViewRepresentable {
                 }
                 isSynchronizingSelection = false
             }
-            synchronizeSelection(to: selectedURL)
+            if needsReload || !hasSynchronizedSelection || selectedURL != lastSynchronizedSelectionURL {
+                synchronizeSelection(to: selectedURL)
+            }
         }
 
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -233,6 +238,8 @@ struct FolderTreeView: NSViewRepresentable {
         }
 
         private func synchronizeSelection(to url: URL?) {
+            lastSynchronizedSelectionURL = url
+            hasSynchronizedSelection = true
             guard let outlineView else { return }
             let row = (0..<outlineView.numberOfRows).first { row in
                 (outlineView.item(atRow: row) as? FileNode)?.url == url

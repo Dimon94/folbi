@@ -1,4 +1,5 @@
 import AppKit
+import CodeEditLanguages
 import CodeEditSourceEditor
 import Combine
 import SwiftUI
@@ -190,6 +191,7 @@ struct ContentView: View {
         if isPreviewing {
             previewingDocumentURL = nil
         } else {
+            model.flushLiveEditorText()
             // 编辑器保持挂载但不可见，先交出键盘焦点，避免按键落入不可见编辑器。
             historyModel = nil
             NSApp.keyWindow?.makeFirstResponder(nil)
@@ -309,20 +311,24 @@ private struct EditorPane: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var editorState = SourceEditorState()
     @State private var editorInput = EditorInput()
+    @State private var languageCache = LanguageCache()
 
     var body: some View {
-        SourceEditor(
+        makeEditor()
+            .accessibilityLabel("\(model.documentDisplayName) 编辑器")
+    }
+
+    private func makeEditor() -> some View {
+        let revision = model.documentRevision
+        let language = languageCache.language(for: documentURL, revision: revision) { model.text }
+        editorInput.configure(model: model, documentRevision: revision)
+        return SourceEditor(
             committedText,
-            language: .detectLanguageFrom(
-                url: documentURL,
-                prefixBuffer: String(model.text.prefix(1_024)),
-                suffixBuffer: String(model.text.suffix(1_024))
-            ),
+            language: language,
             configuration: configuration,
             state: $editorState,
             coordinators: [editorInput]
         )
-        .accessibilityLabel("\(model.documentDisplayName) 编辑器")
     }
 
     private var committedText: Binding<String> {
@@ -331,10 +337,7 @@ private struct EditorPane: View {
             DispatchQueue.main.async {
                 guard model.documentURL == documentURL, model.documentRevision == revision,
                       let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
-                let text = textView.string
-                if model.text != text {
-                    model.text = text
-                }
+                model.noteCommittedEdit(for: documentURL, revision: revision)
             }
         })
     }
@@ -367,14 +370,78 @@ private struct EditorPane: View {
     }
 }
 
+private final class LanguageCache {
+    private var cachedURL: URL?
+    private var cachedRevision: Int?
+    private var cachedLanguage: CodeLanguage?
+
+    func language(for url: URL, revision: Int, text: () -> String) -> CodeLanguage {
+        if cachedURL == url, cachedRevision == revision, let cachedLanguage {
+            return cachedLanguage
+        }
+        let sample = text()
+        let detected = CodeLanguage.detectLanguageFrom(
+            url: url,
+            prefixBuffer: String(sample.prefix(1_024)),
+            suffixBuffer: String(sample.suffix(1_024))
+        )
+        cachedURL = url
+        cachedRevision = revision
+        cachedLanguage = detected
+        return detected
+    }
+}
+
 private final class EditorInput: TextViewCoordinator {
     private(set) weak var controller: TextViewController?
+    private weak var model: WorkspaceModel?
+    private var documentRevision: Int?
+
+    func configure(model: WorkspaceModel, documentRevision: Int) {
+        if self.model === model, self.documentRevision == documentRevision {
+            return
+        }
+        self.model = model
+        self.documentRevision = documentRevision
+        if let controller {
+            registerProvider(for: controller)
+        }
+    }
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller
+        registerProvider(for: controller)
     }
 
     func destroy() {
+        let model = self.model
+        let revision = self.documentRevision
         controller = nil
+        guard let model, let revision else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                model.clearLiveTextProvider(forDocumentRevision: revision)
+            }
+        } else {
+            Task { @MainActor in
+                model.clearLiveTextProvider(forDocumentRevision: revision)
+            }
+        }
+    }
+
+    private func registerProvider(for controller: TextViewController) {
+        guard let model, let revision = documentRevision else { return }
+        let provider: @MainActor () -> String? = { [weak controller] in
+            controller?.textView.string
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                model.registerLiveTextProvider(provider, forDocumentRevision: revision)
+            }
+        } else {
+            Task { @MainActor in
+                model.registerLiveTextProvider(provider, forDocumentRevision: revision)
+            }
+        }
     }
 }
