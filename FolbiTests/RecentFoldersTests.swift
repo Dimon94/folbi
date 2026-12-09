@@ -294,6 +294,48 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [folder.path]).paths)
     }
 
+    func testOpenRecentFolderWithInvalidPathPresentsInvalidRootFolderWithoutMultiRootPrompt() async throws {
+        let first = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        let second = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer {
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let regularFile = first.appendingPathComponent("regular.txt")
+        try Data().write(to: regularFile)
+        let store = makeStore(paths: [missing.path, regularFile.path])
+        var presented: [(FolbiError?, String)] = []
+        var confirmCount = 0
+        let model = WorkspaceModel(
+            recentFoldersStore: store,
+            errorPresenter: { error, title in
+                presented.append((error as? FolbiError, title))
+            },
+            multiRootOpenConfirmer: { _, _ in
+                confirmCount += 1
+                return .cancel
+            }
+        )
+        let openedFirst = await model.openRootFolder(first, presentsError: false)
+        XCTAssertTrue(openedFirst)
+        XCTAssertTrue(model.addRootFolder(second, presentsError: false))
+
+        await model.openRecentFolder(at: missing.path, presentsError: true)
+        await model.openRecentFolder(at: regularFile.path, presentsError: true)
+
+        XCTAssertEqual(confirmCount, 0)
+        XCTAssertEqual(presented.count, 2)
+        XCTAssertEqual(presented[0].0, .invalidRootFolder(URL(fileURLWithPath: missing.path, isDirectory: true)))
+        XCTAssertEqual(presented[0].1, "无法打开文件夹")
+        XCTAssertEqual(presented[1].0, .invalidRootFolder(URL(fileURLWithPath: regularFile.path, isDirectory: true)))
+        XCTAssertEqual(presented[1].1, "无法打开文件夹")
+        XCTAssertEqual(model.roots.map(\.url), [first, second])
+        XCTAssertFalse(model.recentFolders.paths.contains(missing.path))
+        XCTAssertFalse(model.recentFolders.paths.contains(regularFile.path))
+    }
+
     private func makeModel(paths: [String]) -> WorkspaceModel {
         WorkspaceModel(recentFoldersStore: makeStore(paths: paths))
     }

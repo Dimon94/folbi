@@ -61,6 +61,7 @@ struct FolderTreeView: NSViewRepresentable {
         outlineView.action = #selector(Coordinator.handleClick)
         outlineView.doubleAction = #selector(Coordinator.handleDoubleClick)
         outlineView.contextMenuProvider = context.coordinator.contextMenu(for:)
+        outlineView.emptyAreaContextMenuProvider = context.coordinator.emptyAreaContextMenu
         outlineView.onReturnKey = { [weak coordinator = context.coordinator] in
             Task { @MainActor in
                 coordinator?.beginInlineRenameForSelectedItem()
@@ -358,6 +359,22 @@ struct FolderTreeView: NSViewRepresentable {
             return menu
         }
 
+        func emptyAreaContextMenu() -> NSMenu {
+            let menu = NSMenu()
+            let item = NSMenuItem(
+                title: "添加文件夹到侧边栏…",
+                action: #selector(addRootFolder(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            menu.addItem(item)
+            return menu
+        }
+
+        @MainActor @objc private func addRootFolder(_ sender: NSMenuItem) {
+            model.chooseFolderToAdd()
+        }
+
         @MainActor func beginInlineRenameForSelectedItem() {
             guard let outlineView,
                   let selectedURL = model.treeSelectionURL,
@@ -609,13 +626,16 @@ struct FolderTreeView: NSViewRepresentable {
 
 private final class ContextOutlineView: NSOutlineView {
     var contextMenuProvider: ((FileNode) -> NSMenu)?
+    var emptyAreaContextMenuProvider: (() -> NSMenu)?
     var onReturnKey: (() -> Void)?
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         let clickedRow = row(at: point)
-        guard clickedRow >= 0, let node = item(atRow: clickedRow) as? FileNode else { return nil }
-        return contextMenuProvider?(node)
+        if clickedRow >= 0, let node = item(atRow: clickedRow) as? FileNode {
+            return contextMenuProvider?(node)
+        }
+        return emptyAreaContextMenuProvider?()
     }
 
     override func keyDown(with event: NSEvent) {

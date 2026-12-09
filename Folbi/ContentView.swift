@@ -55,10 +55,18 @@ struct ContentView: View {
                 if model.roots.isEmpty {
                     EmptySidebar(model: model)
                 } else {
-                    FolderTreeView(model: model) {
-                        detailMode.exitHistory()
+                    VStack(spacing: 0) {
+                        FolderTreeView(model: model) {
+                            detailMode.exitHistory()
+                        }
+                            .accessibilityLabel("文件树")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        Divider()
+                            .overlay(surfaceTheme.divider)
+
+                        SidebarFooter(model: model)
                     }
-                    .accessibilityLabel("文件树")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -373,6 +381,37 @@ private struct EmptySidebar: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 420)
+    }
+}
+
+private struct SidebarFooter: View {
+    @ObservedObject var model: WorkspaceModel
+    @Environment(\.appearanceMode) private var appearanceMode
+
+    var body: some View {
+        Button {
+            model.chooseFolderToAdd()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                Text("添加文件夹…")
+                    .font(.caption)
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                Spacer()
+                Text("⌘⇧O")
+                    .font(.caption2)
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
+        .help("添加文件夹到侧边栏（⌘⇧O）")
+        .accessibilityLabel("添加文件夹到侧边栏")
     }
 }
 
