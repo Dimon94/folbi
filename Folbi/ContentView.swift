@@ -98,6 +98,22 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+            .overlay(alignment: .bottom) {
+                if let trashRecord = model.pendingTrashUndo {
+                    TrashUndoBanner(
+                        itemName: trashRecord.itemName,
+                        usesBrandSkin: appearanceMode.usesBrandSkin
+                    ) {
+                        Task {
+                            _ = await model.undoTrash(trashRecord)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, model.documentURL != nil ? 38 : 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: model.pendingTrashUndo?.id)
         }
         .navigationSplitViewStyle(.balanced)
         .background(appearanceMode.usesBrandSkin ? BrandPalette.window : Color.clear)
@@ -206,6 +222,47 @@ struct ContentView: View {
             gitHistory.enterHistory()
             historyModel = gitHistory
         }
+    }
+}
+
+private struct TrashUndoBanner: View {
+    let itemName: String
+    let usesBrandSkin: Bool
+    let onUndo: () -> Void
+
+    var body: some View {
+        HStack(spacing: 18) {
+            Text("已将“\(itemName)”移到废纸篓")
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+            Button("撤销", action: onUndo)
+                .buttonStyle(.plain)
+                .fontWeight(.medium)
+                .foregroundStyle(usesBrandSkin ? BrandPalette.primaryAction : Color.accentColor)
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background {
+            if usesBrandSkin {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(BrandPalette.surface)
+            } else {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(.regularMaterial)
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor),
+                    lineWidth: 1
+                )
+        }
+        .shadow(color: Color.black.opacity(usesBrandSkin ? 0.08 : 0.14), radius: 10, x: 0, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("已将“\(itemName)”移到废纸篓")
     }
 }
 

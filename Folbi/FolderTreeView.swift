@@ -1,6 +1,24 @@
 import AppKit
 import SwiftUI
 
+extension Notification.Name {
+    static let beginInlineRename = Notification.Name("FolbiBeginInlineRename")
+}
+
+enum InlineRenameSelection {
+    static func selectedRange(for name: String, isDirectory: Bool) -> NSRange {
+        let nsName = name as NSString
+        guard !isDirectory else {
+            return NSRange(location: 0, length: nsName.length)
+        }
+        let dotRange = nsName.range(of: ".", options: .backwards)
+        if dotRange.location != NSNotFound, dotRange.location > 0 {
+            return NSRange(location: 0, length: dotRange.location)
+        }
+        return NSRange(location: 0, length: nsName.length)
+    }
+}
+
 // 文件树图标三态（spec #25 §6）：文件夹 folder / 图片 photo / 其他文件 doc。
 // 图片按扩展名粗判、小写不敏感，仅作显示提示，不做内容嗅探；打开判定仍按 spec §2。
 // 已知并接受的不一致：无扩展名图片显示 doc。
@@ -37,6 +55,13 @@ struct FolderTreeView: NSViewRepresentable {
         outlineView.target = context.coordinator
         outlineView.doubleAction = #selector(Coordinator.handleDoubleClick)
         outlineView.contextMenuProvider = context.coordinator.contextMenu(for:)
+        outlineView.onReturnKey = { [weak coordinator = context.coordinator] in
+            coordinator?.beginInlineRenameForSelection()
+        }
+        outlineView.onTrashKey = { [weak coordinator = context.coordinator] in
+            coordinator?.trashSelection()
+        }
+        outlineView.sidebarUndoManager = model.sidebarUndoManager
         outlineView.backgroundColor = appearanceMode.usesBrandSkin
             ? NSColor(BrandPalette.layeredSurface)
             : .controlBackgroundColor
@@ -58,9 +83,12 @@ struct FolderTreeView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.model = model
-        (scrollView.documentView as? NSOutlineView)?.backgroundColor = appearanceMode.usesBrandSkin
-            ? NSColor(BrandPalette.layeredSurface)
-            : .controlBackgroundColor
+        if let outlineView = scrollView.documentView as? ContextOutlineView {
+            outlineView.sidebarUndoManager = model.sidebarUndoManager
+            outlineView.backgroundColor = appearanceMode.usesBrandSkin
+                ? NSColor(BrandPalette.layeredSurface)
+                : .controlBackgroundColor
+        }
         context.coordinator.update(
             roots: model.roots,
             revision: model.treeRevision,
@@ -69,7 +97,7 @@ struct FolderTreeView: NSViewRepresentable {
         )
     }
 
-    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTextFieldDelegate {
         var model: WorkspaceModel
         weak var outlineView: NSOutlineView?
         private var roots: [FileNode] = []
@@ -77,12 +105,36 @@ struct FolderTreeView: NSViewRepresentable {
         private var isSynchronizingSelection = false
         private var usesBrandSkin = false
         private var selectionTask: Task<Void, Never>?
+        private var editingNode: FileNode?
+        private var isCancelingInlineRename = false
+        private var deferredUpdate: (roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool)?
+        private var renameObserver: NSObjectProtocol?
 
         init(model: WorkspaceModel) {
             self.model = model
+            super.init()
+            renameObserver = NotificationCenter.default.addObserver(
+                forName: .beginInlineRename,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.beginInlineRenameForSelection()
+                }
+            }
+        }
+
+        deinit {
+            if let renameObserver {
+                NotificationCenter.default.removeObserver(renameObserver)
+            }
         }
 
         func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
+            if editingNode != nil {
+                deferredUpdate = (roots, revision, selectedURL, usesBrandSkin)
+                return
+            }
             let rootsChanged = roots != self.roots
             if rootsChanged || revision != lastRevision || usesBrandSkin != self.usesBrandSkin {
                 self.roots = roots
@@ -182,6 +234,14 @@ struct FolderTreeView: NSViewRepresentable {
             let menu = NSMenu()
             menu.addItem(menuItem("新建文件…", action: #selector(createFile(_:)), node: node))
             menu.addItem(menuItem("新建文件夹…", action: #selector(createFolder(_:)), node: node))
+            if !roots.contains(node) {
+                menu.addItem(.separator())
+                menu.addItem(menuItem("重命名", action: #selector(renameItem(_:)), node: node))
+                let trashMenuItem = menuItem("移到废纸篓", action: #selector(trashItem(_:)), node: node)
+                trashMenuItem.keyEquivalent = "\u{8}"
+                trashMenuItem.keyEquivalentModifierMask = .command
+                menu.addItem(trashMenuItem)
+            }
             menu.addItem(.separator())
             menu.addItem(menuItem("复制绝对路径", action: #selector(copyAbsolutePath(_:)), node: node))
             menu.addItem(menuItem("复制相对路径", action: #selector(copyRelativePath(_:)), node: node))
@@ -191,6 +251,135 @@ struct FolderTreeView: NSViewRepresentable {
                 menu.addItem(menuItem("从侧边栏移除", action: #selector(removeRootFolder(_:)), node: node))
             }
             return menu
+        }
+
+        @MainActor func beginInlineRenameForSelection() {
+            guard let outlineView else { return }
+            let targetNode: FileNode?
+            if outlineView.selectedRow >= 0,
+               let selected = outlineView.item(atRow: outlineView.selectedRow) as? FileNode {
+                targetNode = selected
+            } else if let selectedURL = model.treeSelectionURL {
+                let row = (0..<outlineView.numberOfRows).first { row in
+                    (outlineView.item(atRow: row) as? FileNode)?.url == selectedURL
+                }
+                targetNode = row.flatMap { outlineView.item(atRow: $0) as? FileNode }
+            } else {
+                targetNode = nil
+            }
+            guard let node = targetNode, !roots.contains(node) else { return }
+            beginInlineRename(for: node)
+        }
+
+        @MainActor func trashSelection() {
+            guard let outlineView,
+                  outlineView.selectedRow >= 0,
+                  let node = outlineView.item(atRow: outlineView.selectedRow) as? FileNode,
+                  !roots.contains(node) else { return }
+            let url = node.url
+            Task {
+                _ = await model.trashItem(at: url)
+            }
+        }
+
+        @MainActor private func beginInlineRename(for node: FileNode) {
+            guard !roots.contains(node),
+                  let outlineView else { return }
+            let row = outlineView.row(forItem: node)
+            guard row >= 0 else { return }
+            outlineView.scrollRowToVisible(row)
+            guard let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView,
+                  let textField = cell.textField else { return }
+
+            editingNode = node
+            isCancelingInlineRename = false
+            textField.delegate = self
+            textField.isEditable = true
+            textField.isSelectable = true
+            textField.isBezeled = true
+            textField.drawsBackground = true
+            outlineView.window?.makeFirstResponder(textField)
+            if let editor = outlineView.window?.fieldEditor(false, for: textField) {
+                editor.selectedRange = InlineRenameSelection.selectedRange(
+                    for: node.name,
+                    isDirectory: node.isDirectory
+                )
+            }
+        }
+
+        @MainActor @objc private func renameItem(_ sender: NSMenuItem) {
+            if let node = sender.representedObject as? FileNode {
+                beginInlineRename(for: node)
+            }
+        }
+
+        @MainActor @objc private func trashItem(_ sender: NSMenuItem) {
+            if let node = sender.representedObject as? FileNode, !roots.contains(node) {
+                let url = node.url
+                Task {
+                    _ = await model.trashItem(at: url)
+                }
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                isCancelingInlineRename = true
+                if let node = editingNode {
+                    control.stringValue = node.name
+                }
+                outlineView?.window?.makeFirstResponder(outlineView)
+                return true
+            }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                outlineView?.window?.makeFirstResponder(outlineView)
+                return true
+            }
+            return false
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard let textField = obj.object as? NSTextField,
+                  let node = editingNode else { return }
+            let newName = textField.stringValue
+            let canceled = isCancelingInlineRename
+            isCancelingInlineRename = false
+            finishInlineRenameUI(textField: textField)
+            if canceled || newName == node.name {
+                textField.stringValue = node.name
+                applyDeferredUpdateIfNeeded()
+                return
+            }
+            let originalURL = node.url
+            let originalName = node.name
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let renamed = await self.model.renameItem(at: originalURL, to: newName)
+                if !renamed {
+                    textField.stringValue = originalName
+                }
+                self.applyDeferredUpdateIfNeeded()
+            }
+        }
+
+        private func finishInlineRenameUI(textField: NSTextField) {
+            editingNode = nil
+            textField.delegate = nil
+            textField.isEditable = false
+            textField.isSelectable = false
+            textField.isBezeled = false
+            textField.drawsBackground = false
+        }
+
+        private func applyDeferredUpdateIfNeeded() {
+            guard editingNode == nil, let pending = deferredUpdate else { return }
+            deferredUpdate = nil
+            update(
+                roots: pending.roots,
+                revision: pending.revision,
+                selectedURL: pending.selectedURL,
+                usesBrandSkin: pending.usesBrandSkin
+            )
         }
 
         @MainActor @objc private func removeRootFolder(_ sender: NSMenuItem) {
@@ -280,6 +469,52 @@ struct FolderTreeView: NSViewRepresentable {
 
 private final class ContextOutlineView: NSOutlineView {
     var contextMenuProvider: ((FileNode) -> NSMenu)?
+    var onReturnKey: (@MainActor () -> Void)?
+    var onTrashKey: (@MainActor () -> Void)?
+    weak var sidebarUndoManager: UndoManager?
+
+    override var undoManager: UndoManager? {
+        sidebarUndoManager
+    }
+
+    @objc func undo(_ sender: Any?) {
+        sidebarUndoManager?.undo()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        sidebarUndoManager?.redo()
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(undo(_:)) {
+            return sidebarUndoManager?.canUndo == true
+        }
+        if item.action == #selector(redo(_:)) {
+            return sidebarUndoManager?.canRedo == true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers.isEmpty && (event.keyCode == 36 || event.keyCode == 76),
+           let onReturnKey {
+            onReturnKey()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers == .command && event.keyCode == 51,
+           window?.firstResponder === self,
+           let onTrashKey {
+            onTrashKey()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)

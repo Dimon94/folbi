@@ -13,6 +13,8 @@ enum FolbiError: Error, Equatable, LocalizedError {
     case missingFolder(URL)
     case notRegularFile
     case notUTF8
+    case restorePathOccupied(URL)
+    case trashedItemMissing(String)
 
     var errorDescription: String? {
         switch self {
@@ -32,6 +34,10 @@ enum FolbiError: Error, Equatable, LocalizedError {
             return "首版只支持普通文本文件。"
         case .notUTF8:
             return "文件不是 UTF-8 文本，首版无法打开。"
+        case .restorePathOccupied(let url):
+            return "原路径“\(url.lastPathComponent)”已被占用，无法恢复。"
+        case .trashedItemMissing(let name):
+            return "废纸篓中已找不到“\(name)”，可能已被清倒或移走。"
         }
     }
 }
@@ -193,6 +199,18 @@ final class FileNode: NSObject {
     }
 }
 
+struct TrashedItemRecord: Equatable, Identifiable {
+    let id: UUID
+    let originalURL: URL
+    let trashedURL: URL
+    let rootURL: URL
+    let isDirectory: Bool
+    let itemName: String
+    let hadDirtyDocument: Bool
+    let restoredDocumentURL: URL?
+    let restoredText: String?
+}
+
 @MainActor
 final class WorkspaceModel: ObservableObject {
     static let shared = WorkspaceModel()
@@ -211,6 +229,7 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
     @Published private(set) var automaticSaveError: String?
+    @Published private(set) var pendingTrashUndo: TrashedItemRecord?
     @Published var selectedTheme = EditorThemeName.default
     @Published var text = "" {
         didSet {
@@ -233,11 +252,20 @@ final class WorkspaceModel: ObservableObject {
         inFlightWriteTask != nil
     }
 
+    var canModifySelectedTreeItem: Bool {
+        guard let selectedURL = treeSelectionURL else { return false }
+        return root(containing: selectedURL) != nil && !isRootFolder(selectedURL)
+    }
+
+    let sidebarUndoManager = UndoManager()
+
     private var savedText = ""
     private var fingerprint: FileFingerprint?
     private var pendingAutomaticSave: Task<Void, Never>?
     private var inFlightWriteTask: Task<Void, Never>?
     private var pendingLoadTask: Task<DocumentLoadResult, Error>?
+    private var trashUndoDismissTask: Task<Void, Never>?
+    private var consumedTrashUndoIDs: Set<UUID> = []
     private var loadGeneration: UInt64 = 0
     private var treeRefreshGeneration: UInt64 = 0
     private var activeTreeRefreshTask: Task<Void, Never>?
@@ -247,6 +275,8 @@ final class WorkspaceModel: ObservableObject {
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
+    private let trashItemHandler: (URL) throws -> URL?
+    private let trashUndoDuration: Duration
     private let watcher = FSEventsWatcher()
 
     init(
@@ -255,7 +285,13 @@ final class WorkspaceModel: ObservableObject {
         directoryScanDelay: Duration? = nil,
         directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
             try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
-        }
+        },
+        trashItemHandler: @escaping (URL) throws -> URL? = { url in
+            var resultingURL: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+            return resultingURL as URL?
+        },
+        trashUndoDuration: Duration = .seconds(5)
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
@@ -263,6 +299,8 @@ final class WorkspaceModel: ObservableObject {
             testDelay: directoryScanDelay,
             readEntries: directoryEntryReader
         )
+        self.trashItemHandler = trashItemHandler
+        self.trashUndoDuration = trashUndoDuration
         recentFolders = recentFoldersStore.load()
     }
 
@@ -299,6 +337,8 @@ final class WorkspaceModel: ObservableObject {
         }
 
         let root = FileNode(url: url, isDirectory: true)
+        clearPendingTrashUndo()
+        sidebarUndoManager.removeAllActions()
         replaceRoots(with: [root])
         treeSelectionURL = root.url
         resetContent()
@@ -354,6 +394,10 @@ final class WorkspaceModel: ObservableObject {
         }
 
         guard let rootIndex = roots.firstIndex(where: { $0.url == rootURL }) else { return false }
+        if pendingTrashUndo?.rootURL == rootURL {
+            clearPendingTrashUndo()
+        }
+        sidebarUndoManager.removeAllActions()
         if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
             treeSelectionURL = nil
         }
@@ -361,6 +405,11 @@ final class WorkspaceModel: ObservableObject {
         remainingRoots.remove(at: rootIndex)
         replaceRoots(with: remainingRoots)
         return true
+    }
+
+    func isRootFolder(_ url: URL) -> Bool {
+        let target = url.standardizedFileURL
+        return roots.contains { $0.url == target }
     }
 
     func root(containing url: URL) -> FileNode? {
@@ -630,6 +679,290 @@ final class WorkspaceModel: ObservableObject {
             _ = close(fd)
         }
         return newURL
+    }
+
+    @discardableResult
+    func renameItem(
+        at url: URL,
+        to newName: String,
+        presentsError: Bool = true,
+        registerUndo: Bool = true
+    ) async -> Bool {
+        let oldURL = url.standardizedFileURL
+        if let contentURL = currentContent?.url, Self.isSameOrDescendant(contentURL, of: oldURL) {
+            cancelAutomaticSave()
+            if let activeWrite = inFlightWriteTask {
+                await activeWrite.value
+            }
+        }
+        return performRenameNow(
+            from: oldURL,
+            to: newName,
+            presentsError: presentsError,
+            registerUndo: registerUndo
+        )
+    }
+
+    @discardableResult
+    func trashItem(
+        at url: URL,
+        presentsError: Bool = true,
+        registerUndo: Bool = true
+    ) async -> Bool {
+        let targetURL = url.standardizedFileURL
+        guard !isRootFolder(targetURL), let root = root(containing: targetURL) else { return false }
+
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir)
+        let isDirectory = exists && isDir.boolValue
+
+        let affectsCurrentContent = currentContent.map { Self.isSameOrDescendant($0.url, of: targetURL) } ?? false
+        if affectsCurrentContent {
+            cancelAutomaticSave()
+            if let activeWrite = inFlightWriteTask {
+                await activeWrite.value
+            }
+        }
+
+        let capturedDirty = affectsCurrentContent && isDirty
+        let capturedDocumentURL = affectsCurrentContent ? documentURL : nil
+        let capturedText = capturedDirty ? text : nil
+
+        do {
+            let resultingURL = try trashItemHandler(targetURL)
+            if affectsCurrentContent {
+                resetContent()
+            }
+
+            let parentURL = targetURL.deletingLastPathComponent().standardizedFileURL
+            if let selected = treeSelectionURL, Self.isSameOrDescendant(selected, of: targetURL) {
+                treeSelectionURL = parentURL
+            }
+            root.loadedNode(at: parentURL)?.invalidateChildren()
+            treeRevision += 1
+
+            if let trashedURL = resultingURL?.standardizedFileURL {
+                let record = TrashedItemRecord(
+                    id: UUID(),
+                    originalURL: targetURL,
+                    trashedURL: trashedURL,
+                    rootURL: root.url,
+                    isDirectory: isDirectory,
+                    itemName: targetURL.lastPathComponent,
+                    hadDirtyDocument: capturedDirty,
+                    restoredDocumentURL: capturedDocumentURL,
+                    restoredText: capturedText
+                )
+                showTrashUndoBanner(for: record)
+                if registerUndo {
+                    sidebarUndoManager.registerUndo(withTarget: self) { target in
+                        MainActor.assumeIsolated {
+                            guard !target.consumedTrashUndoIDs.contains(record.id) else { return }
+                            if let restored = target.restoreTrashedItemNow(record, presentsError: presentsError) {
+                                Task { @MainActor in
+                                    await target.reopenRestoredDocumentIfNeeded(restored)
+                                }
+                            }
+                        }
+                    }
+                    sidebarUndoManager.setActionName("移到废纸篓")
+                }
+            }
+            return true
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法移到废纸篓")
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func undoTrash(_ record: TrashedItemRecord? = nil, presentsError: Bool = true) async -> Bool {
+        guard let targetRecord = record ?? pendingTrashUndo else { return false }
+        guard let restored = restoreTrashedItemNow(targetRecord, presentsError: presentsError) else {
+            return false
+        }
+        await reopenRestoredDocumentIfNeeded(restored)
+        return true
+    }
+
+    func clearPendingTrashUndo() {
+        trashUndoDismissTask?.cancel()
+        trashUndoDismissTask = nil
+        pendingTrashUndo = nil
+    }
+
+    @discardableResult
+    private func performRenameNow(
+        from oldURL: URL,
+        to newName: String,
+        presentsError: Bool,
+        registerUndo: Bool
+    ) -> Bool {
+        guard !isRootFolder(oldURL), let root = root(containing: oldURL) else { return false }
+
+        do {
+            try DocumentIO.validateNewItemName(newName)
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: oldURL.path, isDirectory: &isDir)
+            let isDirectory = exists && isDir.boolValue
+            let parentURL = oldURL.deletingLastPathComponent().standardizedFileURL
+            let newURL = parentURL.appendingPathComponent(newName, isDirectory: isDirectory).standardizedFileURL
+
+            if oldURL.lastPathComponent == newName {
+                return true
+            }
+
+            let isCaseOnlyChange = oldURL.path.caseInsensitiveCompare(newURL.path) == .orderedSame
+            if !isCaseOnlyChange {
+                var info = stat()
+                if lstat(newURL.path, &info) == 0 {
+                    throw FolbiError.itemAlreadyExists
+                }
+            }
+
+            if let contentURL = currentContent?.url, Self.isSameOrDescendant(contentURL, of: oldURL) {
+                cancelAutomaticSave()
+            }
+
+            try FileManager.default.moveItem(at: oldURL, to: newURL)
+
+            if let content = currentContent,
+               let updatedContentURL = Self.rebasedURL(content.url, from: oldURL, to: newURL) {
+                switch content {
+                case .document:
+                    if case .document = WorkspaceContent(fileURL: updatedContentURL) {
+                        currentContent = .document(updatedContentURL)
+                        fingerprint = try? FileFingerprint(url: updatedContentURL)
+                        hasExternalConflict = false
+                        automaticSaveError = nil
+                        if isDirty {
+                            scheduleAutomaticSave()
+                        }
+                    } else if isDirty {
+                        currentContent = .document(updatedContentURL)
+                        fingerprint = try? FileFingerprint(url: updatedContentURL)
+                        hasExternalConflict = false
+                        automaticSaveError = nil
+                        scheduleAutomaticSave()
+                    } else {
+                        resetContent(to: WorkspaceContent(fileURL: updatedContentURL))
+                    }
+                case .image, .readOnlyPreview:
+                    currentContent = WorkspaceContent(fileURL: updatedContentURL)
+                }
+            }
+
+            if let selected = treeSelectionURL,
+               let updatedSelection = Self.rebasedURL(selected, from: oldURL, to: newURL) {
+                treeSelectionURL = updatedSelection
+            }
+
+            root.loadedNode(at: parentURL)?.invalidateChildren()
+            treeRevision += 1
+
+            if registerUndo {
+                let previousName = oldURL.lastPathComponent
+                sidebarUndoManager.registerUndo(withTarget: self) { target in
+                    MainActor.assumeIsolated {
+                        if !target.hasActiveWrite {
+                            _ = target.performRenameNow(
+                                from: newURL,
+                                to: previousName,
+                                presentsError: presentsError,
+                                registerUndo: true
+                            )
+                        } else {
+                            Task { @MainActor in
+                                _ = await target.renameItem(
+                                    at: newURL,
+                                    to: previousName,
+                                    presentsError: presentsError,
+                                    registerUndo: true
+                                )
+                            }
+                        }
+                    }
+                }
+                sidebarUndoManager.setActionName("重命名")
+            }
+            return true
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法重命名")
+            }
+            return false
+        }
+    }
+
+    private func showTrashUndoBanner(for record: TrashedItemRecord) {
+        clearPendingTrashUndo()
+        pendingTrashUndo = record
+        let recordID = record.id
+        let duration = trashUndoDuration
+        trashUndoDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled, let self else { return }
+            if self.pendingTrashUndo?.id == recordID {
+                self.clearPendingTrashUndo()
+            }
+        }
+    }
+
+    private func restoreTrashedItemNow(_ record: TrashedItemRecord, presentsError: Bool) -> TrashedItemRecord? {
+        if pendingTrashUndo?.id == record.id {
+            clearPendingTrashUndo()
+        }
+        guard consumedTrashUndoIDs.insert(record.id).inserted else { return nil }
+
+        let parentURL = record.originalURL.deletingLastPathComponent().standardizedFileURL
+        do {
+            var destinationInfo = stat()
+            if lstat(record.originalURL.path, &destinationInfo) == 0 {
+                throw FolbiError.restorePathOccupied(record.originalURL)
+            }
+            guard Self.isExistingDirectory(parentURL) else {
+                throw FolbiError.missingFolder(parentURL)
+            }
+            var trashedInfo = stat()
+            guard lstat(record.trashedURL.path, &trashedInfo) == 0 else {
+                throw FolbiError.trashedItemMissing(record.itemName)
+            }
+
+            try FileManager.default.moveItem(at: record.trashedURL, to: record.originalURL)
+            root(containing: record.originalURL)?.loadedNode(at: parentURL)?.invalidateChildren()
+            treeRevision += 1
+            treeSelectionURL = record.originalURL
+            return record
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法撤销移到废纸篓")
+            }
+            return nil
+        }
+    }
+
+    private func reopenRestoredDocumentIfNeeded(_ record: TrashedItemRecord) async {
+        guard !record.isDirectory, record.restoredDocumentURL == record.originalURL else { return }
+        let opened = await openFile(at: record.originalURL)
+        if opened, record.hadDirtyDocument, let restoredText = record.restoredText, documentURL == record.originalURL {
+            text = restoredText
+        }
+    }
+
+    private static func isSameOrDescendant(_ url: URL, of ancestor: URL) -> Bool {
+        url.standardizedFileURL.pathComponents.starts(with: ancestor.standardizedFileURL.pathComponents)
+    }
+
+    private static func rebasedURL(_ url: URL, from oldBase: URL, to newBase: URL) -> URL? {
+        let targetComponents = url.standardizedFileURL.pathComponents
+        let oldComponents = oldBase.standardizedFileURL.pathComponents
+        guard targetComponents.starts(with: oldComponents) else { return nil }
+        let suffix = targetComponents.dropFirst(oldComponents.count)
+        return suffix.reduce(newBase.standardizedFileURL) { current, component in
+            current.appendingPathComponent(component)
+        }.standardizedFileURL
     }
 
     private nonisolated static func posixError(_ code: Int32) -> Error {
