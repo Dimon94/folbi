@@ -95,7 +95,7 @@ private struct FolbiCommands: Commands {
         }
 
         CommandGroup(replacing: .newItem) {
-            Button("打开文件夹…") {
+            Button(model.roots.isEmpty ? "打开文件夹…" : "替换根文件夹…") {
                 model.chooseFolder()
             }
             .keyboardShortcut("o", modifiers: .command)
