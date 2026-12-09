@@ -111,7 +111,7 @@ final class FileNode: NSObject {
         guard isDirectory else { return [] }
         if let children { return children }
 
-        let loaded = try DirectoryScanner.readEntries(of: url, fileManager: fileManager).map {
+        let loaded = try Self.readEntrySnapshots(of: url, fileManager: fileManager).map {
             FileNode(url: $0.url, isDirectory: $0.isDirectory)
         }
         children = loaded
@@ -162,6 +162,23 @@ final class FileNode: NSObject {
             node = child
         }
         return node
+    }
+    static func readEntrySnapshots(of url: URL, fileManager: FileManager = .default) throws -> [DirectoryEntrySnapshot] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        let urls = try fileManager.contentsOfDirectory(
+            at: url,
+            includingPropertiesForKeys: keys,
+            options: []
+        )
+        return try urls.map { childURL in
+            let values = try childURL.resourceValues(forKeys: Set(keys))
+            let followsAsDirectory = values.isDirectory == true && values.isSymbolicLink != true
+            return DirectoryEntrySnapshot(url: childURL, isDirectory: followsAsDirectory)
+        }
+        .sorted { lhs, rhs in
+            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
     }
 }
 
@@ -228,11 +245,18 @@ final class WorkspaceModel: ObservableObject {
         recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
         documentIODelay: Duration? = nil,
         directoryScanDelay: Duration? = nil,
-        onDirectoryScan: (@Sendable (URL, Bool) -> Void)? = nil
+        onDirectoryScan: (@Sendable (URL, Bool) -> Void)? = nil,
+        directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
+            try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
+        }
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
-        self.directoryScanner = DirectoryScanner(testDelay: directoryScanDelay, onScan: onDirectoryScan)
+        self.directoryScanner = DirectoryScanner(
+            testDelay: directoryScanDelay,
+            onScan: onDirectoryScan,
+            readEntries: directoryEntryReader
+        )
         recentFolders = recentFoldersStore.load()
     }
 
@@ -346,6 +370,7 @@ final class WorkspaceModel: ObservableObject {
     private func refreshGitHistory(previousRootURL: URL?) {
         let rootURL = activeRootURL(for: treeSelectionURL)
         guard rootURL != previousRootURL else { return }
+        gitHistory?.cancelPendingTasks()
         gitHistory = rootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
     }
 
@@ -367,8 +392,10 @@ final class WorkspaceModel: ObservableObject {
         treeRevision += 1
         let watchedURLs = rootURLs.map { $0.resolvingSymlinksInPath() }
         watchedRootURLs = watchedURLs
+        let generation = rootGeneration
         watcher.start(rootURLs: watchedURLs) { [weak self] changes in
-            self?.handleFileSystemChange(changes)
+            guard let self, self.rootGeneration == generation else { return }
+            self.handleFileSystemChange(changes, watchedURLs: watchedURLs)
         }
     }
 
@@ -867,18 +894,24 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    func waitForTreeRefreshIdle() async {
+        while let task = activeTreeRefreshTask {
+            await task.value
+        }
+    }
+
     var hasActiveTreeRefresh: Bool {
         activeTreeRefreshTask != nil || pendingDirectoryChanges != nil
     }
 
-    func handleFileSystemChange(_ changes: DirectoryChanges) {
+    func handleFileSystemChange(_ changes: DirectoryChanges, watchedURLs: [URL]? = nil) {
         fileSystemChangeGeneration &+= 1
         if let documentURL {
             Task { [weak self] in
                 await self?.reconcileExternalDocumentChange(at: documentURL)
             }
         }
-        enqueueTreeRefresh(changes)
+        enqueueTreeRefresh(changes, watchedURLs: watchedURLs)
     }
 
     private func reconcileExternalDocumentChange(at url: URL) async {
@@ -902,11 +935,15 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    private func enqueueTreeRefresh(_ changes: DirectoryChanges) {
+    private func enqueueTreeRefresh(_ changes: DirectoryChanges, watchedURLs: [URL]? = nil) {
+        guard !roots.isEmpty else { return }
         if let pending = pendingDirectoryChanges {
             pendingDirectoryChanges = pending.merged(with: changes)
         } else {
             pendingDirectoryChanges = changes
+        }
+        if let watchedURLs {
+            watchedRootURLs = watchedURLs
         }
 
         guard activeTreeRefreshTask == nil else { return }
@@ -1067,36 +1104,23 @@ private struct WatchedLoadedRoot: Sendable {
 private actor DirectoryScanner {
     private let testDelay: Duration?
     private let onScan: (@Sendable (URL, Bool) -> Void)?
+    private let readEntries: @Sendable (URL) throws -> [DirectoryEntrySnapshot]
 
     init(
         testDelay: Duration? = nil,
-        onScan: (@Sendable (URL, Bool) -> Void)? = nil
+        onScan: (@Sendable (URL, Bool) -> Void)? = nil,
+        readEntries: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
+            try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
+        }
     ) {
         self.testDelay = testDelay
         self.onScan = onScan
+        self.readEntries = readEntries
     }
 
-    static func readEntries(
-        of url: URL,
-        fileManager: FileManager = .default,
-        onScan: (@Sendable (URL, Bool) -> Void)? = nil
-    ) throws -> [DirectoryEntrySnapshot] {
+    private func readDirectory(at url: URL) throws -> [DirectoryEntrySnapshot] {
         onScan?(url, Thread.isMainThread)
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        let urls = try fileManager.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: keys,
-            options: []
-        )
-        return try urls.map { childURL in
-            let values = try childURL.resourceValues(forKeys: Set(keys))
-            let followsAsDirectory = values.isDirectory == true && values.isSymbolicLink != true
-            return DirectoryEntrySnapshot(url: childURL, isDirectory: followsAsDirectory)
-        }
-        .sorted { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
-            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
+        return try readEntries(url)
     }
 
     func loadEntries(of url: URL) async throws -> [DirectoryEntrySnapshot] {
@@ -1104,7 +1128,9 @@ private actor DirectoryScanner {
             try await Task.sleep(for: testDelay)
         }
         try Task.checkCancellation()
-        return try Self.readEntries(of: url, onScan: onScan)
+        return try autoreleasepool {
+            try readDirectory(at: url)
+        }
     }
 
     func scanChanges(
@@ -1116,37 +1142,39 @@ private actor DirectoryScanner {
         }
         guard !Task.isCancelled else { return [:] }
 
-        var targets: [URL: (LoadedDirectorySnapshot, DirectoryChanges.Scope)] = [:]
-        switch changes {
-        case .allRoots:
-            for watchedRoot in watchedRoots {
-                targets[watchedRoot.snapshot.url] = (watchedRoot.snapshot, .subtree)
-            }
-        case .directories(let directories):
-            let rootsWithPaths = watchedRoots.map { ($0.snapshot, $0.watchedURL.pathComponents) }
-            for (path, scope) in directories {
-                if Task.isCancelled { return [:] }
-                let components = URL(fileURLWithPath: path, isDirectory: true)
-                    .resolvingSymlinksInPath().pathComponents
-                for (rootSnapshot, rootPath) in rootsWithPaths {
-                    if components.starts(with: rootPath),
-                       let target = rootSnapshot.loadedNode(relativePath: components.dropFirst(rootPath.count)) {
-                        let mergedScope: DirectoryChanges.Scope =
-                            targets[target.url]?.1 == .subtree ? .subtree : scope
-                        targets[target.url] = (target, mergedScope)
-                    } else if scope == .subtree, rootPath.starts(with: components) {
-                        targets[rootSnapshot.url] = (rootSnapshot, .subtree)
+        return autoreleasepool {
+            var targets: [URL: (LoadedDirectorySnapshot, DirectoryChanges.Scope)] = [:]
+            switch changes {
+            case .allRoots:
+                for watchedRoot in watchedRoots {
+                    targets[watchedRoot.snapshot.url] = (watchedRoot.snapshot, .subtree)
+                }
+            case .directories(let directories):
+                let rootsWithPaths = watchedRoots.map { ($0.snapshot, $0.watchedURL.pathComponents) }
+                for (path, scope) in directories {
+                    if Task.isCancelled { return [:] }
+                    let components = URL(fileURLWithPath: path, isDirectory: true)
+                        .resolvingSymlinksInPath().pathComponents
+                    for (rootSnapshot, rootPath) in rootsWithPaths {
+                        if components.starts(with: rootPath),
+                           let target = rootSnapshot.loadedNode(relativePath: components.dropFirst(rootPath.count)) {
+                            let mergedScope: DirectoryChanges.Scope =
+                                targets[target.url]?.1 == .subtree ? .subtree : scope
+                            targets[target.url] = (target, mergedScope)
+                        } else if scope == .subtree, rootPath.starts(with: components) {
+                            targets[rootSnapshot.url] = (rootSnapshot, .subtree)
+                        }
                     }
                 }
             }
-        }
 
-        var scanned: [URL: [DirectoryEntrySnapshot]] = [:]
-        for (_, (snapshot, scope)) in targets {
-            if Task.isCancelled { return [:] }
-            scanSnapshot(snapshot, recursively: scope == .subtree, into: &scanned)
+            var scanned: [URL: [DirectoryEntrySnapshot]] = [:]
+            for (_, (snapshot, scope)) in targets {
+                if Task.isCancelled { return [:] }
+                scanSnapshot(snapshot, recursively: scope == .subtree, into: &scanned)
+            }
+            return scanned
         }
-        return scanned
     }
 
     private func scanSnapshot(
@@ -1159,7 +1187,7 @@ private actor DirectoryScanner {
         if let existing = scanned[snapshot.url] {
             entries = existing
         } else {
-            guard let read = try? Self.readEntries(of: snapshot.url, onScan: onScan) else { return }
+            guard let read = try? readDirectory(at: snapshot.url) else { return }
             scanned[snapshot.url] = read
             entries = read
         }
