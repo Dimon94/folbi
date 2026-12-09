@@ -6,28 +6,16 @@ import SwiftUI
 struct FilePreviewView: NSViewRepresentable {
     let url: URL
     let format: FilePreviewFormat
-    let brandSkinEnabled: Bool
-
-    final class Coordinator {
-        var defaultPDFBackgroundColor: NSColor?
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     func makeNSView(context: Context) -> NSView {
         switch format {
         case .pdf:
             guard let document = PDFDocument(url: url) else { return unavailableView() }
             let preview = PDFView()
-            context.coordinator.defaultPDFBackgroundColor = preview.backgroundColor
             preview.document = document
             preview.autoScales = true
-            preview.backgroundColor = Self.pdfBackgroundColor(
-                brandSkinEnabled: brandSkinEnabled,
-                defaultColor: context.coordinator.defaultPDFBackgroundColor
-            )
+            preview.backgroundColor = Self.pdfBackgroundColor(surfaceTheme: surfaceTheme)
             return preview
         case .office:
             guard let preview = QLPreviewView(frame: .zero, style: .normal) else { return unavailableView() }
@@ -38,55 +26,40 @@ struct FilePreviewView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        if let preview = view as? PDFView {
-            preview.backgroundColor = Self.pdfBackgroundColor(
-                brandSkinEnabled: brandSkinEnabled,
-                defaultColor: context.coordinator.defaultPDFBackgroundColor
-            )
+        if let pdfView = view as? PDFView {
+            pdfView.backgroundColor = Self.pdfBackgroundColor(surfaceTheme: surfaceTheme)
         } else if let hostingView = view as? NSHostingView<FilePreviewUnavailableView> {
-            hostingView.rootView = FilePreviewUnavailableView(
-                url: url,
-                brandSkinEnabled: brandSkinEnabled
-            )
+            hostingView.rootView = FilePreviewUnavailableView(url: url, surfaceTheme: surfaceTheme)
         }
     }
 
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+    static func pdfBackgroundColor(surfaceTheme: SurfaceTheme) -> NSColor {
+        surfaceTheme.isBrandSkin ? NSColor(surfaceTheme.primarySurface) : .underPageBackgroundColor
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: ()) {
         (view as? QLPreviewView)?.close()
     }
 
-    static func pdfBackgroundColor(
-        brandSkinEnabled: Bool,
-        defaultColor: NSColor? = nil
-    ) -> NSColor {
-        brandSkinEnabled ? NSColor(BrandPalette.surface) : (defaultColor ?? .underPageBackgroundColor)
-    }
-
     private func unavailableView() -> NSView {
-        NSHostingView(
-            rootView: FilePreviewUnavailableView(
-                url: url,
-                brandSkinEnabled: brandSkinEnabled
-            )
-        )
+        NSHostingView(rootView: FilePreviewUnavailableView(url: url, surfaceTheme: surfaceTheme))
     }
 }
 
 struct FilePreviewUnavailableView: View {
     let url: URL
-    let brandSkinEnabled: Bool
+    let surfaceTheme: SurfaceTheme
 
     var body: some View {
         VStack(spacing: 12) {
             Text("无法预览“\(url.lastPathComponent)”")
-            Button("用默认应用打开") {
-                NSWorkspace.shared.open(url)
+                .foregroundStyle(surfaceTheme.primaryText)
+            Button("在 Finder 中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
             }
-            .buttonStyle(.borderedProminent)
+            .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(brandSkinEnabled ? BrandPalette.surface : Color.clear)
-        .foregroundStyle(brandSkinEnabled ? BrandPalette.primaryText : Color.primary)
-        .tint(brandSkinEnabled ? BrandPalette.primaryAction : nil)
+        .background(surfaceTheme.primarySurface)
     }
 }

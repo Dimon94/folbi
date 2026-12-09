@@ -8,8 +8,7 @@ import XCTest
 @MainActor
 final class FilePreviewScenarioTests: XCTestCase {
     func testFileTreeDisplaysPDFAndExcelAndSavesTextBeforeSwitching() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "FilePreviewScenarioTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -83,27 +82,15 @@ final class FilePreviewScenarioTests: XCTestCase {
     }
 
     func testPDFBackgroundColorTracksBrandSkinAndRestoresDefault() {
-        let fallback = NSColor.windowBackgroundColor
-
-        XCTAssertEqual(
-            FilePreviewView.pdfBackgroundColor(brandSkinEnabled: true, defaultColor: fallback),
-            NSColor(BrandPalette.surface)
-        )
-        XCTAssertEqual(
-            FilePreviewView.pdfBackgroundColor(brandSkinEnabled: false, defaultColor: fallback),
-            fallback
-        )
-        XCTAssertEqual(
-            FilePreviewView.pdfBackgroundColor(brandSkinEnabled: false),
-            .underPageBackgroundColor
-        )
+        let cream = SurfaceTheme.resolve(appearanceMode: .folbiCream, selectedTheme: .default, colorScheme: .light)
+        let native = SurfaceTheme.resolve(appearanceMode: .system, selectedTheme: .default, colorScheme: .light)
+        XCTAssertEqual(FilePreviewView.pdfBackgroundColor(surfaceTheme: cream), NSColor(BrandPalette.surface))
+        XCTAssertEqual(FilePreviewView.pdfBackgroundColor(surfaceTheme: native), .underPageBackgroundColor)
     }
 
     func testUnavailableViewUsesBrandSurfaceWhenEnabled() throws {
-        let view = FilePreviewUnavailableView(
-            url: URL(fileURLWithPath: "/tmp/sample.pdf"),
-            brandSkinEnabled: true
-        )
+        let theme = SurfaceTheme.resolve(appearanceMode: .folbiCream, selectedTheme: .default, colorScheme: .light)
+        let view = FilePreviewUnavailableView(url: URL(fileURLWithPath: "/tmp/sample.pdf"), surfaceTheme: theme)
         let renderer = ImageRenderer(content: view.frame(width: 240, height: 120))
         let image = try XCTUnwrap(renderer.nsImage)
         let data = try XCTUnwrap(image.tiffRepresentation)

@@ -1,6 +1,5 @@
-import AppKit
 import CodeEditLanguages
-import CodeEditSourceEditor
+import Foundation
 import MarkdownUI
 import SwiftUI
 
@@ -44,13 +43,12 @@ struct MarkdownPreviewView: View {
 
     /// 内容源 = 编辑缓冲区文本。
     let text: String
-    let editorTheme: EditorTheme
-    let brandSkinEnabled: Bool
     /// 图片解析基准（#16）：相对路径以其所在目录为基准（GitHub 惯例）。
     let documentURL: URL
     /// 图片加载边界（#16）：本地图片只加载根文件夹内的文件。
     let rootURL: URL?
 
+    @Environment(\.surfaceTheme) private var surfaceTheme
     @State private var chunks: [RenderChunk]?
     /// 渲染序号：切分在后台线程，外部修改连发时晚到的旧结果不得覆盖新结果。
     /// 读写在主线程，经 @State 存储，跨任务捕获比较的是最新值。
@@ -58,16 +56,13 @@ struct MarkdownPreviewView: View {
     @State private var imageCache = PreviewImageCache()
 
     var body: some View {
-        let palette = MarkdownPreviewPalette.resolve(
-            editorTheme: editorTheme,
-            brandSkinEnabled: brandSkinEnabled
-        )
+        let markdownTheme = Theme.surface(surfaceTheme.markdown)
         ScrollView {
             if let chunks {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(chunks) { chunk in
                         Markdown(chunk.text, imageBaseURL: documentURL)
-                            .markdownTheme(.markdownPreview(palette))
+                            .markdownTheme(markdownTheme)
                             .markdownImageProvider(
                                 PreviewImageProvider(
                                     documentURL: documentURL,
@@ -86,7 +81,7 @@ struct MarkdownPreviewView: View {
                 .padding(.vertical)
             }
         }
-        .background(palette.surface)
+        .background(surfaceTheme.markdown.background)
         .onAppear(perform: startRender)
         .onChange(of: text) { _ in startRender() }
     }
@@ -109,57 +104,22 @@ struct MarkdownPreviewView: View {
     }
 }
 
-struct MarkdownPreviewPalette: Equatable {
-    let surface: Color
-    let layeredSurface: Color
-    let primaryText: Color
-    let secondaryText: Color
-    let divider: Color
-    let link: Color
-
-    static let folbi = MarkdownPreviewPalette(
-        surface: BrandPalette.surface,
-        layeredSurface: BrandPalette.layeredSurface,
-        primaryText: BrandPalette.primaryText,
-        secondaryText: BrandPalette.secondaryText,
-        divider: BrandPalette.divider,
-        link: BrandPalette.primaryAction
-    )
-
-    static func resolve(
-        editorTheme: EditorTheme,
-        brandSkinEnabled: Bool
-    ) -> MarkdownPreviewPalette {
-        if brandSkinEnabled {
-            return .folbi
-        }
-        let primaryText = Color(nsColor: editorTheme.text.color)
-        return MarkdownPreviewPalette(
-            surface: Color(nsColor: editorTheme.background),
-            layeredSurface: Color(nsColor: editorTheme.lineHighlight),
-            primaryText: primaryText,
-            secondaryText: primaryText.opacity(0.72),
-            divider: primaryText.opacity(0.22),
-            link: Color(nsColor: editorTheme.values.color)
-        )
-    }
-}
-
-extension MarkdownUI.Theme {
-    static func markdownPreview(_ palette: MarkdownPreviewPalette) -> MarkdownUI.Theme {
-        MarkdownUI.Theme.gitHub
+private extension Theme {
+    static func surface(_ tokens: SurfaceTheme.MarkdownTokens) -> Theme {
+        Theme.gitHub
             .text {
-                ForegroundColor(palette.primaryText)
+                ForegroundColor(tokens.text)
                 BackgroundColor(nil)
                 FontSize(16)
             }
             .code {
                 FontFamilyVariant(.monospaced)
                 FontSize(.em(0.85))
-                BackgroundColor(palette.layeredSurface)
+                ForegroundColor(tokens.heading)
+                BackgroundColor(tokens.inlineCodeFill)
             }
             .link {
-                ForegroundColor(palette.link)
+                ForegroundColor(tokens.link)
             }
             .heading1 { configuration in
                 VStack(alignment: .leading, spacing: 0) {
@@ -170,8 +130,9 @@ extension MarkdownUI.Theme {
                         .markdownTextStyle {
                             FontWeight(.semibold)
                             FontSize(.em(2))
+                            ForegroundColor(tokens.heading)
                         }
-                    Divider().overlay(palette.divider)
+                    Divider().overlay(tokens.thematicBreak)
                 }
             }
             .heading2 { configuration in
@@ -183,9 +144,40 @@ extension MarkdownUI.Theme {
                         .markdownTextStyle {
                             FontWeight(.semibold)
                             FontSize(.em(1.5))
+                            ForegroundColor(tokens.heading)
                         }
-                    Divider().overlay(palette.divider)
+                    Divider().overlay(tokens.thematicBreak)
                 }
+            }
+            .heading3 { configuration in
+                configuration.label
+                    .relativeLineSpacing(.em(0.125))
+                    .markdownMargin(top: 24, bottom: 16)
+                    .markdownTextStyle {
+                        FontWeight(.semibold)
+                        FontSize(.em(1.25))
+                        ForegroundColor(tokens.heading)
+                    }
+            }
+            .heading4 { configuration in
+                configuration.label
+                    .relativeLineSpacing(.em(0.125))
+                    .markdownMargin(top: 24, bottom: 16)
+                    .markdownTextStyle {
+                        FontWeight(.semibold)
+                        FontSize(.em(1))
+                        ForegroundColor(tokens.heading)
+                    }
+            }
+            .heading5 { configuration in
+                configuration.label
+                    .relativeLineSpacing(.em(0.125))
+                    .markdownMargin(top: 24, bottom: 16)
+                    .markdownTextStyle {
+                        FontWeight(.semibold)
+                        FontSize(.em(0.875))
+                        ForegroundColor(tokens.heading)
+                    }
             }
             .heading6 { configuration in
                 configuration.label
@@ -194,16 +186,16 @@ extension MarkdownUI.Theme {
                     .markdownTextStyle {
                         FontWeight(.semibold)
                         FontSize(.em(0.85))
-                        ForegroundColor(palette.secondaryText)
+                        ForegroundColor(tokens.secondaryText)
                     }
             }
             .blockquote { configuration in
                 HStack(spacing: 0) {
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(palette.divider)
+                        .fill(tokens.blockquoteBorder)
                         .relativeFrame(width: .em(0.2))
                     configuration.label
-                        .markdownTextStyle { ForegroundColor(palette.secondaryText) }
+                        .markdownTextStyle { ForegroundColor(tokens.secondaryText) }
                         .relativePadding(.horizontal, length: .em(1))
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -216,19 +208,20 @@ extension MarkdownUI.Theme {
                         .markdownTextStyle {
                             FontFamilyVariant(.monospaced)
                             FontSize(.em(0.85))
+                            ForegroundColor(tokens.text)
                         }
                         .padding(16)
                 }
-                .background(palette.layeredSurface)
+                .background(tokens.codeBlockFill)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .markdownMargin(top: 0, bottom: 16)
             }
             .table { configuration in
                 configuration.label
                     .fixedSize(horizontal: false, vertical: true)
-                    .markdownTableBorderStyle(.init(color: palette.divider))
+                    .markdownTableBorderStyle(.init(color: tokens.tableBorder))
                     .markdownTableBackgroundStyle(
-                        .alternatingRows(palette.surface, palette.layeredSurface)
+                        .alternatingRows(tokens.tablePrimaryRow, tokens.tableAlternateRow)
                     )
                     .markdownMargin(top: 0, bottom: 16)
             }
@@ -237,6 +230,7 @@ extension MarkdownUI.Theme {
                     .markdownTextStyle {
                         if configuration.row == 0 {
                             FontWeight(.semibold)
+                            ForegroundColor(tokens.heading)
                         }
                         BackgroundColor(nil)
                     }
@@ -248,7 +242,7 @@ extension MarkdownUI.Theme {
             .thematicBreak {
                 Divider()
                     .relativeFrame(height: .em(0.25))
-                    .overlay(palette.divider)
+                    .overlay(tokens.thematicBreak)
                     .markdownMargin(top: 24, bottom: 24)
             }
     }
