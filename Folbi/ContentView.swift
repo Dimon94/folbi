@@ -17,6 +17,18 @@ struct EmptyStateEntrancePolicy {
 
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
+    private let historyToggle: AnyPublisher<Void, Never>
+    private let focusWindow: @MainActor () -> NSWindow?
+
+    init(
+        model: WorkspaceModel,
+        historyToggle: AnyPublisher<Void, Never> = Empty<Void, Never>().eraseToAnyPublisher(),
+        focusWindow: @escaping @MainActor () -> NSWindow? = { NSApp?.keyWindow ?? NSApp?.mainWindow }
+    ) {
+        self.model = model
+        self.historyToggle = historyToggle
+        self.focusWindow = focusWindow
+    }
 
     @State private var detailMode = DetailViewModeState()
     @Environment(\.appearanceMode) private var appearanceMode
@@ -30,20 +42,36 @@ struct ContentView: View {
         detailMode.isShowingHistory
     }
 
+    private var surfaceTheme: SurfaceTheme {
+        SurfaceTheme.resolve(
+            appearanceMode: appearanceMode,
+            selectedTheme: model.selectedTheme,
+            colorScheme: colorScheme
+        )
+    }
+
     var body: some View {
         NavigationSplitView {
             Group {
                 if model.roots.isEmpty {
                     EmptySidebar(model: model)
                 } else {
-                    FolderTreeView(model: model) {
-                        detailMode.exitHistory()
+                    VStack(spacing: 0) {
+                        FolderTreeView(model: model) {
+                            detailMode.exitHistory()
+                        }
+                            .accessibilityLabel("文件树")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        Divider()
+                            .overlay(surfaceTheme.divider)
+
+                        SidebarFooter(model: model)
                     }
-                    .accessibilityLabel("文件树")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color.clear)
+            .background(surfaceTheme.isBrandSkin ? surfaceTheme.layeredSurface : Color.clear)
         } detail: {
             VStack(spacing: 0) {
                 if let notice = model.unsupportedSelectionNotice {
@@ -61,7 +89,11 @@ struct ContentView: View {
                             VStack(spacing: 0) {
                                 ZStack {
                                     // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
-                                    EditorPane(model: model, documentURL: documentURL)
+                                    EditorPane(
+                                        model: model,
+                                        documentURL: documentURL,
+                                        isEditable: !isPreviewing && !isShowingHistory
+                                    )
                                         .id(model.documentRevision)
                                         .opacity(isPreviewing ? 0 : 1)
                                         .allowsHitTesting(!isPreviewing)
@@ -69,8 +101,6 @@ struct ContentView: View {
                                     if isPreviewing {
                                         MarkdownPreviewView(
                                             text: model.text,
-                                            background: Color(nsColor: EditorThemes.theme(model.selectedTheme, colorScheme: colorScheme).background),
-                                            brandSkinEnabled: appearanceMode.usesBrandSkin,
                                             documentURL: documentURL,
                                             rootURL: model.root(containing: documentURL)?.url
                                         )
@@ -79,7 +109,7 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                                 Divider()
-                                    .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                                    .overlay(surfaceTheme.divider)
 
                                 DocumentStatusBar(model: model, documentURL: documentURL)
                             }
@@ -94,7 +124,7 @@ struct ContentView: View {
                     } else if let historyModel = detailMode.historyModel {
                         GitHistoryView(model: historyModel)
                     } else if case .image(let url) = model.currentContent {
-                        ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
+                        ImagePanel(url: url)
                             .id(url)
                     } else if case .readOnlyPreview(let url, let format) = model.currentContent {
                         FilePreviewView(url: url, format: format)
@@ -107,12 +137,13 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+            .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color.clear)
         }
         .navigationSplitViewStyle(.balanced)
-        .background(appearanceMode.usesBrandSkin ? BrandPalette.window : Color.clear)
-        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
-        .tint(appearanceMode.usesBrandSkin ? BrandPalette.primaryAction : nil)
+        .background(surfaceTheme.isBrandSkin ? surfaceTheme.windowBackground : Color.clear)
+        .foregroundStyle(surfaceTheme.primaryText)
+        .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
+        .environment(\.surfaceTheme, surfaceTheme)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Menu {
@@ -212,21 +243,36 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .toggleMarkdownPreview)) { _ in
             togglePreview()
         }
+        .onReceive(historyToggle) { _ in
+            toggleHistory()
+        }
+    }
+
+    @MainActor
+    static func resignEditorFocus(in window: NSWindow? = nil) {
+        (window ?? NSApp?.keyWindow ?? NSApp?.mainWindow)?.makeFirstResponder(nil)
+    }
+
+    @MainActor
+    private func resignEditorFocus() {
+        Self.resignEditorFocus(in: focusWindow())
     }
 
     /// 编辑/预览双向切换：工具栏按钮与 View 菜单通知共用同一入口。
+    @MainActor
     private func togglePreview() {
         if detailMode.togglePreview(documentURL: model.documentURL) {
             // 编辑器保持挂载但不可见，先交出键盘焦点，避免按键落入不可见编辑器。
-            NSApp.keyWindow?.makeFirstResponder(nil)
+            resignEditorFocus()
         }
     }
 
     /// 编辑/历史双向切换：工具栏按钮。
+    @MainActor
     private func toggleHistory() {
         if let gitHistory = detailMode.toggleHistory(gitHistory: model.gitHistory) {
-            NSApp.keyWindow?.makeFirstResponder(nil)
             // 进入历史视图时刷新一次：重置浏览状态并拉取第一页。
+            resignEditorFocus()
             gitHistory.enterHistory()
         }
     }
@@ -237,30 +283,30 @@ private struct UnsupportedSelectionNoticeBar: View {
     let onOpenInDefaultApp: () -> Void
     let onRevealInFinder: () -> Void
     let onDismiss: () -> Void
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     private var primaryColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary
+        surfaceTheme.primaryText
     }
 
     private var secondaryColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary
+        surfaceTheme.secondaryText
     }
 
     private var dividerColor: Color {
-        appearanceMode.usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor)
+        surfaceTheme.divider
     }
 
     private var backgroundColor: Color {
-        appearanceMode.usesBrandSkin
-            ? BrandPalette.layeredSurface.opacity(0.75)
-            : Color(nsColor: .controlBackgroundColor)
+        surfaceTheme.isBrandSkin
+            ? surfaceTheme.layeredSurface.opacity(0.75)
+            : surfaceTheme.layeredSurface
     }
 
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                .overlay(surfaceTheme.isBrandSkin ? surfaceTheme.divider : Color.clear)
 
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
@@ -315,20 +361,20 @@ private struct UnsupportedSelectionNoticeBar: View {
             .background(backgroundColor)
 
             Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+                .overlay(surfaceTheme.isBrandSkin ? surfaceTheme.divider : Color.clear)
         }
     }
 }
 
 private struct EmptySidebar: View {
     @ObservedObject var model: WorkspaceModel
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "folder")
                 .font(.title)
-                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .accessibilityHidden(true)
             Button("打开文件夹…") {
                 model.chooseFolder()
@@ -336,6 +382,37 @@ private struct EmptySidebar: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 420)
+    }
+}
+
+private struct SidebarFooter: View {
+    @ObservedObject var model: WorkspaceModel
+    @Environment(\.appearanceMode) private var appearanceMode
+
+    var body: some View {
+        Button {
+            model.chooseFolderToAdd()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                Text("添加文件夹…")
+                    .font(.caption)
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                Spacer()
+                Text("⌘⇧O")
+                    .font(.caption2)
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
+        .help("添加文件夹到侧边栏（⌘⇧O）")
+        .accessibilityLabel("添加文件夹到侧边栏")
     }
 }
 
@@ -383,7 +460,7 @@ private struct EmptyEditor: View {
 private struct DocumentStatusBar: View {
     @ObservedObject var model: WorkspaceModel
     let documentURL: URL
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         HStack(spacing: 8) {
@@ -402,7 +479,7 @@ private struct DocumentStatusBar: View {
                         .help("\(error) 按 ⌘S 手动保存。")
                 } else {
                     Text("未保存")
-                        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                        .foregroundStyle(surfaceTheme.secondaryText)
                 }
             }
         }
@@ -415,6 +492,7 @@ private struct DocumentStatusBar: View {
 private struct EditorPane: View {
     @ObservedObject var model: WorkspaceModel
     let documentURL: URL
+    let isEditable: Bool
 
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
@@ -441,7 +519,7 @@ private struct EditorPane: View {
         let revision = model.documentRevision
         return Binding(get: { model.text }, set: { _ in
             DispatchQueue.main.async {
-                guard model.documentURL == documentURL, model.documentRevision == revision,
+                guard isEditable, model.documentURL == documentURL, model.documentRevision == revision,
                       let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
                 let text = textView.string
                 if model.text.utf8.count != text.utf8.count || model.text != text {
@@ -464,7 +542,7 @@ private struct EditorPane: View {
                 wrapLines: true
             ),
             behavior: .init(
-                isEditable: true,
+                isEditable: isEditable,
                 isSelectable: true,
                 indentOption: .spaces(count: 4)
             ),

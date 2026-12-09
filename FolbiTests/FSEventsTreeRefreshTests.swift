@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class FSEventsTreeRefreshTests: XCTestCase {
     func testFSEventsDirectoryScanningRunsOffMainThreadForDirectoriesSubtreeAndAllRoots() async throws {
-        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
         let expanded = root.appendingPathComponent("Expanded", isDirectory: true)
         let collapsed = root.appendingPathComponent("Collapsed", isDirectory: true)
@@ -56,7 +56,7 @@ final class FSEventsTreeRefreshTests: XCTestCase {
     }
 
     func testOverlappingFSEventsBatchesCoalesceIntoOneActiveAndAtMostOnePendingScan() async throws {
-        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
         let dirA = root.appendingPathComponent("DirA", isDirectory: true)
         let dirB = root.appendingPathComponent("DirB", isDirectory: true)
@@ -106,8 +106,8 @@ final class FSEventsTreeRefreshTests: XCTestCase {
     }
 
     func testReplaceRootsDiscardsInFlightStaleRefreshSnapshots() async throws {
-        let rootA = try makeTemporaryDirectory().resolvingSymlinksInPath()
-        let rootB = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        let rootA = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        let rootB = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer {
             try? FileManager.default.removeItem(at: rootA)
             try? FileManager.default.removeItem(at: rootB)
@@ -137,7 +137,7 @@ final class FSEventsTreeRefreshTests: XCTestCase {
     }
 
     func testExternalDocumentCheckRunsImmediatelyWithoutWaitingForDirectoryScan() async throws {
-        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("notes.md")
         try "initial".write(to: file, atomically: true, encoding: .utf8)
@@ -171,8 +171,8 @@ final class FSEventsTreeRefreshTests: XCTestCase {
     }
 
     func testOffloadedRefreshPreservesListingInvariants() async throws {
-        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
-        let outside = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        let outside = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer {
             try? FileManager.default.removeItem(at: root)
             try? FileManager.default.removeItem(at: outside)
@@ -210,7 +210,7 @@ final class FSEventsTreeRefreshTests: XCTestCase {
     }
 
     func testMainThreadBlockingBenchmarkFor5000EntryFixture() async throws {
-        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
 
         var directories: [URL] = []
@@ -310,12 +310,6 @@ final class FSEventsTreeRefreshTests: XCTestCase {
             directoryScanDelay: directoryScanDelay,
             directoryEntryReader: directoryEntryReader
         )
-    }
-
-    private func makeTemporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        return url
     }
 }
 
