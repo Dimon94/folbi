@@ -36,6 +36,12 @@ enum FolbiError: Error, Equatable, LocalizedError {
     }
 }
 
+enum MultiRootOpenChoice: Equatable {
+    case replaceAll
+    case addToSidebar
+    case cancel
+}
+
 enum DocumentIO {
     static let maximumDocumentBytes = 5 * 1_024 * 1_024
 
@@ -261,7 +267,8 @@ final class WorkspaceModel: ObservableObject {
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
-    private let errorPresenter: (@MainActor (Error, String) -> Void)?
+    private let errorPresenter: @MainActor (Error, String) -> Void
+    private let multiRootOpenConfirmer: @MainActor (URL, Int) -> MultiRootOpenChoice
     private let watcher = FSEventsWatcher()
 
     init(
@@ -273,7 +280,8 @@ final class WorkspaceModel: ObservableObject {
         directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
             try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
         },
-        errorPresenter: (@MainActor (Error, String) -> Void)? = nil
+        errorPresenter: @escaping @MainActor (Error, String) -> Void = WorkspaceModel.defaultPresentError,
+        multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
@@ -283,14 +291,30 @@ final class WorkspaceModel: ObservableObject {
             readEntries: directoryEntryReader
         )
         self.errorPresenter = errorPresenter
+        self.multiRootOpenConfirmer = multiRootOpenConfirmer
         recentFolders = recentFoldersStore.load()
     }
 
     func chooseFolder() {
         guard let url = chooseDirectory(title: "选择根文件夹", prompt: "打开") else { return }
         Task {
-            await openRootFolder(url)
+            await openInteractiveFolder(url)
         }
+    }
+
+    @discardableResult
+    func openInteractiveFolder(_ url: URL, presentsError: Bool = true) async -> Bool {
+        if roots.count > 1 {
+            switch multiRootOpenConfirmer(url, roots.count) {
+            case .replaceAll:
+                return await openRootFolder(url, presentsError: presentsError)
+            case .addToSidebar:
+                return addRootFolder(url, presentsError: presentsError)
+            case .cancel:
+                return false
+            }
+        }
+        return await openRootFolder(url, presentsError: presentsError)
     }
 
     private func chooseDirectory(title: String, prompt: String) -> URL? {
@@ -627,11 +651,18 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openFile(at url: URL) async -> Bool {
-        let content = WorkspaceContent(fileURL: url.standardizedFileURL)
+    func openFile(at url: URL, presentsError: Bool = true) async -> Bool {
+        let standardizedURL = url.standardizedFileURL
+        do {
+            try validateOpenableFile(at: standardizedURL)
+        } catch {
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+
+        let content = WorkspaceContent(fileURL: standardizedURL)
         switch content {
         case .document(let url):
-            return await openDocument(at: url)
+            return await openValidatedDocument(at: url, presentsError: presentsError)
         case .image, .readOnlyPreview:
             if currentContent == content {
                 cancelPendingLoad()
@@ -647,8 +678,17 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openDocument(at url: URL) async -> Bool {
+    func openDocument(at url: URL, presentsError: Bool = true) async -> Bool {
         let standardizedURL = url.standardizedFileURL
+        do {
+            try validateOpenableFile(at: standardizedURL)
+        } catch {
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+        return await openValidatedDocument(at: standardizedURL, presentsError: presentsError)
+    }
+
+    private func openValidatedDocument(at standardizedURL: URL, presentsError: Bool) async -> Bool {
         if standardizedURL == documentURL {
             cancelPendingLoad()
             unsupportedSelectionNotice = nil
@@ -666,12 +706,38 @@ final class WorkspaceModel: ObservableObject {
         } catch is CancellationError {
             return false
         } catch {
-            unsupportedSelectionNotice = UnsupportedSelectionNotice(
-                url: standardizedURL,
-                reason: error.localizedDescription
-            )
-            treeSelectionURL = standardizedURL
-            return true
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+    }
+
+    private func showUnsupportedSelection(_ url: URL, error: any Error, presentsError: Bool) -> Bool {
+        guard presentsError else { return false }
+        unsupportedSelectionNotice = UnsupportedSelectionNotice(url: url, reason: error.localizedDescription)
+        treeSelectionURL = url
+        return true
+    }
+
+    private func validateOpenableFile(at standardizedURL: URL) throws {
+        guard standardizedURL.isFileURL else {
+            throw FolbiError.notRegularFile
+        }
+        let values: URLResourceValues
+        do {
+            values = try standardizedURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        } catch {
+            throw FolbiError.notRegularFile
+        }
+        guard values.isSymbolicLink != true, values.isRegularFile == true else {
+            throw FolbiError.notRegularFile
+        }
+        guard !roots.isEmpty else { return }
+        let resolvedURL = standardizedURL.resolvingSymlinksInPath().standardizedFileURL
+        let isWithinActiveRoot = roots.contains { root in
+            let resolvedRoot = root.url.resolvingSymlinksInPath().standardizedFileURL
+            return resolvedURL.pathComponents.starts(with: resolvedRoot.pathComponents)
+        }
+        guard isWithinActiveRoot else {
+            throw FolbiError.notRegularFile
         }
     }
 
@@ -1035,13 +1101,33 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func presentError(_ error: Error, title: String) {
-        if let errorPresenter {
-            errorPresenter(error, title)
-            return
-        }
+        errorPresenter(error, title)
+    }
+
+    private static func defaultPresentError(_ error: Error, title: String) {
         let alert = NSAlert(error: error)
         alert.messageText = title
         alert.runModal()
+    }
+
+    private static func defaultConfirmMultiRootOpen(url: URL, currentRootCount: Int) -> MultiRootOpenChoice {
+        let folderName = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "当前侧边栏已打开 \(currentRootCount) 个根文件夹"
+        alert.informativeText = "要替换为“\(folderName)”，还是将其添加到侧边栏？"
+        alert.addButton(withTitle: "替换全部")
+        alert.addButton(withTitle: "添加到侧边栏")
+        alert.addButton(withTitle: "取消")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return .replaceAll
+        case .alertSecondButtonReturn:
+            return .addToSidebar
+        default:
+            return .cancel
+        }
     }
 
     /// 失效判定（spec #38 §6）：路径不存在或不再是目录，不区分删除/移动/无权限。

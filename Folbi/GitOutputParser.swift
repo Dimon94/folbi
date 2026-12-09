@@ -128,10 +128,13 @@ enum GitOutputParser {
         isTruncated: Bool = false,
         maximumBytes: Int? = nil
     ) throws -> GitPatch {
-        if isTruncated || (maximumBytes.map { stdout.count > $0 } ?? false) {
+        if isTruncated {
             throw GitError.exceedsLimit
         }
         try requireSuccess(exitCode)
+        if let maximumBytes, stdout.count > maximumBytes {
+            throw GitError.exceedsLimit
+        }
         guard let text = String(data: stdout, encoding: .utf8) else {
             throw GitError.parseFailed
         }

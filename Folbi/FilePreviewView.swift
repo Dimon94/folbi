@@ -15,7 +15,7 @@ struct FilePreviewView: NSViewRepresentable {
             let preview = PDFView()
             preview.document = document
             preview.autoScales = true
-            preview.backgroundColor = NSColor(surfaceTheme.primarySurface)
+            preview.backgroundColor = Self.pdfBackgroundColor(surfaceTheme: surfaceTheme)
             return preview
         case .office:
             guard let preview = QLPreviewView(frame: .zero, style: .normal) else { return unavailableView() }
@@ -27,10 +27,14 @@ struct FilePreviewView: NSViewRepresentable {
 
     func updateNSView(_ view: NSView, context: Context) {
         if let pdfView = view as? PDFView {
-            pdfView.backgroundColor = NSColor(surfaceTheme.primarySurface)
+            pdfView.backgroundColor = Self.pdfBackgroundColor(surfaceTheme: surfaceTheme)
         } else if let hostingView = view as? NSHostingView<FilePreviewUnavailableView> {
             hostingView.rootView = FilePreviewUnavailableView(url: url, surfaceTheme: surfaceTheme)
         }
+    }
+
+    static func pdfBackgroundColor(surfaceTheme: SurfaceTheme) -> NSColor {
+        surfaceTheme.isBrandSkin ? NSColor(surfaceTheme.primarySurface) : .underPageBackgroundColor
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: ()) {
@@ -42,7 +46,7 @@ struct FilePreviewView: NSViewRepresentable {
     }
 }
 
-private struct FilePreviewUnavailableView: View {
+struct FilePreviewUnavailableView: View {
     let url: URL
     let surfaceTheme: SurfaceTheme
 
@@ -50,8 +54,8 @@ private struct FilePreviewUnavailableView: View {
         VStack(spacing: 12) {
             Text("无法预览“\(url.lastPathComponent)”")
                 .foregroundStyle(surfaceTheme.primaryText)
-            Button("用默认应用打开") {
-                NSWorkspace.shared.open(url)
+            Button("在 Finder 中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
             }
             .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
         }
