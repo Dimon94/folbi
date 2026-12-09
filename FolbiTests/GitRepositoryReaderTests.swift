@@ -76,9 +76,7 @@ final class GitRepositoryReaderTests: XCTestCase {
     func testReaderIsolatesUntrustedGitConfigAndDisablesLazyFetch() throws {
         let repository = try makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
-        let canaryDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: canaryDirectory, withIntermediateDirectories: false)
+        let canaryDirectory = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: canaryDirectory) }
 
         let markerURL = canaryDirectory.appendingPathComponent("triggered")
@@ -207,9 +205,7 @@ final class GitRepositoryReaderTests: XCTestCase {
     }
 
     private func makeRepository() throws -> URL {
-        let repository = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: false)
+        let repository = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         try runGit(["init", "-q"], in: repository)
         try runGit(["config", "user.name", "Folbi Tests"], in: repository)
         try runGit(["config", "user.email", "folbi@example.com"], in: repository)

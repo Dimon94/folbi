@@ -17,7 +17,7 @@ final class RecentFolderListTests: XCTestCase {
     }
 
     func testNormalizesTrailingSlashAndSymbolicLinkBeforeDeduplicating() throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let target = root.appendingPathComponent("target", isDirectory: true)
         let link = root.appendingPathComponent("link", isDirectory: true)
@@ -50,12 +50,6 @@ final class RecentFolderListTests: XCTestCase {
 
         list.clear()
         XCTAssertTrue(list.isEmpty)
-    }
-
-    private func makeTemporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        return url
     }
 }
 
@@ -115,7 +109,7 @@ final class RecentFoldersStoreTests: XCTestCase {
 @MainActor
 final class WorkspaceModelRecentFoldersTests: XCTestCase {
     func testSuccessfulOpenRecordsFolderButFailedOpenDoesNot() async throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("file.txt")
         try Data().write(to: file)
@@ -132,8 +126,8 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testOpenRecentFolderWithValidPathOpensFolderAndMovesItToFront() async throws {
-        let first = try makeTemporaryDirectory()
-        let second = try makeTemporaryDirectory()
+        let first = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let second = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: first)
             try? FileManager.default.removeItem(at: second)
@@ -186,8 +180,8 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testOpenRecentFolderWithInvalidPathRemovesEntryAndKeepsWorkspace() async throws {
-        let current = try makeTemporaryDirectory()
-        let surviving = try makeTemporaryDirectory()
+        let current = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let surviving = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: current)
             try? FileManager.default.removeItem(at: surviving)
@@ -243,7 +237,7 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testClearRecentFoldersEmptiesListAndPersists() throws {
-        let folder = try makeTemporaryDirectory()
+        let folder = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = makeStore(paths: [folder.path])
         let model = WorkspaceModel(recentFoldersStore: store)
@@ -255,8 +249,8 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testLaunchRestorationPrefersStoredRootWithoutReorderingRecentFolders() async throws {
-        let first = try makeTemporaryDirectory()
-        let second = try makeTemporaryDirectory()
+        let first = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let second = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: first)
             try? FileManager.default.removeItem(at: second)
@@ -273,7 +267,7 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
 
     func testLaunchRestorationRemovesInvalidFirstFolderWithoutTryingSecond() async throws {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let validSecond = try makeTemporaryDirectory()
+        let validSecond = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: validSecond) }
         let store = makeStore(paths: [missing.path, validSecond.path])
         let model = WorkspaceModel(recentFoldersStore: store)
@@ -287,7 +281,7 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testLaunchRestorationWithStoredEmptySetDoesNotReopenRecentFolder() async throws {
-        let folder = try makeTemporaryDirectory()
+        let folder = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = makeStore(paths: [folder.path])
         store.saveRootFolderPaths([])
@@ -318,11 +312,5 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
             defaults.removePersistentDomain(forName: suiteName)
         }
         return defaults
-    }
-
-    private func makeTemporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        return url
     }
 }
