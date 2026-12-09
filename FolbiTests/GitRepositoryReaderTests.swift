@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import Folbi
 
@@ -156,6 +157,93 @@ final class GitRepositoryReaderTests: XCTestCase {
             XCTAssertEqual(error as? GitError, .parseFailed)
         }
         XCTAssertFalse(didExecute)
+    }
+
+    func testPatchRejectsNegativeMaxBytesBeforeExecution() {
+        var didExecute = false
+        let reader = GitRepositoryReader { _ in
+            didExecute = true
+            return GitProcessResult(stdout: Data(), exitCode: 0)
+        }
+
+        XCTAssertThrowsError(
+            try reader.patch(
+                of: String(repeating: "a", count: 40),
+                path: "note.txt",
+                in: URL(fileURLWithPath: "/tmp/repository"),
+                maxBytes: -1
+            )
+        ) { error in
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+        XCTAssertFalse(didExecute)
+    }
+
+    func testPatchRespectsExactOneMiBBoundary() throws {
+        let repository = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let limit = 1_048_576
+        let reader = GitRepositoryReader()
+
+        var probeData = Data(repeating: 0x61, count: 1_048_000)
+        probeData.append(0x0A)
+        try probeData.write(to: repository.appendingPathComponent("a.txt"))
+        try runGit(["add", "a.txt"], in: repository)
+        try runGit(["commit", "-q", "-m", "probe"], in: repository)
+        let probeHash = try runGitOutput(["rev-parse", "HEAD"], in: repository)
+        let probePatch = try reader.patch(of: probeHash, path: "a.txt", in: repository)
+        let overhead = probePatch.text.utf8.count - probeData.count
+
+        var exactData = Data(repeating: 0x61, count: limit - overhead - 1)
+        exactData.append(0x0A)
+        try exactData.write(to: repository.appendingPathComponent("b.txt"))
+        try runGit(["add", "b.txt"], in: repository)
+        try runGit(["commit", "-q", "-m", "exact"], in: repository)
+        let exactHash = try runGitOutput(["rev-parse", "HEAD"], in: repository)
+
+        let unboundedExact = try reader.patch(of: exactHash, path: "b.txt", in: repository)
+        XCTAssertEqual(unboundedExact.text.utf8.count, limit)
+
+        let boundedExact = try reader.patch(of: exactHash, path: "b.txt", in: repository, maxBytes: limit)
+        XCTAssertFalse(boundedExact.isTruncated)
+        XCTAssertEqual(boundedExact.text.utf8.count, limit)
+
+        let truncatedAtOneLess = try reader.patch(of: exactHash, path: "b.txt", in: repository, maxBytes: limit - 1)
+        XCTAssertEqual(truncatedAtOneLess, GitPatch(text: "", isTruncated: true))
+
+        var overData = Data(repeating: 0x61, count: limit + 1 - overhead - 1)
+        overData.append(0x0A)
+        try overData.write(to: repository.appendingPathComponent("c.txt"))
+        try runGit(["add", "c.txt"], in: repository)
+        try runGit(["commit", "-q", "-m", "over"], in: repository)
+        let overHash = try runGitOutput(["rev-parse", "HEAD"], in: repository)
+
+        let unboundedOver = try reader.patch(of: overHash, path: "c.txt", in: repository)
+        XCTAssertEqual(unboundedOver.text.utf8.count, limit + 1)
+
+        let boundedOver = try reader.patch(of: overHash, path: "c.txt", in: repository, maxBytes: limit)
+        XCTAssertEqual(boundedOver, GitPatch(text: "", isTruncated: true))
+    }
+
+    func testPatchReapsTerminatedSubprocessWhenOutputExceedsLimit() throws {
+        let repository = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let hugeData = Data(repeating: 0x61, count: 4 * 1_048_576)
+        try hugeData.write(to: repository.appendingPathComponent("huge.txt"))
+        try runGit(["add", "huge.txt"], in: repository)
+        try runGit(["commit", "-q", "-m", "huge"], in: repository)
+        let hugeHash = try runGitOutput(["rev-parse", "HEAD"], in: repository)
+
+        let reader = GitRepositoryReader()
+        for _ in 0..<5 {
+            let patch = try reader.patch(of: hugeHash, path: "huge.txt", in: repository, maxBytes: 1_048_576)
+            XCTAssertEqual(patch, GitPatch(text: "", isTruncated: true))
+        }
+
+        errno = 0
+        let reaped = waitpid(-1, nil, WNOHANG)
+        XCTAssertEqual(reaped, -1)
+        XCTAssertEqual(errno, ECHILD)
     }
 
     private func makeRepository() throws -> URL {

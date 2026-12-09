@@ -36,6 +36,12 @@ struct GitFileChange: Equatable {
 
 struct GitPatch: Equatable {
     let text: String
+    let isTruncated: Bool
+
+    init(text: String, isTruncated: Bool = false) {
+        self.text = text
+        self.isTruncated = isTruncated
+    }
 }
 
 /// 解析 git 的机器格式输出。它不启动进程，也不读取文件。
@@ -124,8 +130,19 @@ enum GitOutputParser {
         return changes
     }
 
-    static func patch(stdout: Data, exitCode: Int32) throws -> GitPatch {
+    static func patch(
+        stdout: Data,
+        exitCode: Int32,
+        maxBytes: Int? = nil,
+        isTruncated: Bool = false
+    ) throws -> GitPatch {
+        if isTruncated {
+            return GitPatch(text: "", isTruncated: true)
+        }
         try requireSuccess(exitCode)
+        if let maxBytes, stdout.count > maxBytes {
+            return GitPatch(text: "", isTruncated: true)
+        }
         guard let text = String(data: stdout, encoding: .utf8) else {
             throw GitError.parseFailed
         }

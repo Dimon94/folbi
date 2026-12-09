@@ -86,6 +86,46 @@ final class GitOutputParserTests: XCTestCase {
         }
     }
 
+    func testPatchRespectsExactOneMiBBoundaryAndSkipsUTF8DecodingWhenOversized() throws {
+        let limit = 1_048_576
+        let exactData = Data(repeating: 0x61, count: limit)
+        let exactPatch = try GitOutputParser.patch(stdout: exactData, exitCode: 0, maxBytes: limit)
+        XCTAssertFalse(exactPatch.isTruncated)
+        XCTAssertEqual(exactPatch.text.utf8.count, limit)
+
+        let overLimitData = Data(repeating: 0x61, count: limit + 1)
+        let overLimitPatch = try GitOutputParser.patch(stdout: overLimitData, exitCode: 0, maxBytes: limit)
+        XCTAssertEqual(overLimitPatch, GitPatch(text: "", isTruncated: true))
+
+        let overLimitInvalidUTF8 = Data(repeating: 0xFF, count: limit + 1)
+        let skippedDecodePatch = try GitOutputParser.patch(stdout: overLimitInvalidUTF8, exitCode: 0, maxBytes: limit)
+        XCTAssertEqual(skippedDecodePatch, GitPatch(text: "", isTruncated: true))
+
+        let withinLimitInvalidUTF8 = Data(repeating: 0xFF, count: limit)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: withinLimitInvalidUTF8, exitCode: 0, maxBytes: limit)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+    }
+
+    func testTruncatedPatchBypassesExitCodeAndNonTruncatedExit128ThrowsNotRepository() throws {
+        let truncated = try GitOutputParser.patch(
+            stdout: Data([0xFF]),
+            exitCode: 15,
+            maxBytes: 1_048_576,
+            isTruncated: true
+        )
+        XCTAssertEqual(truncated, GitPatch(text: "", isTruncated: true))
+
+        let oversized = Data(repeating: 0x61, count: 1_048_577)
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: oversized, exitCode: 128, maxBytes: 1_048_576, isTruncated: false)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .notRepository)
+        }
+    }
+
     private func nulData(_ fields: [String]) -> Data {
         Data((fields.joined(separator: "\0") + "\0").utf8)
     }

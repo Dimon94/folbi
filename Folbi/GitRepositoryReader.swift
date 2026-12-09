@@ -26,6 +26,13 @@ enum GitError: Error, Equatable, LocalizedError {
 struct GitProcessResult {
     let stdout: Data
     let exitCode: Int32
+    let isTruncated: Bool
+
+    init(stdout: Data, exitCode: Int32, isTruncated: Bool = false) {
+        self.stdout = stdout
+        self.exitCode = exitCode
+        self.isTruncated = isTruncated
+    }
 }
 
 /// git CLI 的只读门面。它只执行仓库识别、提交列表、变更文件和 patch 命令。
@@ -51,14 +58,16 @@ struct GitRepositoryReader {
         "GIT_OPTIONAL_LOCKS": "0",
     ]
 
-    private let executor: Executor
+    private let boundedExecutor: ([String], Int?) throws -> GitProcessResult
 
     init() {
-        executor = Self.run
+        boundedExecutor = Self.run(_:maxBytes:)
     }
 
     init(executor: @escaping Executor) {
-        self.executor = executor
+        boundedExecutor = { arguments, _ in
+            try executor(arguments)
+        }
     }
 
     /// 从目录向上识别仓库。执行或解析失败时 fail closed，返回 nil。
@@ -98,8 +107,11 @@ struct GitRepositoryReader {
     }
 
     /// 读取一个提交或其中一个文件的 unified patch。
-    func patch(of hash: String, path: String?, in repository: URL) throws -> GitPatch {
+    func patch(of hash: String, path: String?, in repository: URL, maxBytes: Int? = nil) throws -> GitPatch {
         try validateHash(hash)
+        if let maxBytes {
+            guard maxBytes >= 0 else { throw GitError.parseFailed }
+        }
         var arguments = [
             "--literal-pathspecs",
             "-C", repository.path,
@@ -109,13 +121,18 @@ struct GitRepositoryReader {
             try validateArgument(path)
             arguments += ["--", path]
         }
-        let result = try execute(arguments)
-        return try GitOutputParser.patch(stdout: result.stdout, exitCode: result.exitCode)
+        let result = try execute(arguments, maxBytes: maxBytes)
+        return try GitOutputParser.patch(
+            stdout: result.stdout,
+            exitCode: result.exitCode,
+            maxBytes: maxBytes,
+            isTruncated: result.isTruncated
+        )
     }
 
-    private func execute(_ arguments: [String]) throws -> GitProcessResult {
+    private func execute(_ arguments: [String], maxBytes: Int? = nil) throws -> GitProcessResult {
         do {
-            return try executor(Self.isolatedConfigArguments + arguments)
+            return try boundedExecutor(Self.isolatedConfigArguments + arguments, maxBytes)
         } catch let error as GitError {
             throw error
         } catch {
@@ -135,7 +152,7 @@ struct GitRepositoryReader {
         }
     }
 
-    private static func run(_ arguments: [String]) throws -> GitProcessResult {
+    private static func run(_ arguments: [String], maxBytes: Int? = nil) throws -> GitProcessResult {
         let process = Process()
         let stdout = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
@@ -146,8 +163,51 @@ struct GitRepositoryReader {
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
         try process.run()
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+
+        let reader = stdout.fileHandleForReading
+        guard let maxBytes, maxBytes < Int.max else {
+            let data = reader.readDataToEndOfFile()
+            process.waitUntilExit()
+            return GitProcessResult(stdout: data, exitCode: process.terminationStatus)
+        }
+
+        let chunkSize = 64 * 1024
+        var data = Data()
+        data.reserveCapacity(min(maxBytes + 1, chunkSize))
+        var isTruncated = false
+
+        do {
+            while true {
+                let remaining = (maxBytes + 1) - data.count
+                let nextReadCount = min(chunkSize, remaining)
+                guard let chunk = try reader.read(upToCount: nextReadCount), !chunk.isEmpty else {
+                    break
+                }
+                data.append(chunk)
+                if data.count > maxBytes {
+                    isTruncated = true
+                    break
+                }
+            }
+        } catch {
+            try? reader.close()
+            if process.isRunning {
+                process.terminate()
+            }
+            process.waitUntilExit()
+            throw error
+        }
+
+        try? reader.close()
+        if isTruncated {
+            if process.isRunning {
+                process.terminate()
+            }
+            process.waitUntilExit()
+            return GitProcessResult(stdout: Data(), exitCode: process.terminationStatus, isTruncated: true)
+        }
+
         process.waitUntilExit()
-        return GitProcessResult(stdout: data, exitCode: process.terminationStatus)
+        return GitProcessResult(stdout: data, exitCode: process.terminationStatus, isTruncated: false)
     }
 }
