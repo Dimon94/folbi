@@ -97,7 +97,7 @@ struct ContentView: View {
                         reason: reason,
                         brandSkinEnabled: appearanceMode.usesBrandSkin,
                         onOpenInDefaultApp: {
-                            NSWorkspace.shared.open(url)
+                            model.openInDefaultApp(url)
                         },
                         onRevealInFinder: {
                             model.revealInFinder(url)

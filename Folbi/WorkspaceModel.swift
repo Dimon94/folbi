@@ -466,6 +466,7 @@ final class WorkspaceModel: ObservableObject {
         case .image, .readOnlyPreview, .unsupportedFile:
             if currentContent == content {
                 cancelPendingLoad()
+                treeSelectionURL = content.url
                 return true
             }
             guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -480,6 +481,7 @@ final class WorkspaceModel: ObservableObject {
         let standardizedURL = url.standardizedFileURL
         if standardizedURL == documentURL {
             cancelPendingLoad()
+            treeSelectionURL = standardizedURL
             return true
         }
         guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -652,6 +654,10 @@ final class WorkspaceModel: ObservableObject {
 
     func revealInFinder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func openInDefaultApp(_ url: URL) {
+        NSWorkspace.shared.open(url)
     }
 
     func presentError(_ error: Error, title: String) {
