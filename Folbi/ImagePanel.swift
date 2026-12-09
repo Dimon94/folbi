@@ -82,44 +82,27 @@ struct ImagePanel: View {
     /// 解码分流（纯逻辑，磁盘只读）：先复用 `ImageOpenPolicy` 判定白名单与像素上限，
     /// 再按内容类型分流——GIF 走动画内容，其余按 WWDC18-219 配方降采样。判定与视图分离，供单元测试直验。
     static func load(url: URL, maxPixelSize: Int) -> Content {
-        switch ImageOpenPolicy.evaluate(url) {
+        switch ImageOpenPolicy.inspect(url) {
         case .exceedsPixelLimit:
             return .exceedsPixelLimit
         case .notImage:
             return .decodeFailed
-        case .displayable:
-            if let gif = gifContent(url: url) {
-                return gif
+        case .displayable(let inspected):
+            if inspected.typeIdentifier == UTType.gif.identifier {
+                guard let image = NSImage(contentsOf: url) else {
+                    return .decodeFailed
+                }
+                return .gif(image, pixelSize: inspected.pixelSize)
             }
-            guard let (image, pixelSize) = downsample(url: url, maxPixelSize: maxPixelSize) else {
+            guard let (image, pixelSize) = downsample(source: inspected.source, maxPixelSize: maxPixelSize) else {
                 return .decodeFailed
             }
             return .image(image, pixelSize: pixelSize)
         }
     }
 
-    /// GIF 分流：内容类型为 GIF 才接管，产出动画内容；GIF 文件无法被 AppKit 解析时回落
-    /// 解码失败占位，与静态路径同一失败语义。非 GIF 返回 nil，继续走降采样路径。
-    private static func gifContent(url: URL) -> Content? {
-        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
-              let type = CGImageSourceGetType(source),
-              type as String == UTType.gif.identifier
-        else { return nil }
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value,
-              width > 0,
-              height > 0,
-              let image = NSImage(contentsOf: url)
-        else { return .decodeFailed }
-        return .gif(image, pixelSize: CGSize(width: Double(width), height: Double(height)))
-    }
-
     /// ImageIO 降采样：产出不超过 maxPixelSize 的缩略图；maxPixelSize 不放大原图。
-    static func downsample(url: URL, maxPixelSize: Int) -> (NSImage, CGSize)? {
-        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
+    static func downsample(source: CGImageSource, maxPixelSize: Int) -> (NSImage, CGSize)? {
         let downsampleOptions = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,

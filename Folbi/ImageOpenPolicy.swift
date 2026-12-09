@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -7,6 +8,18 @@ import UniformTypeIdentifiers
 enum ImageOpenPolicy {
     enum Decision: Equatable {
         case displayable
+        case exceedsPixelLimit
+        case notImage
+    }
+
+    struct InspectedImage {
+        let source: CGImageSource
+        let typeIdentifier: String
+        let pixelSize: CGSize
+    }
+
+    enum Inspection {
+        case displayable(InspectedImage)
         case exceedsPixelLimit
         case notImage
     }
@@ -23,11 +36,25 @@ enum ImageOpenPolicy {
     private static let maxFrameCount = 500
 
     static func evaluate(_ url: URL) -> Decision {
+        switch inspect(url) {
+        case .displayable:
+            return .displayable
+        case .exceedsPixelLimit:
+            return .exceedsPixelLimit
+        case .notImage:
+            return .notImage
+        }
+    }
+
+    static func inspect(_ url: URL) -> Inspection {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
-              let type = CGImageSourceGetType(source),
-              allowedTypes.contains(type as String)
+              let type = CGImageSourceGetType(source)
         else {
+            return .notImage
+        }
+        let typeIdentifier = type as String
+        guard allowedTypes.contains(typeIdentifier) else {
             return .notImage
         }
 
@@ -39,6 +66,7 @@ enum ImageOpenPolicy {
             return .exceedsPixelLimit
         }
 
+        var firstFrameSize: CGSize?
         var totalPixels: Int64 = 0
         for index in 0..<frameCount {
             guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
@@ -48,6 +76,10 @@ enum ImageOpenPolicy {
                   height > 0
             else {
                 return .notImage
+            }
+
+            if index == 0 {
+                firstFrameSize = CGSize(width: Double(width), height: Double(height))
             }
 
             let (framePixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
@@ -62,6 +94,16 @@ enum ImageOpenPolicy {
             totalPixels = nextTotal
         }
 
-        return .displayable
+        guard let pixelSize = firstFrameSize else {
+            return .notImage
+        }
+
+        return .displayable(
+            InspectedImage(
+                source: source,
+                typeIdentifier: typeIdentifier,
+                pixelSize: pixelSize
+            )
+        )
     }
 }

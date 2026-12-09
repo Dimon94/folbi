@@ -74,11 +74,11 @@ struct PreviewImageProvider: ImageProvider {
         ) else {
             return .placeholder(name: name)
         }
-        guard ImageOpenPolicy.evaluate(fileURL) == .displayable else {
+        guard case .displayable(let inspected) = ImageOpenPolicy.inspect(fileURL) else {
             return .placeholder(name: name)
         }
         // 解码失败（损坏文件、零 representation）同样占位，不崩溃。
-        guard let (image, _) = ImagePanel.downsample(url: fileURL, maxPixelSize: max(1, maxPixelSize)),
+        guard let (image, _) = ImagePanel.downsample(source: inspected.source, maxPixelSize: max(1, maxPixelSize)),
               image.isValid
         else {
             return .placeholder(name: name)
