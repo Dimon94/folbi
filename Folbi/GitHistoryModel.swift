@@ -32,6 +32,9 @@ final class GitHistoryModel: ObservableObject {
     @Published private(set) var patchResult: GitPatchResult?
     @Published private(set) var commitsError: GitError?
     @Published private(set) var changedFilesError: GitError?
+    @Published private(set) var isLoadingCommits = false
+    @Published private(set) var isLoadingChangedFiles = false
+    @Published private(set) var isLoadingPatch = false
 
     private let reader: GitRepositoryReader
     private let pageSize: Int
@@ -42,12 +45,17 @@ final class GitHistoryModel: ObservableObject {
     private var changedFilesGeneration: UInt64 = 0
     private var patchGeneration: UInt64 = 0
 
-    init?(rootFolderURL: URL, pageSize: Int = 100, reader: GitRepositoryReader = GitRepositoryReader()) {
+    init?(repositoryURL: URL, pageSize: Int = 100, reader: GitRepositoryReader = GitRepositoryReader()) {
         guard pageSize > 0 else { return nil }
-        guard let repositoryURL = reader.repositoryTopLevel(of: rootFolderURL) else { return nil }
-        self.repositoryURL = repositoryURL
+        self.repositoryURL = repositoryURL.standardizedFileURL
         self.pageSize = pageSize
         self.reader = reader
+    }
+
+    convenience init?(rootFolderURL: URL, pageSize: Int = 100, reader: GitRepositoryReader = GitRepositoryReader()) {
+        guard pageSize > 0 else { return nil }
+        guard let repositoryURL = reader.repositoryTopLevel(of: rootFolderURL) else { return nil }
+        self.init(repositoryURL: repositoryURL, pageSize: pageSize, reader: reader)
     }
 
     func cancelPendingTasks() {
@@ -60,6 +68,9 @@ final class GitHistoryModel: ObservableObject {
         changedFilesTask = nil
         patchTask?.cancel()
         patchTask = nil
+        isLoadingCommits = false
+        isLoadingChangedFiles = false
+        isLoadingPatch = false
     }
 
     func waitForPendingTasks() async {
@@ -90,6 +101,7 @@ final class GitHistoryModel: ObservableObject {
         let repositoryURL = self.repositoryURL
         let pageSize = self.pageSize
         let reader = self.reader
+        isLoadingCommits = true
 
         commitsTask = Task { [weak self] in
             do {
@@ -100,16 +112,19 @@ final class GitHistoryModel: ObservableObject {
                 )
                 guard let self, !Task.isCancelled, self.commitsGeneration == generation else { return }
                 self.commitsTask = nil
+                self.isLoadingCommits = false
                 self.commits.append(contentsOf: page)
                 self.hasMoreCommits = page.count == pageSize
                 self.commitsError = nil
             } catch is CancellationError {
                 if let self, self.commitsGeneration == generation {
                     self.commitsTask = nil
+                    self.isLoadingCommits = false
                 }
             } catch {
                 guard let self, !Task.isCancelled, self.commitsGeneration == generation else { return }
                 self.commitsTask = nil
+                self.isLoadingCommits = false
                 self.commitsError = self.gitError(error)
             }
         }
@@ -123,10 +138,12 @@ final class GitHistoryModel: ObservableObject {
         changedFilesTask = nil
         patchTask?.cancel()
         patchTask = nil
+        isLoadingPatch = false
 
         selectedCommit = commit
         selectedFile = nil
         guard let commit else {
+            isLoadingChangedFiles = false
             changedFiles = []
             patchResult = nil
             changedFilesError = nil
@@ -136,22 +153,26 @@ final class GitHistoryModel: ObservableObject {
         let generation = changedFilesGeneration
         let repositoryURL = self.repositoryURL
         let reader = self.reader
+        isLoadingChangedFiles = true
 
         changedFilesTask = Task { [weak self] in
             do {
                 let files = try await reader.changedFilesAsync(of: commit.hash, in: repositoryURL)
                 guard let self, !Task.isCancelled, self.changedFilesGeneration == generation else { return }
                 self.changedFilesTask = nil
+                self.isLoadingChangedFiles = false
                 self.changedFiles = files
                 self.patchResult = files.isEmpty ? .mergeCommit : nil
                 self.changedFilesError = nil
             } catch is CancellationError {
                 if let self, self.changedFilesGeneration == generation {
                     self.changedFilesTask = nil
+                    self.isLoadingChangedFiles = false
                 }
             } catch {
                 guard let self, !Task.isCancelled, self.changedFilesGeneration == generation else { return }
                 self.changedFilesTask = nil
+                self.isLoadingChangedFiles = false
                 self.changedFilesError = self.gitError(error)
             }
         }
@@ -165,6 +186,7 @@ final class GitHistoryModel: ObservableObject {
 
         selectedFile = file
         guard let file, let commit = selectedCommit else {
+            isLoadingPatch = false
             patchResult = nil
             return
         }
@@ -178,24 +200,29 @@ final class GitHistoryModel: ObservableObject {
         let generation = patchGeneration
         let repositoryURL = self.repositoryURL
         let reader = self.reader
+        isLoadingPatch = true
 
         patchTask = Task { [weak self] in
             do {
                 let patch = try await reader.patchAsync(of: commit.hash, path: file.path, in: repositoryURL)
                 guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchTask = nil
+                self.isLoadingPatch = false
                 self.patchResult = self.classify(patch)
             } catch GitError.exceedsLimit {
                 guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchTask = nil
+                self.isLoadingPatch = false
                 self.patchResult = .exceedsLimit
             } catch is CancellationError {
                 if let self, self.patchGeneration == generation {
                     self.patchTask = nil
+                    self.isLoadingPatch = false
                 }
             } catch {
                 guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchTask = nil
+                self.isLoadingPatch = false
                 self.patchResult = .failure(self.gitError(error), retainedContent: retainedContent)
             }
         }
