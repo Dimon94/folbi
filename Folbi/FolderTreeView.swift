@@ -84,34 +84,101 @@ struct FolderTreeView: NSViewRepresentable {
 
         func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
             let rootsChanged = roots != self.roots
-            if rootsChanged || revision != lastRevision || usesBrandSkin != self.usesBrandSkin {
+            let skinChanged = usesBrandSkin != self.usesBrandSkin
+            let revisionChanged = revision != lastRevision
+            if rootsChanged || skinChanged {
                 self.roots = roots
                 lastRevision = revision
                 self.usesBrandSkin = usesBrandSkin
-                isSynchronizingSelection = true
-                outlineView?.reloadData()
-                for root in roots {
-                    outlineView?.expandItem(root)
+                performFullReload()
+            } else if revisionChanged {
+                let updateKind = model.treeUpdateKind(since: lastRevision)
+                lastRevision = revision
+                switch updateKind {
+                case .none:
+                    break
+                case .fullReload:
+                    performFullReload()
+                case .reloadNodes(let nodes):
+                    performTargetedReload(for: nodes)
                 }
-                isSynchronizingSelection = false
             }
             synchronizeSelection(to: selectedURL)
+        }
+
+        private func performFullReload() {
+            isSynchronizingSelection = true
+            outlineView?.reloadData()
+            for root in roots {
+                outlineView?.expandItem(root)
+            }
+            isSynchronizingSelection = false
+        }
+
+        private func performTargetedReload(for nodes: [FileNode]) {
+            guard let outlineView else { return }
+            let targets = deduplicatedAttachedNodes(from: nodes)
+            guard !targets.isEmpty else { return }
+            isSynchronizingSelection = true
+            for node in targets where outlineView.row(forItem: node) >= 0 {
+                outlineView.reloadItem(node, reloadChildren: true)
+            }
+            isSynchronizingSelection = false
+        }
+
+        private func deduplicatedAttachedNodes(from nodes: [FileNode]) -> [FileNode] {
+            var unique: [FileNode] = []
+            var seen = Set<ObjectIdentifier>()
+            for node in nodes where isAttached(node) {
+                if seen.insert(ObjectIdentifier(node)).inserted {
+                    unique.append(node)
+                }
+            }
+            let sorted = unique.sorted { $0.url.pathComponents.count < $1.url.pathComponents.count }
+            var result: [FileNode] = []
+            var acceptedPaths: [[String]] = []
+            for node in sorted {
+                let components = node.url.pathComponents
+                let coveredByAncestor = acceptedPaths.contains { components.starts(with: $0) }
+                if !coveredByAncestor {
+                    result.append(node)
+                    acceptedPaths.append(components)
+                }
+            }
+            return result
+        }
+
+        private func isAttached(_ target: FileNode) -> Bool {
+            for root in roots {
+                if root === target {
+                    return true
+                }
+                let base = root.url.pathComponents
+                let targetComponents = target.url.pathComponents
+                guard targetComponents.starts(with: base) else { continue }
+                if root.loadedNode(relativePath: targetComponents.dropFirst(base.count)) === target {
+                    return true
+                }
+            }
+            return false
         }
 
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
             if item == nil { return roots.count }
             guard let node = item as? FileNode, node.isDirectory else { return 0 }
-            do {
-                return try node.loadChildren().count
-            } catch {
-                model.presentError(error, title: "无法读取文件夹")
-                return 0
+            if let children = node.children {
+                return children.count
             }
+            model.loadChildrenIfNeeded(for: node)
+            return 0
         }
 
         func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
             if item == nil { return roots[index] }
             guard let node = item as? FileNode else { return NSObject() }
+            if let children = node.children {
+                return index < children.count ? children[index] : NSObject()
+            }
             do {
                 return try node.loadChildren()[index]
             } catch {
@@ -158,7 +225,10 @@ struct FolderTreeView: NSViewRepresentable {
             let previousURL = model.treeSelectionURL
             let targetURL = node.url
             model.treeSelectionURL = targetURL
-            guard !node.isDirectory else { return }
+            if node.isDirectory {
+                model.dismissUnsupportedSelectionNotice()
+                return
+            }
             selectionTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let opened = await self.model.openFile(at: targetURL)
@@ -285,7 +355,6 @@ private final class ContextOutlineView: NSOutlineView {
         let point = convert(event.locationInWindow, from: nil)
         let clickedRow = row(at: point)
         guard clickedRow >= 0, let node = item(atRow: clickedRow) as? FileNode else { return nil }
-        selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
         return contextMenuProvider?(node)
     }
 }
