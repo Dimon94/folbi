@@ -127,6 +127,26 @@ final class GitOutputParserTests: XCTestCase {
         }
     }
 
+    func testPatchShortCircuitsOversizeBeforeUTF8DecodingAndExitCode() {
+        let invalidUTF8 = Data([0xFF, 0xFE])
+
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(stdout: invalidUTF8, exitCode: 141, isTruncated: true)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+
+        XCTAssertThrowsError(
+            try GitOutputParser.patch(
+                stdout: Data(repeating: 0xFF, count: 5),
+                exitCode: 0,
+                maximumBytes: 4
+            )
+        ) { error in
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+    }
+
     private func nulData(_ fields: [String]) -> Data {
         Data((fields.joined(separator: "\0") + "\0").utf8)
     }

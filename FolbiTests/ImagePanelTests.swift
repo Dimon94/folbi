@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import XCTest
 @testable import Folbi
 
@@ -68,6 +69,163 @@ final class ImagePanelTests: XCTestCase {
         }
     }
 
+    func testQuantizedPixelSizeClampsAndRoundsUpTo128Buckets() {
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(-50), 128)
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(0), 128)
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(1), 128)
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(127), 128)
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(128), 128)
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(129), 256)
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(500), 512)
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(512), 512)
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(513), 640)
+        XCTAssertEqual(ImagePanel.quantizedPixelSize(700), 768)
+    }
+
+    func testInspectSingleOpenParityAcrossStaticGIFOverLimitAndNonImage() {
+        let pngURL = fixtureURL("png-no-extension")
+        if case .displayable(_, let typeIdentifier, let pixelSize) = ImageOpenPolicy.inspect(pngURL) {
+            XCTAssertEqual(typeIdentifier, UTType.png.identifier)
+            XCTAssertEqual(pixelSize, CGSize(width: 16, height: 16))
+        } else {
+            XCTFail("PNG 应返回 displayable")
+        }
+        XCTAssertEqual(ImageOpenPolicy.evaluate(pngURL), .displayable)
+
+        let gifURL = fixtureURL("animated.gif")
+        if case .displayable(_, let typeIdentifier, let pixelSize) = ImageOpenPolicy.inspect(gifURL) {
+            XCTAssertEqual(typeIdentifier, UTType.gif.identifier)
+            XCTAssertEqual(pixelSize, CGSize(width: 32, height: 16))
+        } else {
+            XCTFail("GIF 应返回 displayable")
+        }
+        XCTAssertEqual(ImageOpenPolicy.evaluate(gifURL), .displayable)
+
+        for name in ["over-limit.png", "over-pixel-limit.gif", "over-frame-limit.gif"] {
+            let url = fixtureURL(name)
+            guard case .exceedsPixelLimit = ImageOpenPolicy.inspect(url) else {
+                return XCTFail("\(name) 应返回 exceedsPixelLimit")
+            }
+            XCTAssertEqual(ImageOpenPolicy.evaluate(url), .exceedsPixelLimit)
+        }
+
+        for name in ["notes.webp", "vector.png"] {
+            let url = fixtureURL(name)
+            guard case .notImage = ImageOpenPolicy.inspect(url) else {
+                return XCTFail("\(name) 应返回 notImage")
+            }
+            XCTAssertEqual(ImageOpenPolicy.evaluate(url), .notImage)
+        }
+    }
+
+    func testResizeReloadPolicySkipsNonStaticAndDebouncesOnlyDisplayedStaticImage() {
+        let pathA = "/tmp/a.png"
+        let pathB = "/tmp/b.png"
+        let dummyImage = NSImage(size: NSSize(width: 16, height: 16))
+
+        XCTAssertTrue(ImagePanel.shouldReload(currentContent: .loading, loadedPath: nil, targetPath: pathA))
+        XCTAssertNil(ImagePanel.reloadDelay(currentContent: .loading, loadedPath: nil, targetPath: pathA))
+
+        XCTAssertTrue(ImagePanel.shouldReload(currentContent: .image(dummyImage, pixelSize: CGSize(width: 16, height: 16)), loadedPath: pathA, targetPath: pathA))
+        XCTAssertEqual(
+            ImagePanel.reloadDelay(currentContent: .image(dummyImage, pixelSize: CGSize(width: 16, height: 16)), loadedPath: pathA, targetPath: pathA),
+            ImagePanel.resizeDebounceDuration
+        )
+
+        XCTAssertTrue(ImagePanel.shouldReload(currentContent: .image(dummyImage, pixelSize: CGSize(width: 16, height: 16)), loadedPath: pathA, targetPath: pathB))
+        XCTAssertNil(ImagePanel.reloadDelay(currentContent: .image(dummyImage, pixelSize: CGSize(width: 16, height: 16)), loadedPath: pathA, targetPath: pathB))
+
+        let nonStaticStates: [ImagePanel.Content] = [
+            .gif(dummyImage, pixelSize: CGSize(width: 32, height: 16)),
+            .exceedsPixelLimit,
+            .decodeFailed,
+        ]
+        for state in nonStaticStates {
+            XCTAssertFalse(ImagePanel.shouldReload(currentContent: state, loadedPath: pathA, targetPath: pathA))
+            XCTAssertNil(ImagePanel.reloadDelay(currentContent: state, loadedPath: pathA, targetPath: pathA))
+            XCTAssertTrue(ImagePanel.shouldReload(currentContent: state, loadedPath: pathA, targetPath: pathB))
+            XCTAssertNil(ImagePanel.reloadDelay(currentContent: state, loadedPath: pathA, targetPath: pathB))
+        }
+    }
+
+    @MainActor
+    func testLoadAsyncRunsOffMainActorAndDropsCancelledResults() async throws {
+        let url = fixtureURL("png-no-extension")
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let ranOnMainThread = LockedBox<Bool?>(nil)
+
+        let task = Task { @MainActor in
+            await ImagePanel.loadAsync(url: url, maxPixelSize: 512) { url, maxPixelSize in
+                ranOnMainThread.withLock { $0 = Thread.isMainThread }
+                started.signal()
+                release.wait()
+                return ImagePanel.load(url: url, maxPixelSize: maxPixelSize)
+            }
+        }
+
+        await Task.detached {
+            started.wait()
+        }.value
+
+        XCTAssertEqual(ranOnMainThread.value, false)
+
+        task.cancel()
+        release.signal()
+        let cancelledResult = await task.value
+        XCTAssertNil(cancelledResult)
+
+        let decodeCount = LockedBox(0)
+        let debouncedTask = Task { @MainActor in
+            await ImagePanel.loadAsync(
+                url: url,
+                maxPixelSize: 512,
+                debounce: .milliseconds(200)
+            ) { url, maxPixelSize in
+                decodeCount.withLock { $0 += 1 }
+                return ImagePanel.load(url: url, maxPixelSize: maxPixelSize)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        debouncedTask.cancel()
+        let debouncedResult = await debouncedTask.value
+        XCTAssertNil(debouncedResult)
+        XCTAssertEqual(decodeCount.value, 0)
+    }
+
+    @MainActor
+    func testResizeBurstCoalescesToSingleDecode() async throws {
+        let url = fixtureURL("png-no-extension")
+        let decodedBuckets = LockedBox<[Int]>([])
+        var lastBucket: Int?
+        var activeTask: Task<ImagePanel.Content?, Never>?
+
+        for rawSize in stride(from: 500, through: 700, by: 10) {
+            let bucket = ImagePanel.quantizedPixelSize(rawSize)
+            guard bucket != lastBucket else { continue }
+            lastBucket = bucket
+            activeTask?.cancel()
+            activeTask = Task { @MainActor in
+                await ImagePanel.loadAsync(
+                    url: url,
+                    maxPixelSize: bucket,
+                    debounce: ImagePanel.resizeDebounceDuration
+                ) { url, maxPixelSize in
+                    decodedBuckets.withLock { $0.append(maxPixelSize) }
+                    return ImagePanel.load(url: url, maxPixelSize: maxPixelSize)
+                }
+            }
+        }
+
+        let finalTask = try XCTUnwrap(activeTask)
+        let finalResult = await finalTask.value
+        guard case .image(_, let pixelSize) = finalResult else {
+            return XCTFail("最终缩放步应产出可显示静态图")
+        }
+        XCTAssertEqual(pixelSize, CGSize(width: 16, height: 16))
+        XCTAssertEqual(decodedBuckets.value, [768])
+    }
+
     private func fixtureURL(_ name: String) -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -90,5 +248,26 @@ final class ImagePanelTests: XCTestCase {
         XCTAssertEqual(actualColor.redComponent, expectedColor.redComponent, accuracy: 0.02, name)
         XCTAssertEqual(actualColor.greenComponent, expectedColor.greenComponent, accuracy: 0.02, name)
         XCTAssertEqual(actualColor.blueComponent, expectedColor.blueComponent, accuracy: 0.02, name)
+    }
+}
+
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+
+    init(_ value: Value) {
+        storage = value
+    }
+
+    var value: Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func withLock(_ body: (inout Value) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        body(&storage)
     }
 }
