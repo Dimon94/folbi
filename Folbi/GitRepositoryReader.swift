@@ -1,10 +1,5 @@
 import Foundation
-
-// COORD: repo://Folbi/GitRepositoryReader.swift
-// INPUT: /usr/bin/git 与 repo://docs/adr/0003-git-cli-over-binding-library.md 的只读命令合同。
-// OUTPUT: 仓库顶层、提交、变更文件、patch 或稳定的 GitError。
-// POS: Git CLI 跨进程门面；不拥有 Git 会话状态，不写 .git 或工作区。
-// TEST: repo://FolbiTests/GitRepositoryReaderTests.swift
+import libgit2
 
 enum GitError: Error, Equatable, LocalizedError, Sendable {
     case gitUnavailable
@@ -29,403 +24,491 @@ enum GitError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
-struct GitProcessResult: Sendable {
-    let stdout: Data
-    let exitCode: Int32
-    let isTruncated: Bool
-    let timedOut: Bool
+struct GitCommit: Equatable, Sendable {
+    let hash: String
+    let authorName: String
+    let authorEmail: String
+    let authorDate: Date
+    let subject: String
+}
 
-    init(stdout: Data, exitCode: Int32, isTruncated: Bool = false, timedOut: Bool = false) {
-        self.stdout = stdout
-        self.exitCode = exitCode
-        self.isTruncated = isTruncated
-        self.timedOut = timedOut
+struct GitFileChange: Equatable, Sendable {
+    enum Status: Equatable, Sendable {
+        case added
+        case modified
+        case deleted
+        case renamed
+        case copied
+    }
+
+    let status: Status
+    let path: String
+    let previousPath: String?
+
+    init(status: Status, path: String, previousPath: String? = nil) {
+        self.status = status
+        self.path = path
+        self.previousPath = previousPath
     }
 }
 
-final class ProcessCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var process: Process?
-    private var cancelled = false
+struct GitPatch: Equatable, Sendable {
+    let text: String
+}
 
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
+private enum LibGit2Runtime {
+    static let initialized: Bool = git_libgit2_init() >= 0
+}
 
-    func attach(_ process: Process) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if cancelled {
-            return false
-        }
-        self.process = process
-        return true
-    }
+private final class PatchStreamContext {
+    var data = Data()
+    let maximumBytes: Int
+    var exceededLimit = false
+    var wasCancelled = false
 
-    func detach() {
-        lock.lock()
-        defer { lock.unlock() }
-        process = nil
-    }
-
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        let process = self.process
-        lock.unlock()
-
-        if let process, process.isRunning {
-            process.terminate()
-        }
+    init(maximumBytes: Int) {
+        self.maximumBytes = maximumBytes
     }
 }
 
-private final class ProcessTimeoutState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var timedOut = false
-
-    var isTimedOut: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return timedOut
-    }
-
-    func markTimedOut() {
-        lock.lock()
-        defer { lock.unlock() }
-        timedOut = true
-    }
-}
-
-/// git CLI 的只读门面。它只执行仓库识别、提交列表、变更文件和 patch 命令。
-/// 测试坐标：repo://FolbiTests/GitRepositoryReaderTests.swift。
-struct GitRepositoryReader: @unchecked Sendable {
-    typealias Executor = ([String], Int, TimeInterval) throws -> GitProcessResult
-
-    static let defaultTimeout: TimeInterval = 15
-    static let maximumTopLevelBytes = 64 * 1_024
-    static let maximumCommitsBytes = 4 * 1_024 * 1_024
-    static let maximumChangedFilesBytes = 4 * 1_024 * 1_024
+actor GitRepositoryReader {
     static let maximumPatchBytes = 1_024 * 1_024
 
-    private static let readChunkSize = 64 * 1_024
+    private let maximumPatchBytes: Int
+    private let beforeOperation: (@Sendable (String) async throws -> Void)?
 
-    private static let isolatedConfigArguments = [
-        "-c", "log.showSignature=false",
-        "-c", "gpg.program=false",
-        "-c", "core.sshCommand=false",
-        "-c", "protocol.ext.allow=never",
-        "-c", "core.fsmonitor=false",
-        "-c", "diff.external=",
-        "-c", "core.pager=cat",
-        "-c", "core.hooksPath=/dev/null",
-    ]
-
-    private static let isolatedEnvironmentOverrides = [
-        "GIT_NO_LAZY_FETCH": "1",
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_OPTIONAL_LOCKS": "0",
-    ]
-
-    private let timeout: TimeInterval
-    private let runExecutor: ([String], Int, TimeInterval, ProcessCancellation?) throws -> GitProcessResult
-
-    init(timeout: TimeInterval = Self.defaultTimeout) {
-        self.timeout = timeout
-        self.runExecutor = { arguments, maxBytes, timeout, cancellation in
-            try Self.run(
-                arguments,
-                maxBytes: maxBytes,
-                timeout: timeout,
-                cancellation: cancellation
-            )
-        }
+    init(
+        maximumPatchBytes: Int = GitRepositoryReader.maximumPatchBytes,
+        beforeOperation: (@Sendable (String) async throws -> Void)? = nil
+    ) {
+        self.maximumPatchBytes = maximumPatchBytes
+        self.beforeOperation = beforeOperation
     }
 
-    init(timeout: TimeInterval = Self.defaultTimeout, boundedExecutor: @escaping Executor) {
-        self.timeout = timeout
-        self.runExecutor = { arguments, maxBytes, timeout, _ in
-            try boundedExecutor(arguments, maxBytes, timeout)
+    func repositoryTopLevel(of directory: URL) async -> URL? {
+        if let beforeOperation {
+            do {
+                try await beforeOperation("discover")
+            } catch {
+                return nil
+            }
         }
-    }
+        guard !Task.isCancelled, LibGit2Runtime.initialized else { return nil }
 
-    init(executor: @escaping ([String]) throws -> GitProcessResult) {
-        self.timeout = Self.defaultTimeout
-        self.runExecutor = { arguments, _, _, _ in
-            try executor(arguments)
-        }
-    }
+        var discovered = git_buf(ptr: nil, reserved: 0, size: 0)
+        defer { git_buf_dispose(&discovered) }
 
-    /// 从目录向上识别仓库。执行或解析失败时 fail closed，返回 nil。
-    func repositoryTopLevel(of directory: URL) -> URL? {
-        guard let result = try? execute([
-            "-C", directory.path,
-            "rev-parse", "--show-toplevel",
-        ], maxBytes: Self.maximumTopLevelBytes),
-              !result.isTruncated
+        guard git_repository_discover(&discovered, directory.path, 0, nil) == Int32(GIT_OK.rawValue),
+              let discoveredPath = discovered.ptr
         else {
             return nil
         }
-        return try? GitOutputParser.repositoryTopLevel(stdout: result.stdout, exitCode: result.exitCode)
-    }
 
-    /// 分页读取提交。skip 必须非负，maxCount 必须为正数。
-    func commits(in repository: URL, skip: Int, maxCount: Int) throws -> [GitCommit] {
-        try commits(in: repository, skip: skip, maxCount: maxCount, cancellation: nil)
-    }
-
-    func commitsAsync(in repository: URL, skip: Int, maxCount: Int) async throws -> [GitCommit] {
-        try await Self.runOffMainActor { cancellation in
-            try self.commits(in: repository, skip: skip, maxCount: maxCount, cancellation: cancellation)
+        var repo: OpaquePointer?
+        guard git_repository_open(&repo, discoveredPath) == Int32(GIT_OK.rawValue),
+              let repo
+        else {
+            return nil
         }
-    }
+        defer { git_repository_free(repo) }
 
-    /// 读取一个提交的变更文件。根提交按对空树的创建事件处理。
-    /// PARAM: `-M` 启用 Git 默认重命名检测，输出由 parser 映射为 renamed 与 previousPath。
-    func changedFiles(of hash: String, in repository: URL) throws -> [GitFileChange] {
-        try changedFiles(of: hash, in: repository, cancellation: nil)
-    }
-
-    func changedFilesAsync(of hash: String, in repository: URL) async throws -> [GitFileChange] {
-        try await Self.runOffMainActor { cancellation in
-            try self.changedFiles(of: hash, in: repository, cancellation: cancellation)
+        guard let workdirPtr = git_repository_workdir(repo) else {
+            return nil
         }
+
+        let workdirURL = URL(fileURLWithPath: String(cString: workdirPtr), isDirectory: true).standardizedFileURL
+        return Self.preferredTopLevelURL(workdirURL: workdirURL, startingAt: directory)
     }
 
-    /// 读取一个提交或其中一个文件的 unified patch。
-    func patch(of hash: String, path: String?, in repository: URL) throws -> GitPatch {
-        try patch(of: hash, path: path, in: repository, cancellation: nil)
-    }
-
-    func patchAsync(of hash: String, path: String?, in repository: URL) async throws -> GitPatch {
-        try await Self.runOffMainActor { cancellation in
-            try self.patch(of: hash, path: path, in: repository, cancellation: cancellation)
-        }
-    }
-
-    private func commits(
-        in repository: URL,
-        skip: Int,
-        maxCount: Int,
-        cancellation: ProcessCancellation?
-    ) throws -> [GitCommit] {
+    func commits(in repository: URL, skip: Int, maxCount: Int) async throws -> [GitCommit] {
         guard skip >= 0, maxCount > 0 else { throw GitError.parseFailed }
-        let result = try execute([
-            "-C", repository.path,
-            "log",
-            "--format=%H%x00%an%x00%ae%x00%aI%x00%s",
-            "-z",
-            "--max-count=\(maxCount)",
-            "--skip=\(skip)",
-        ], maxBytes: Self.maximumCommitsBytes, cancellation: cancellation)
-        guard !result.isTruncated else { throw GitError.exceedsLimit }
-        return try GitOutputParser.commits(stdout: result.stdout, exitCode: result.exitCode)
-    }
-
-    private func changedFiles(
-        of hash: String,
-        in repository: URL,
-        cancellation: ProcessCancellation?
-    ) throws -> [GitFileChange] {
-        try validateHash(hash)
-        let result = try execute([
-            "-C", repository.path,
-            "diff-tree", "--no-ext-diff", "--no-textconv", "-r", "-M", "--no-commit-id", "--root", "--name-status", "-z", hash,
-        ], maxBytes: Self.maximumChangedFilesBytes, cancellation: cancellation)
-        guard !result.isTruncated else { throw GitError.exceedsLimit }
-        return try GitOutputParser.changedFiles(stdout: result.stdout, exitCode: result.exitCode)
-    }
-
-    private func patch(
-        of hash: String,
-        path: String?,
-        in repository: URL,
-        cancellation: ProcessCancellation?
-    ) throws -> GitPatch {
-        try validateHash(hash)
-        var arguments = [
-            "--literal-pathspecs",
-            "-C", repository.path,
-            "diff-tree", "--no-ext-diff", "--no-textconv", "-r", "--no-commit-id", "--root", "-p", hash,
-        ]
-        if let path {
-            try validateArgument(path)
-            arguments += ["--", path]
+        try Task.checkCancellation()
+        if let beforeOperation {
+            try await beforeOperation("commits")
         }
-        let result = try execute(arguments, maxBytes: Self.maximumPatchBytes, cancellation: cancellation)
-        return try GitOutputParser.patch(
-            stdout: result.stdout,
-            exitCode: result.exitCode,
-            isTruncated: result.isTruncated,
-            maximumBytes: Self.maximumPatchBytes
-        )
+        try Task.checkCancellation()
+
+        let repo = try Self.openRepository(at: repository)
+        defer { git_repository_free(repo) }
+
+        let unborn = git_repository_head_unborn(repo)
+        if unborn == 1 {
+            return []
+        }
+        if unborn < 0 {
+            throw GitError.parseFailed
+        }
+
+        var walk: OpaquePointer?
+        guard git_revwalk_new(&walk, repo) == Int32(GIT_OK.rawValue), let walk else {
+            throw GitError.parseFailed
+        }
+        defer { git_revwalk_free(walk) }
+
+        git_revwalk_sorting(walk, UInt32(GIT_SORT_TOPOLOGICAL.rawValue | GIT_SORT_TIME.rawValue))
+
+        let pushStatus = git_revwalk_push_head(walk)
+        if pushStatus == Int32(GIT_EUNBORNBRANCH.rawValue) {
+            return []
+        }
+        guard pushStatus == Int32(GIT_OK.rawValue) else {
+            throw GitError.parseFailed
+        }
+
+        var commits: [GitCommit] = []
+        commits.reserveCapacity(min(maxCount, 128))
+        var skipped = 0
+        var oid = git_oid()
+
+        while commits.count < maxCount {
+            try Task.checkCancellation()
+            let nextStatus = git_revwalk_next(&oid, walk)
+            if nextStatus == Int32(GIT_ITEROVER.rawValue) {
+                break
+            }
+            guard nextStatus == Int32(GIT_OK.rawValue) else {
+                throw GitError.parseFailed
+            }
+
+            if skipped < skip {
+                skipped += 1
+                continue
+            }
+
+            var commit: OpaquePointer?
+            guard git_commit_lookup(&commit, repo, &oid) == Int32(GIT_OK.rawValue), let commit else {
+                throw GitError.parseFailed
+            }
+            defer { git_commit_free(commit) }
+
+            let hash = Self.formatOID(&oid)
+            let authorPtr = git_commit_author(commit)
+            let authorName = authorPtr?.pointee.name.map { String(cString: $0) } ?? ""
+            let authorEmail = authorPtr?.pointee.email.map { String(cString: $0) } ?? ""
+            let authorTime = authorPtr?.pointee.when.time ?? 0
+            let authorDate = Date(timeIntervalSince1970: TimeInterval(authorTime))
+            let subject: String
+            if let summaryPtr = git_commit_summary(commit) {
+                subject = String(cString: summaryPtr)
+            } else if let messagePtr = git_commit_message(commit) {
+                let message = String(cString: messagePtr)
+                subject = message.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+                    .first.map(String.init) ?? ""
+            } else {
+                subject = ""
+            }
+
+            commits.append(GitCommit(
+                hash: hash,
+                authorName: authorName,
+                authorEmail: authorEmail,
+                authorDate: authorDate,
+                subject: subject
+            ))
+        }
+
+        return commits
     }
 
-    private func execute(
-        _ arguments: [String],
-        maxBytes: Int,
-        cancellation: ProcessCancellation? = nil
-    ) throws -> GitProcessResult {
-        let result: GitProcessResult
-        do {
-            result = try runExecutor(Self.isolatedConfigArguments + arguments, maxBytes, timeout, cancellation)
-        } catch let error as GitError {
-            throw error
-        } catch is CancellationError {
+    func changedFiles(of hash: String, in repository: URL) async throws -> [GitFileChange] {
+        try Self.validateHash(hash)
+        try Task.checkCancellation()
+        if let beforeOperation {
+            try await beforeOperation("changedFiles")
+        }
+        try Task.checkCancellation()
+
+        let repo = try Self.openRepository(at: repository)
+        defer { git_repository_free(repo) }
+
+        let commit = try Self.lookupCommit(hash: hash, in: repo)
+        defer { git_commit_free(commit) }
+
+        let parentCount = git_commit_parentcount(commit)
+        if parentCount > 1 {
+            return []
+        }
+
+        let (oldTree, newTree) = try Self.commitTrees(of: commit, parentCount: parentCount)
+        defer {
+            if let oldTree { git_tree_free(oldTree) }
+            git_tree_free(newTree)
+        }
+
+        var diffOptions = git_diff_options()
+        guard git_diff_options_init(&diffOptions, UInt32(GIT_DIFF_OPTIONS_VERSION)) == Int32(GIT_OK.rawValue) else {
+            throw GitError.parseFailed
+        }
+        diffOptions.flags |= UInt32(GIT_DIFF_INCLUDE_TYPECHANGE.rawValue)
+
+        var diff: OpaquePointer?
+        guard git_diff_tree_to_tree(&diff, repo, oldTree, newTree, &diffOptions) == Int32(GIT_OK.rawValue),
+              let diff
+        else {
+            throw GitError.parseFailed
+        }
+        defer { git_diff_free(diff) }
+
+        try Task.checkCancellation()
+
+        var findOptions = git_diff_find_options()
+        guard git_diff_find_options_init(&findOptions, UInt32(GIT_DIFF_FIND_OPTIONS_VERSION)) == Int32(GIT_OK.rawValue) else {
+            throw GitError.parseFailed
+        }
+        findOptions.flags = UInt32(GIT_DIFF_FIND_RENAMES.rawValue)
+        guard git_diff_find_similar(diff, &findOptions) == Int32(GIT_OK.rawValue) else {
+            throw GitError.parseFailed
+        }
+
+        let deltaCount = git_diff_num_deltas(diff)
+        var changes: [GitFileChange] = []
+        changes.reserveCapacity(deltaCount)
+
+        for index in 0..<deltaCount {
+            try Task.checkCancellation()
+            guard let deltaPtr = git_diff_get_delta(diff, index) else {
+                throw GitError.parseFailed
+            }
+            let delta = deltaPtr.pointee
+            let oldPath = delta.old_file.path.map { String(cString: $0) }
+            let newPath = delta.new_file.path.map { String(cString: $0) }
+
+            switch delta.status {
+            case GIT_DELTA_ADDED:
+                guard let path = newPath, !path.isEmpty else { throw GitError.parseFailed }
+                changes.append(GitFileChange(status: .added, path: path))
+            case GIT_DELTA_DELETED:
+                guard let path = oldPath, !path.isEmpty else { throw GitError.parseFailed }
+                changes.append(GitFileChange(status: .deleted, path: path))
+            case GIT_DELTA_MODIFIED, GIT_DELTA_TYPECHANGE:
+                guard let path = newPath ?? oldPath, !path.isEmpty else { throw GitError.parseFailed }
+                changes.append(GitFileChange(status: .modified, path: path))
+            case GIT_DELTA_RENAMED:
+                guard let path = newPath, !path.isEmpty,
+                      let previousPath = oldPath, !previousPath.isEmpty
+                else {
+                    throw GitError.parseFailed
+                }
+                changes.append(GitFileChange(status: .renamed, path: path, previousPath: previousPath))
+            case GIT_DELTA_COPIED:
+                guard let path = newPath, !path.isEmpty,
+                      let previousPath = oldPath, !previousPath.isEmpty
+                else {
+                    throw GitError.parseFailed
+                }
+                changes.append(GitFileChange(status: .copied, path: path, previousPath: previousPath))
+            default:
+                continue
+            }
+        }
+
+        return changes
+    }
+
+    func patch(of hash: String, path: String?, in repository: URL) async throws -> GitPatch {
+        try Self.validateHash(hash)
+        if let path {
+            try Self.validatePath(path)
+        }
+        try Task.checkCancellation()
+        if let beforeOperation {
+            let tag = path.map { "patch:\($0)" } ?? "patch"
+            try await beforeOperation(tag)
+        }
+        try Task.checkCancellation()
+
+        let repo = try Self.openRepository(at: repository)
+        defer { git_repository_free(repo) }
+
+        let commit = try Self.lookupCommit(hash: hash, in: repo)
+        defer { git_commit_free(commit) }
+
+        let parentCount = git_commit_parentcount(commit)
+        if parentCount > 1 {
+            return GitPatch(text: "")
+        }
+
+        let (oldTree, newTree) = try Self.commitTrees(of: commit, parentCount: parentCount)
+        defer {
+            if let oldTree { git_tree_free(oldTree) }
+            git_tree_free(newTree)
+        }
+
+        var diffOptions = git_diff_options()
+        guard git_diff_options_init(&diffOptions, UInt32(GIT_DIFF_OPTIONS_VERSION)) == Int32(GIT_OK.rawValue) else {
+            throw GitError.parseFailed
+        }
+        diffOptions.flags |= UInt32(GIT_DIFF_INCLUDE_TYPECHANGE.rawValue)
+
+        var diff: OpaquePointer?
+        if let path {
+            diffOptions.flags |= UInt32(GIT_DIFF_DISABLE_PATHSPEC_MATCH.rawValue)
+            guard let cPath = strdup(path) else {
+                throw GitError.parseFailed
+            }
+            defer { free(cPath) }
+            var cPaths: [UnsafeMutablePointer<CChar>?] = [cPath]
+            let diffStatus: Int32 = cPaths.withUnsafeMutableBufferPointer { buffer in
+                diffOptions.pathspec = git_strarray(strings: buffer.baseAddress, count: buffer.count)
+                return git_diff_tree_to_tree(&diff, repo, oldTree, newTree, &diffOptions)
+            }
+            guard diffStatus == Int32(GIT_OK.rawValue), diff != nil else {
+                throw GitError.parseFailed
+            }
+        } else {
+            guard git_diff_tree_to_tree(&diff, repo, oldTree, newTree, &diffOptions) == Int32(GIT_OK.rawValue),
+                  diff != nil
+            else {
+                throw GitError.parseFailed
+            }
+        }
+        guard let diff else { throw GitError.parseFailed }
+        defer { git_diff_free(diff) }
+
+        let context = PatchStreamContext(maximumBytes: maximumPatchBytes)
+        let printCallback: git_diff_line_cb = { _, _, linePtr, payload in
+            guard let linePtr, let payload else {
+                return Int32(GIT_OK.rawValue)
+            }
+            let stream = Unmanaged<PatchStreamContext>.fromOpaque(payload).takeUnretainedValue()
+            if Task.isCancelled {
+                stream.wasCancelled = true
+                return Int32(GIT_EUSER.rawValue)
+            }
+
+            let line = linePtr.pointee
+            let origin = line.origin
+            let needsPrefix =
+                origin == CChar(truncatingIfNeeded: GIT_DIFF_LINE_ADDITION.rawValue) ||
+                origin == CChar(truncatingIfNeeded: GIT_DIFF_LINE_DELETION.rawValue) ||
+                origin == CChar(truncatingIfNeeded: GIT_DIFF_LINE_CONTEXT.rawValue)
+            let contentLength = Int(line.content_len)
+            let incomingBytes = (needsPrefix ? 1 : 0) + contentLength
+
+            if stream.data.count + incomingBytes > stream.maximumBytes {
+                stream.exceededLimit = true
+                return Int32(GIT_EUSER.rawValue)
+            }
+
+            if needsPrefix {
+                stream.data.append(UInt8(bitPattern: origin))
+            }
+            if contentLength > 0, let contentPtr = line.content {
+                contentPtr.withMemoryRebound(to: UInt8.self, capacity: contentLength) { bytes in
+                    stream.data.append(bytes, count: contentLength)
+                }
+            }
+
+            return Int32(GIT_OK.rawValue)
+        }
+
+        let printStatus = git_diff_print(
+            diff,
+            GIT_DIFF_FORMAT_PATCH,
+            printCallback,
+            Unmanaged.passUnretained(context).toOpaque()
+        )
+
+        if context.wasCancelled {
             throw CancellationError()
-        } catch {
+        }
+        if context.exceededLimit {
+            throw GitError.exceedsLimit
+        }
+        guard printStatus == Int32(GIT_OK.rawValue) else {
+            throw GitError.parseFailed
+        }
+        guard let text = String(data: context.data, encoding: .utf8) else {
+            throw GitError.parseFailed
+        }
+        return GitPatch(text: text)
+    }
+
+    private static func openRepository(at url: URL) throws -> OpaquePointer {
+        guard LibGit2Runtime.initialized else {
             throw GitError.gitUnavailable
         }
-        if !result.isTruncated, result.timedOut {
-            throw GitError.timedOut
+        var repo: OpaquePointer?
+        let status = git_repository_open(&repo, url.path)
+        if status == Int32(GIT_ENOTFOUND.rawValue) {
+            throw GitError.notRepository
         }
-        return result
+        guard status == Int32(GIT_OK.rawValue), let repo else {
+            throw GitError.parseFailed
+        }
+        return repo
     }
 
-    private func validateArgument(_ argument: String) throws {
-        guard !argument.isEmpty, !argument.unicodeScalars.contains("\0") else {
+    private static func lookupCommit(hash: String, in repo: OpaquePointer) throws -> OpaquePointer {
+        var oid = git_oid()
+        guard git_oid_fromstr(&oid, hash) == Int32(GIT_OK.rawValue) else {
+            throw GitError.parseFailed
+        }
+        var commit: OpaquePointer?
+        guard git_commit_lookup(&commit, repo, &oid) == Int32(GIT_OK.rawValue), let commit else {
+            throw GitError.parseFailed
+        }
+        return commit
+    }
+
+    private static func commitTrees(
+        of commit: OpaquePointer,
+        parentCount: UInt32
+    ) throws -> (oldTree: OpaquePointer?, newTree: OpaquePointer) {
+        var newTree: OpaquePointer?
+        guard git_commit_tree(&newTree, commit) == Int32(GIT_OK.rawValue), let newTree else {
+            throw GitError.parseFailed
+        }
+
+        if parentCount == 0 {
+            return (nil, newTree)
+        }
+
+        var parentCommit: OpaquePointer?
+        guard git_commit_parent(&parentCommit, commit, 0) == Int32(GIT_OK.rawValue), let parentCommit else {
+            git_tree_free(newTree)
+            throw GitError.parseFailed
+        }
+        defer { git_commit_free(parentCommit) }
+
+        var oldTree: OpaquePointer?
+        guard git_commit_tree(&oldTree, parentCommit) == Int32(GIT_OK.rawValue), let oldTree else {
+            git_tree_free(newTree)
+            throw GitError.parseFailed
+        }
+        return (oldTree, newTree)
+    }
+
+    private static func formatOID(_ oid: inout git_oid) -> String {
+        var buffer = [CChar](repeating: 0, count: Int(GIT_OID_MAX_HEXSIZE) + 1)
+        _ = git_oid_tostr(&buffer, buffer.count, &oid)
+        return String(cString: buffer)
+    }
+
+    private static func preferredTopLevelURL(workdirURL: URL, startingAt directory: URL) -> URL {
+        let resolvedWorkdir = workdirURL.resolvingSymlinksInPath()
+        var candidate = directory.standardizedFileURL
+        while true {
+            if candidate.resolvingSymlinksInPath() == resolvedWorkdir {
+                return candidate
+            }
+            let parent = candidate.deletingLastPathComponent()
+            if parent == candidate {
+                return workdirURL
+            }
+            candidate = parent
+        }
+    }
+
+    private static func validatePath(_ path: String) throws {
+        guard !path.isEmpty, !path.unicodeScalars.contains("\0") else {
             throw GitError.parseFailed
         }
     }
 
-    private func validateHash(_ hash: String) throws {
+    private static func validateHash(_ hash: String) throws {
         guard (hash.count == 40 || hash.count == 64), hash.allSatisfy(\.isHexDigit) else {
             throw GitError.parseFailed
         }
-    }
-
-    private static func runOffMainActor<T: Sendable>(
-        _ operation: @escaping (ProcessCancellation) throws -> T
-    ) async throws -> T {
-        let cancellation = ProcessCancellation()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    if cancellation.isCancelled {
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
-                    do {
-                        let value = try operation(cancellation)
-                        if cancellation.isCancelled {
-                            continuation.resume(throwing: CancellationError())
-                        } else {
-                            continuation.resume(returning: value)
-                        }
-                    } catch {
-                        if cancellation.isCancelled {
-                            continuation.resume(throwing: CancellationError())
-                        } else {
-                            continuation.resume(throwing: error)
-                        }
-                    }
-                }
-            }
-        } onCancel: {
-            cancellation.cancel()
-        }
-    }
-
-    static func run(
-        _ arguments: [String],
-        maxBytes: Int,
-        timeout: TimeInterval = defaultTimeout,
-        executableURL: URL = URL(fileURLWithPath: "/usr/bin/git"),
-        cancellation: ProcessCancellation? = nil
-    ) throws -> GitProcessResult {
-        guard maxBytes >= 0 else { throw GitError.parseFailed }
-        if cancellation?.isCancelled == true {
-            throw CancellationError()
-        }
-
-        let process = Process()
-        let stdout = Pipe()
-        let readHandle = stdout.fileHandleForReading
-        process.executableURL = executableURL
-        process.arguments = arguments
-        process.environment = ProcessInfo.processInfo.environment.merging(
-            isolatedEnvironmentOverrides
-        ) { _, forced in forced }
-        process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
-
-        if let cancellation, !cancellation.attach(process) {
-            throw CancellationError()
-        }
-        defer {
-            cancellation?.detach()
-            try? readHandle.close()
-        }
-
-        try process.run()
-        try? stdout.fileHandleForWriting.close()
-
-        if cancellation?.isCancelled == true {
-            if process.isRunning {
-                process.terminate()
-            }
-            process.waitUntilExit()
-            throw CancellationError()
-        }
-
-        let timeoutState = ProcessTimeoutState()
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        timer.schedule(deadline: .now() + max(0, timeout))
-        timer.setEventHandler {
-            timeoutState.markTimedOut()
-            if process.isRunning {
-                process.terminate()
-            }
-        }
-        timer.resume()
-        defer {
-            timer.cancel()
-        }
-
-        let readLimit = maxBytes < Int.max ? maxBytes + 1 : Int.max
-        var data = Data()
-        var isTruncated = false
-
-        do {
-            while data.count < readLimit {
-                let toRead = min(readChunkSize, readLimit - data.count)
-                guard let chunk = try readHandle.read(upToCount: toRead), !chunk.isEmpty else {
-                    break
-                }
-                data.append(chunk)
-            }
-        } catch {
-            if !timeoutState.isTimedOut && cancellation?.isCancelled != true {
-                if process.isRunning {
-                    process.terminate()
-                }
-                process.waitUntilExit()
-                throw error
-            }
-        }
-
-        if data.count > maxBytes {
-            isTruncated = true
-            try? readHandle.close()
-            if process.isRunning {
-                process.terminate()
-            }
-        }
-
-        process.waitUntilExit()
-
-        if cancellation?.isCancelled == true {
-            throw CancellationError()
-        }
-
-        return GitProcessResult(
-            stdout: data,
-            exitCode: process.terminationStatus,
-            isTruncated: isTruncated,
-            timedOut: timeoutState.isTimedOut
-        )
     }
 }

@@ -39,6 +39,25 @@ struct HistoryColumnPlaceholder: View {
     }
 }
 
+private struct HistoryColumnLoadingPlaceholder: View {
+    let message: String
+    @Environment(\.appearanceMode) private var appearanceMode
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.regular)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+    }
+}
+
 private struct HistoryListSelectionBackground: NSViewRepresentable {
     let isSelected: Bool
     let usesBrandSkin: Bool
@@ -136,7 +155,11 @@ struct GitHistoryView: View {
             }
 
             if model.commits.isEmpty && model.commitsError == nil {
-                HistoryColumnPlaceholder(message: "暂无提交", systemImage: "clock")
+                if model.isLoadingCommits {
+                    HistoryColumnLoadingPlaceholder(message: "正在加载提交…")
+                } else {
+                    HistoryColumnPlaceholder(message: "暂无提交", systemImage: "clock")
+                }
             } else {
                 // List 承担原生选中态、方向键导航与焦点环；选中经绑定转发给 GitHistoryModel。
                 List(selection: Self.commitSelectionBinding(model: model)) {
@@ -144,7 +167,18 @@ struct GitHistoryView: View {
                         commitRow(commit)
                             .tag(commit.hash)
                     }
-                    if model.hasMoreCommits {
+                    if model.isLoadingCommits {
+                        HStack(spacing: 8) {
+                            Spacer()
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在加载更多提交…")
+                                .font(.caption)
+                                .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                            Spacer()
+                        }
+                        .padding(.vertical, 6)
+                    } else if model.hasMoreCommits {
                         LoadMoreAnchor {
                             model.loadNextPage()
                         }
@@ -216,6 +250,8 @@ struct GitHistoryView: View {
 
             if model.selectedCommit == nil {
                 HistoryColumnPlaceholder(message: "选中提交后显示", systemImage: "doc.text")
+            } else if model.isLoadingChangedFiles && model.changedFiles.isEmpty && model.changedFilesError == nil {
+                HistoryColumnLoadingPlaceholder(message: "正在加载变更文件…")
             } else if model.changedFiles.isEmpty {
                 // diff 执行失败时横幅已承担占位，正文留空；
                 // 空输出即合并提交（#44 模型语义，spec #42 §5）。
@@ -223,6 +259,9 @@ struct GitHistoryView: View {
                     HistoryColumnPlaceholder(message: "合并提交，不展示差异", systemImage: "arrow.triangle.merge")
                 }
             } else {
+                if model.isLoadingChangedFiles {
+                    inlineLoadingBanner("正在加载变更文件…")
+                }
                 List(selection: Self.fileSelectionBinding(model: model)) {
                     ForEach(model.changedFiles, id: \.path) { file in
                         fileRow(file)
@@ -316,11 +355,15 @@ struct GitHistoryView: View {
         if model.selectedCommit == nil {
             HistoryColumnPlaceholder(message: "选中提交后显示", systemImage: "doc.text")
         } else if model.selectedFile == nil {
-            if model.patchResult == .mergeCommit {
+            if model.isLoadingChangedFiles {
+                HistoryColumnLoadingPlaceholder(message: "正在加载变更文件…")
+            } else if model.patchResult == .mergeCommit {
                 HistoryColumnPlaceholder(message: "合并提交，不展示差异", systemImage: "arrow.triangle.merge")
             } else {
                 HistoryColumnPlaceholder(message: "选中文件后显示", systemImage: "doc.text")
             }
+        } else if model.isLoadingPatch {
+            HistoryColumnLoadingPlaceholder(message: "正在加载差异…")
         } else {
             switch model.patchResult {
             case .content(let text):
@@ -422,6 +465,24 @@ struct GitHistoryView: View {
     }
 
     // MARK: - 内联错误
+
+    private func inlineLoadingBanner(_ message: String) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .windowBackgroundColor))
+            Divider()
+                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+        }
+    }
 
     /// 栏顶内联错误横幅：图标加一行说明，底部以分隔线与正文分区。
     private func inlineError(_ error: GitError) -> some View {

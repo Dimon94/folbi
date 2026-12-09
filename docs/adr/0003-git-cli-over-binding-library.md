@@ -1,8 +1,8 @@
 # Git 只读能力走 git CLI 子进程，不引绑定库
 
-Status: accepted
+Status: superseded (by ADR 0005)
 
-Related: #33、#34、#37、repo://docs/research/2026-08-24-git-library-selection.md、ADR 0002
+Related: #33、#34、#37、repo://docs/research/2026-08-24-git-library-selection.md、ADR 0002、ADR 0005
 
 ## Context
 

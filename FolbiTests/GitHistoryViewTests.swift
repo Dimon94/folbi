@@ -227,7 +227,7 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
         try GitTestSupport.commitText("two\n", path: "note.txt", subject: "second", in: repository)
 
-        let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
+        let model = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
         model.enterHistory()
         await model.waitForPendingTasks()
         let binding = GitHistoryView.commitSelectionBinding(model: model)
@@ -258,7 +258,7 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
         try GitTestSupport.commitText("two\n", path: "other.txt", subject: "second", in: repository)
 
-        let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
+        let model = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
         model.enterHistory()
         await model.waitForPendingTasks()
         model.selectCommit(try XCTUnwrap(model.commits.first { $0.subject == "second" }))

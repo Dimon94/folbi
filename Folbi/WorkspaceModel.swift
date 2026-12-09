@@ -242,11 +242,14 @@ final class WorkspaceModel: ObservableObject {
     private var treeRefreshGeneration: UInt64 = 0
     private var activeTreeRefreshTask: Task<Void, Never>?
     private var pendingTreeRefresh: PendingTreeRefresh?
+    private var gitHistoryDiscoveryTask: Task<Void, Never>?
+    private var gitHistoryDiscoveryGeneration: UInt64 = 0
     private var isApplyingDiskContent = false
     private var hasAttemptedLaunchRestoration = false
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
+    private let gitRepositoryReader = GitRepositoryReader()
     private let watcher = FSEventsWatcher()
 
     init(
@@ -373,11 +376,28 @@ final class WorkspaceModel: ObservableObject {
         selection.flatMap { root(containing: $0) }?.url ?? roots.first?.url
     }
 
+    func waitForGitHistoryDiscovery() async {
+        await gitHistoryDiscoveryTask?.value
+    }
+
     private func refreshGitHistory(previousRootURL: URL?) {
         let rootURL = activeRootURL(for: treeSelectionURL)
         guard rootURL != previousRootURL else { return }
+        gitHistoryDiscoveryGeneration &+= 1
+        gitHistoryDiscoveryTask?.cancel()
+        gitHistoryDiscoveryTask = nil
         gitHistory?.cancelPendingTasks()
-        gitHistory = rootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
+        gitHistory = nil
+
+        guard let rootURL else { return }
+        let generation = gitHistoryDiscoveryGeneration
+        let reader = gitRepositoryReader
+        gitHistoryDiscoveryTask = Task { [weak self] in
+            let discovered = await GitHistoryModel(rootFolderURL: rootURL, reader: reader)
+            guard let self, !Task.isCancelled, self.gitHistoryDiscoveryGeneration == generation else { return }
+            self.gitHistoryDiscoveryTask = nil
+            self.gitHistory = discovered
+        }
     }
 
     private func replaceRoots(with newRoots: [FileNode]) {
