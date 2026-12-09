@@ -141,14 +141,13 @@ private struct FolbiCommands: Commands {
             Divider()
 
             Button("重命名") {
-                NotificationCenter.default.post(name: .beginInlineRename, object: nil)
+                NotificationCenter.default.post(name: .renameSelectedSidebarItem, object: nil)
             }
             .disabled(!model.canModifySelectedTreeItem)
 
             Button("移到废纸篓") {
-                guard let url = model.treeSelectionURL else { return }
                 Task {
-                    _ = await model.trashItem(at: url)
+                    await model.trashSelectedItem()
                 }
             }
             .disabled(!model.canModifySelectedTreeItem)
