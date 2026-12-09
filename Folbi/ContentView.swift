@@ -117,12 +117,33 @@ struct ContentView: View {
         .tint(appearanceMode.usesBrandSkin ? BrandPalette.primaryAction : nil)
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                Button {
-                    model.chooseFolder()
+                Menu {
+                    Button("添加文件夹到侧边栏…") {
+                        model.chooseFolderToAdd()
+                    }
+
+                    Button(model.roots.isEmpty ? "打开文件夹…" : "打开并替换文件夹…") {
+                        model.chooseFolder()
+                    }
+
+                    if !model.recentFolders.isEmpty {
+                        Divider()
+
+                        Section("最近文件夹") {
+                            ForEach(model.recentFolders.menuItems) { folder in
+                                Button(folder.displayName) {
+                                    Task {
+                                        await model.openRecentFolder(at: folder.path)
+                                    }
+                                }
+                                .help(folder.path)
+                            }
+                        }
+                    }
                 } label: {
-                    Label("打开文件夹", systemImage: "folder")
+                    Label("文件夹", systemImage: "folder")
                 }
-                .help("打开根文件夹")
+                .help("打开、添加或切换最近文件夹")
             }
 
             if model.documentURL != nil {
