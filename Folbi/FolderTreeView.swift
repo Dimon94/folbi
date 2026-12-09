@@ -17,10 +17,11 @@ enum FileTreeIcon {
 
 struct FolderTreeView: NSViewRepresentable {
     @ObservedObject var model: WorkspaceModel
+    var onAlreadySelectedFileClick: (() -> Void)? = nil
     @Environment(\.appearanceMode) private var appearanceMode
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(model: model)
+        Coordinator(model: model, onAlreadySelectedFileClick: onAlreadySelectedFileClick)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -35,6 +36,7 @@ struct FolderTreeView: NSViewRepresentable {
         outlineView.dataSource = context.coordinator
         outlineView.delegate = context.coordinator
         outlineView.target = context.coordinator
+        outlineView.action = #selector(Coordinator.handleClick)
         outlineView.doubleAction = #selector(Coordinator.handleDoubleClick)
         outlineView.contextMenuProvider = context.coordinator.contextMenu(for:)
         outlineView.backgroundColor = appearanceMode.usesBrandSkin
@@ -58,6 +60,7 @@ struct FolderTreeView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.model = model
+        context.coordinator.onAlreadySelectedFileClick = onAlreadySelectedFileClick
         (scrollView.documentView as? NSOutlineView)?.backgroundColor = appearanceMode.usesBrandSkin
             ? NSColor(BrandPalette.layeredSurface)
             : .controlBackgroundColor
@@ -71,6 +74,7 @@ struct FolderTreeView: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         var model: WorkspaceModel
+        var onAlreadySelectedFileClick: (() -> Void)?
         weak var outlineView: NSOutlineView?
         private var roots: [FileNode] = []
         private var lastRevision = -1
@@ -78,8 +82,9 @@ struct FolderTreeView: NSViewRepresentable {
         private var usesBrandSkin = false
         private var selectionTask: Task<Void, Never>?
 
-        init(model: WorkspaceModel) {
+        init(model: WorkspaceModel, onAlreadySelectedFileClick: (() -> Void)? = nil) {
             self.model = model
+            self.onAlreadySelectedFileClick = onAlreadySelectedFileClick
         }
 
         func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
@@ -168,6 +173,16 @@ struct FolderTreeView: NSViewRepresentable {
                     self.synchronizeSelection(to: previousURL)
                 }
             }
+        }
+
+        @MainActor @objc func handleClick() {
+            guard let outlineView,
+                  outlineView.clickedRow >= 0,
+                  let node = outlineView.item(atRow: outlineView.clickedRow) as? FileNode,
+                  !node.isDirectory,
+                  node.url == model.treeSelectionURL,
+                  node.url == model.currentContent?.url else { return }
+            onAlreadySelectedFileClick?()
         }
 
         @objc func handleDoubleClick() {

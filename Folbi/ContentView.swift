@@ -17,21 +17,16 @@ struct EmptyStateEntrancePolicy {
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
 
-    /// 预览模式开关（spec #10 §2）：视图层状态，值为正在预览的文档 URL，不进入 WorkspaceModel。
-    /// 切换文档后 URL 不再匹配即回到编辑模式；onChange 再清空，切回旧文档也不恢复预览（不做按文档记忆）。
-    @State private var previewingDocumentURL: URL?
-    /// 历史模式开关（spec #42 §2、#45）：视图层状态，值为进入历史视图时的 GitHistoryModel 句柄。
-    /// 进入历史视图时由 model.gitHistory 重建并拉取第一页；切回编辑器时恢复进入前状态。
-    @State private var historyModel: GitHistoryModel?
+    @State private var detailMode = DetailViewModeState()
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
 
     private var isPreviewing: Bool {
-        previewingDocumentURL != nil && previewingDocumentURL == model.documentURL
+        detailMode.isPreviewing(documentURL: model.documentURL)
     }
 
     private var isShowingHistory: Bool {
-        historyModel != nil
+        detailMode.isShowingHistory
     }
 
     var body: some View {
@@ -40,8 +35,10 @@ struct ContentView: View {
                 if model.roots.isEmpty {
                     EmptySidebar(model: model)
                 } else {
-                    FolderTreeView(model: model)
-                        .accessibilityLabel("文件树")
+                    FolderTreeView(model: model) {
+                        detailMode.exitHistory()
+                    }
+                    .accessibilityLabel("文件树")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,11 +76,11 @@ struct ContentView: View {
                         .allowsHitTesting(!isShowingHistory)
                         .accessibilityHidden(isShowingHistory)
 
-                        if let historyModel = historyModel {
+                        if let historyModel = detailMode.historyModel {
                             GitHistoryView(model: historyModel)
                         }
                     }
-                } else if let historyModel = historyModel {
+                } else if let historyModel = detailMode.historyModel {
                     GitHistoryView(model: historyModel)
                 } else if case .image(let url) = model.currentContent {
                     ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
@@ -113,66 +110,65 @@ struct ContentView: View {
                 .help("打开根文件夹")
             }
 
-            if model.documentURL != nil {
-                ToolbarItem(placement: .automatic) {
-                    Button {
-                        Task {
-                            _ = await model.save()
-                        }
-                    } label: {
-                        Label("保存", systemImage: "square.and.arrow.down")
-                    }
-                    .disabled(!model.isDirty)
-                    .help("保存当前文件（⌘S）")
-                }
-
-                if !appearanceMode.usesBrandSkin {
+            if !isShowingHistory {
+                if model.documentURL != nil {
                     ToolbarItem(placement: .automatic) {
-                        Picker("主题", selection: $model.selectedTheme) {
-                            ForEach(EditorThemeName.allCases) { theme in
-                                Text(theme.rawValue).tag(theme)
+                        Button {
+                            Task {
+                                _ = await model.save()
                             }
+                        } label: {
+                            Label("保存", systemImage: "square.and.arrow.down")
                         }
-                        .pickerStyle(.menu)
-                        .help("编辑器主题")
+                        .disabled(!model.isDirty)
+                        .help("保存当前文件（⌘S）")
+                    }
+
+                    if !appearanceMode.usesBrandSkin {
+                        ToolbarItem(placement: .automatic) {
+                            Picker("主题", selection: $model.selectedTheme) {
+                                ForEach(EditorThemeName.allCases) { theme in
+                                    Text(theme.rawValue).tag(theme)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .help("编辑器主题")
+                        }
+                    }
+                }
+
+                if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
+                    ToolbarItem(placement: .automatic) {
+                        Button {
+                            togglePreview()
+                        } label: {
+                            Label(isPreviewing ? "编辑" : "预览",
+                                  systemImage: isPreviewing ? "pencil" : "eye")
+                        }
+                        .help("切换预览（⌘⇧V）")
                     }
                 }
             }
 
-            if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
-                ToolbarItem(placement: .automatic) {
-                    Button {
-                        togglePreview()
-                    } label: {
-                        Label(isPreviewing ? "编辑" : "预览",
-                              systemImage: isPreviewing ? "pencil" : "eye")
-                    }
-                    .help("切换预览（⌘⇧V）")
-                }
-            }
-
-            if model.gitHistory != nil {
+            if isShowingHistory || model.gitHistory != nil {
                 ToolbarItem(placement: .automatic) {
                     Button {
                         toggleHistory()
                     } label: {
-                        Label(isShowingHistory ? "编辑" : "历史",
-                              systemImage: isShowingHistory ? "pencil" : "clock")
+                        Label(isShowingHistory ? "退出历史" : "历史",
+                              systemImage: isShowingHistory ? "arrow.uturn.backward" : "clock")
                     }
                     // spec #42 §1 裁定入口不配快捷键；help 不再暗示不存在的 ⌘⇧H。
-                    .help(isShowingHistory ? "切回编辑器" : "切换到历史视图")
+                    .help(isShowingHistory ? "退出历史视图" : "切换到历史视图")
                     .accessibilityAddTraits(isShowingHistory ? [.isSelected] : [])
                 }
             }
         }
         .onChange(of: model.currentContent) { content in
-            previewingDocumentURL = nil
-            if case .readOnlyPreview = content {
-                historyModel = nil
-            }
+            detailMode.handleContentChange(content)
         }
         .onChange(of: model.gitHistory.map { ObjectIdentifier($0) }) { _ in
-            historyModel = nil
+            detailMode.handleGitHistoryChange(model.gitHistory)
         }
         .onAppear {
             Task {
@@ -186,25 +182,18 @@ struct ContentView: View {
 
     /// 编辑/预览双向切换：工具栏按钮与 View 菜单通知共用同一入口。
     private func togglePreview() {
-        guard MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) else { return }
-        if isPreviewing {
-            previewingDocumentURL = nil
-        } else {
+        if detailMode.togglePreview(documentURL: model.documentURL) {
             // 编辑器保持挂载但不可见，先交出键盘焦点，避免按键落入不可见编辑器。
-            historyModel = nil
             NSApp.keyWindow?.makeFirstResponder(nil)
-            previewingDocumentURL = model.documentURL
         }
     }
 
     /// 编辑/历史双向切换：工具栏按钮。
     private func toggleHistory() {
-        if isShowingHistory {
-            historyModel = nil
-        } else if let gitHistory = model.gitHistory {
+        if let gitHistory = detailMode.toggleHistory(gitHistory: model.gitHistory) {
+            NSApp.keyWindow?.makeFirstResponder(nil)
             // 进入历史视图时刷新一次：重置浏览状态并拉取第一页。
             gitHistory.enterHistory()
-            historyModel = gitHistory
         }
     }
 }
