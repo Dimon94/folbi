@@ -152,7 +152,7 @@ final class UnsupportedFileAndContextMenuTests: XCTestCase {
         let actionItems = menu.items.filter { !$0.isSeparatorItem }
         XCTAssertEqual(
             actionItems.map(\.title),
-            ["新建文件…", "新建文件夹…", "复制绝对路径", "复制相对路径", "在 Finder 中显示"]
+            ["新建文件…", "新建文件夹…", "复制绝对路径", "复制相对路径", "在 Finder 中显示", "重命名", "移到废纸篓"]
         )
         for item in actionItems {
             XCTAssertEqual((item.representedObject as? FileNode)?.url, dsStoreURL.standardizedFileURL)
