@@ -1,5 +1,5 @@
-import AppKit
 import CodeEditLanguages
+import Foundation
 import MarkdownUI
 import SwiftUI
 
