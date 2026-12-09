@@ -124,7 +124,15 @@ enum GitOutputParser {
         return changes
     }
 
-    static func patch(stdout: Data, exitCode: Int32) throws -> GitPatch {
+    static func patch(
+        stdout: Data,
+        exitCode: Int32,
+        isTruncated: Bool = false,
+        maximumBytes: Int? = nil
+    ) throws -> GitPatch {
+        if isTruncated || (maximumBytes.map { stdout.count > $0 } ?? false) {
+            throw GitError.exceedsLimit
+        }
         try requireSuccess(exitCode)
         guard let text = String(data: stdout, encoding: .utf8) else {
             throw GitError.parseFailed

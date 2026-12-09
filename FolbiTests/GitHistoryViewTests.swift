@@ -229,13 +229,13 @@ final class GitHistoryViewSelectionTests: XCTestCase {
 
         let model = GitHistoryModel(repositoryURL: repository)
         model.enterHistory()
-        try await GitTestSupport.waitUntil { !model.isLoadingCommits }
+        await model.waitForPendingTasks()
         let binding = GitHistoryView.commitSelectionBinding(model: model)
         XCTAssertNil(binding.wrappedValue)
 
         let second = try XCTUnwrap(model.commits.first { $0.subject == "second" })
         binding.wrappedValue = second.hash
-        try await GitTestSupport.waitUntil { !model.isLoadingChangedFiles }
+        await model.waitForPendingTasks()
         XCTAssertEqual(model.selectedCommit, second)
         XCTAssertEqual(model.changedFiles.map(\.path), ["note.txt"])
 
@@ -245,7 +245,7 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         XCTAssertEqual(model.changedFiles, [])
 
         binding.wrappedValue = second.hash
-        try await GitTestSupport.waitUntil { !model.isLoadingChangedFiles }
+        await model.waitForPendingTasks()
         binding.wrappedValue = nil
         XCTAssertNil(model.selectedCommit)
         XCTAssertEqual(model.changedFiles, [])
@@ -260,14 +260,14 @@ final class GitHistoryViewSelectionTests: XCTestCase {
 
         let model = GitHistoryModel(repositoryURL: repository)
         model.enterHistory()
-        try await GitTestSupport.waitUntil { !model.isLoadingCommits }
+        await model.waitForPendingTasks()
         model.selectCommit(try XCTUnwrap(model.commits.first { $0.subject == "second" }))
-        try await GitTestSupport.waitUntil { !model.isLoadingChangedFiles }
+        await model.waitForPendingTasks()
         let binding = GitHistoryView.fileSelectionBinding(model: model)
         XCTAssertNil(binding.wrappedValue)
 
         binding.wrappedValue = "other.txt"
-        try await GitTestSupport.waitUntil { !model.isLoadingPatch }
+        await model.waitForPendingTasks()
         XCTAssertEqual(model.selectedFile?.path, "other.txt")
         guard case .content = model.patchResult else {
             return XCTFail("选中文件应加载该文件 patch")

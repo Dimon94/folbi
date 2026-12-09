@@ -20,7 +20,7 @@ final class GitHistoryModel: ObservableObject {
     /// PARAM: maximumPatchBytes，单文件 patch 的 UTF-8 字节上限，固定为 1 MiB（spec #42 §4）。
     /// FAIL: 超过上限返回 exceedsLimit，不回滚文件选择。
     /// TEST: repo://FolbiTests/GitHistoryModelTests.swift
-    static let maximumPatchBytes = 1_024 * 1_024
+    nonisolated static let maximumPatchBytes = GitRepositoryReader.maximumPatchBytes
 
     let repositoryURL: URL
 
@@ -59,6 +59,12 @@ final class GitHistoryModel: ObservableObject {
         cancelCommitsTask()
         cancelChangedFilesTask()
         cancelPatchTask()
+    }
+
+    func waitForPendingTasks() async {
+        await commitsTask?.value
+        await changedFilesTask?.value
+        await patchTask?.value
     }
 
     /// 每次进入历史视图时清空浏览状态，并只读取最新一页。
@@ -179,6 +185,11 @@ final class GitHistoryModel: ObservableObject {
                 let patch = try await reader.patch(of: commit.hash, path: file.path, in: repositoryURL)
                 guard !Task.isCancelled, let self, self.patchGeneration == generation else { return }
                 self.patchResult = self.classify(patch)
+                self.isLoadingPatch = false
+                self.patchTask = nil
+            } catch GitError.exceedsLimit {
+                guard !Task.isCancelled, let self, self.patchGeneration == generation else { return }
+                self.patchResult = .exceedsLimit
                 self.isLoadingPatch = false
                 self.patchTask = nil
             } catch is CancellationError {

@@ -10,6 +10,8 @@ enum GitError: Error, Equatable, LocalizedError, Sendable {
     case gitUnavailable
     case notRepository
     case parseFailed
+    case timedOut
+    case exceedsLimit
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +21,10 @@ enum GitError: Error, Equatable, LocalizedError, Sendable {
             return "文件夹不在 Git 仓库中。"
         case .parseFailed:
             return "无法读取 Git 历史。"
+        case .timedOut:
+            return "读取 Git 历史超时。"
+        case .exceedsLimit:
+            return "Git 输出超过大小上限。"
         }
     }
 }
@@ -26,13 +32,47 @@ enum GitError: Error, Equatable, LocalizedError, Sendable {
 struct GitProcessResult: Sendable {
     let stdout: Data
     let exitCode: Int32
+    let isTruncated: Bool
+    let timedOut: Bool
+
+    init(stdout: Data, exitCode: Int32, isTruncated: Bool = false, timedOut: Bool = false) {
+        self.stdout = stdout
+        self.exitCode = exitCode
+        self.isTruncated = isTruncated
+        self.timedOut = timedOut
+    }
+}
+
+private final class ProcessTimeoutState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timedOut = false
+
+    var isTimedOut: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return timedOut
+    }
+
+    func markTimedOut() {
+        lock.lock()
+        defer { lock.unlock() }
+        timedOut = true
+    }
 }
 
 /// git CLI 的只读门面。它只执行仓库识别、提交列表、变更文件和 patch 命令。
 /// 测试坐标：repo://FolbiTests/GitRepositoryReaderTests.swift。
 struct GitRepositoryReader: Sendable {
     typealias Executor = @Sendable ([String]) async throws -> GitProcessResult
+    typealias BoundedExecutor = @Sendable ([String], Int, TimeInterval) async throws -> GitProcessResult
 
+    static let defaultTimeout: TimeInterval = 15
+    static let maximumTopLevelBytes = 64 * 1_024
+    static let maximumCommitsBytes = 4 * 1_024 * 1_024
+    static let maximumChangedFilesBytes = 4 * 1_024 * 1_024
+    static let maximumPatchBytes = 1_024 * 1_024
+
+    private static let readChunkSize = 64 * 1_024
     private static let processQueue = DispatchQueue(
         label: "Folbi.GitRepositoryReader",
         qos: .userInitiated,
@@ -57,16 +97,30 @@ struct GitRepositoryReader: Sendable {
         "GIT_OPTIONAL_LOCKS": "0",
     ]
 
-    private let executor: Executor
+    private let timeout: TimeInterval
+    private let runExecutor: BoundedExecutor
 
-    init() {
-        executor = { arguments in
-            try await Self.run(arguments)
+    init(timeout: TimeInterval = Self.defaultTimeout) {
+        self.timeout = timeout
+        self.runExecutor = { arguments, maxBytes, timeout in
+            try await Self.run(
+                arguments,
+                maxBytes: maxBytes,
+                timeout: timeout
+            )
         }
     }
 
+    init(timeout: TimeInterval = Self.defaultTimeout, boundedExecutor: @escaping BoundedExecutor) {
+        self.timeout = timeout
+        self.runExecutor = boundedExecutor
+    }
+
     init(executor: @escaping Executor) {
-        self.executor = executor
+        self.timeout = Self.defaultTimeout
+        self.runExecutor = { arguments, _, _ in
+            try await executor(arguments)
+        }
     }
 
     /// 从目录向上识别仓库。执行或解析失败时 fail closed，返回 nil。
@@ -74,7 +128,9 @@ struct GitRepositoryReader: Sendable {
         guard let result = try? await execute([
             "-C", directory.path,
             "rev-parse", "--show-toplevel",
-        ]) else {
+        ], maxBytes: Self.maximumTopLevelBytes),
+              !result.isTruncated
+        else {
             return nil
         }
         return try? GitOutputParser.repositoryTopLevel(stdout: result.stdout, exitCode: result.exitCode)
@@ -90,7 +146,8 @@ struct GitRepositoryReader: Sendable {
             "-z",
             "--max-count=\(maxCount)",
             "--skip=\(skip)",
-        ])
+        ], maxBytes: Self.maximumCommitsBytes)
+        guard !result.isTruncated else { throw GitError.exceedsLimit }
         return try GitOutputParser.commits(stdout: result.stdout, exitCode: result.exitCode)
     }
 
@@ -101,7 +158,8 @@ struct GitRepositoryReader: Sendable {
         let result = try await execute([
             "-C", repository.path,
             "diff-tree", "--no-ext-diff", "--no-textconv", "-r", "-M", "--no-commit-id", "--root", "--name-status", "-z", hash,
-        ])
+        ], maxBytes: Self.maximumChangedFilesBytes)
+        guard !result.isTruncated else { throw GitError.exceedsLimit }
         return try GitOutputParser.changedFiles(stdout: result.stdout, exitCode: result.exitCode)
     }
 
@@ -117,21 +175,34 @@ struct GitRepositoryReader: Sendable {
             try validateArgument(path)
             arguments += ["--", path]
         }
-        let result = try await execute(arguments)
-        return try GitOutputParser.patch(stdout: result.stdout, exitCode: result.exitCode)
+        let result = try await execute(arguments, maxBytes: Self.maximumPatchBytes)
+        return try GitOutputParser.patch(
+            stdout: result.stdout,
+            exitCode: result.exitCode,
+            isTruncated: result.isTruncated,
+            maximumBytes: Self.maximumPatchBytes
+        )
     }
 
-    private func execute(_ arguments: [String]) async throws -> GitProcessResult {
+    private func execute(
+        _ arguments: [String],
+        maxBytes: Int
+    ) async throws -> GitProcessResult {
         try Task.checkCancellation()
+        let result: GitProcessResult
         do {
-            return try await executor(Self.isolatedConfigArguments + arguments)
-        } catch is CancellationError {
-            throw CancellationError()
+            result = try await runExecutor(Self.isolatedConfigArguments + arguments, maxBytes, timeout)
         } catch let error as GitError {
             throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw GitError.gitUnavailable
         }
+        if !result.isTruncated, result.timedOut {
+            throw GitError.timedOut
+        }
+        return result
     }
 
     private func validateArgument(_ argument: String) throws {
@@ -148,12 +219,16 @@ struct GitRepositoryReader: Sendable {
 
     static func run(
         _ arguments: [String],
+        maxBytes: Int = maximumPatchBytes,
+        timeout: TimeInterval = defaultTimeout,
         executableURL: URL = URL(fileURLWithPath: "/usr/bin/git")
     ) async throws -> GitProcessResult {
+        guard maxBytes >= 0 else { throw GitError.parseFailed }
         try Task.checkCancellation()
 
         let process = Process()
         let stdout = Pipe()
+        let readHandle = stdout.fileHandleForReading
         process.executableURL = executableURL
         process.arguments = arguments
         process.environment = ProcessInfo.processInfo.environment.merging(
@@ -166,6 +241,7 @@ struct GitRepositoryReader: Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard state.register(continuation: continuation) else {
+                    try? readHandle.close()
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -182,25 +258,82 @@ struct GitRepositoryReader: Sendable {
                     case .cancelled:
                         process.terminationHandler = nil
                         terminationGroup.leave()
+                        try? readHandle.close()
                         state.takeContinuation()?.resume(throwing: CancellationError())
                         return
                     case .failed(let error):
                         process.terminationHandler = nil
                         terminationGroup.leave()
+                        try? readHandle.close()
                         state.takeContinuation()?.resume(throwing: error)
                         return
                     case .launched:
                         break
                     }
 
-                    let data = (try? stdout.fileHandleForReading.readToEnd()) ?? Data()
+                    try? stdout.fileHandleForWriting.close()
+
+                    let timeoutState = ProcessTimeoutState()
+                    let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                    timer.schedule(deadline: .now() + max(0, timeout))
+                    timer.setEventHandler {
+                        timeoutState.markTimedOut()
+                        if process.isRunning {
+                            process.terminate()
+                        }
+                    }
+                    timer.resume()
+
+                    let readLimit = maxBytes < Int.max ? maxBytes + 1 : Int.max
+                    var data = Data()
+                    var isTruncated = false
+                    var readError: Error?
+
+                    do {
+                        while data.count < readLimit {
+                            let toRead = min(Self.readChunkSize, readLimit - data.count)
+                            guard let chunk = try readHandle.read(upToCount: toRead), !chunk.isEmpty else {
+                                break
+                            }
+                            data.append(chunk)
+                        }
+                    } catch {
+                        if !timeoutState.isTimedOut && !state.cancelled {
+                            if process.isRunning {
+                                process.terminate()
+                            }
+                            readError = error
+                        }
+                    }
+
+                    if data.count > maxBytes {
+                        isTruncated = true
+                        try? readHandle.close()
+                        if process.isRunning {
+                            process.terminate()
+                        }
+                    } else {
+                        try? readHandle.close()
+                    }
+
+                    let capturedData = data
+                    let capturedTruncated = isTruncated
+                    let capturedReadError = readError
                     terminationGroup.notify(queue: Self.processQueue) {
+                        timer.cancel()
                         let (continuation, wasCancelled) = state.complete()
                         if wasCancelled {
                             continuation?.resume(throwing: CancellationError())
+                        } else if let capturedReadError, !timeoutState.isTimedOut {
+                            continuation?.resume(throwing: capturedReadError)
                         } else {
                             continuation?.resume(
-                                returning: GitProcessResult(stdout: data, exitCode: process.terminationStatus)
+                                returning: GitProcessResult(
+                                    stdout: capturedData,
+                                    exitCode: process.terminationStatus,
+                                    isTruncated: capturedTruncated,
+                                    timedOut: timeoutState.isTimedOut
+                                )
                             )
                         }
                     }
@@ -227,6 +360,12 @@ private final class ProcessCancellationState: @unchecked Sendable {
 
     init(process: Process) {
         self.process = process
+    }
+
+    var cancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isCancelled
     }
 
     func register(continuation: CheckedContinuation<GitProcessResult, Error>) -> Bool {

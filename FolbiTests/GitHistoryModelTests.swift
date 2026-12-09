@@ -39,25 +39,25 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = GitHistoryModel(repositoryURL: repository, pageSize: 2)
         history.enterHistory()
-        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.commits.map(\.subject), ["third", "second"])
         XCTAssertTrue(history.hasMoreCommits)
 
         history.loadNextPage()
-        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.commits.map(\.subject), ["third", "second", "first"])
         XCTAssertFalse(history.hasMoreCommits)
 
         history.selectCommit(history.commits[0])
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first))
-        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+        await history.waitForPendingTasks()
         XCTAssertNotNil(history.selectedCommit)
         XCTAssertNotNil(history.selectedFile)
 
         try GitTestSupport.commitText("four\n", path: "note.txt", subject: "fourth", in: repository)
         history.enterHistory()
-        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+        await history.waitForPendingTasks()
 
         XCTAssertEqual(history.commits.map(\.subject), ["fourth", "third"])
         XCTAssertNil(history.selectedCommit)
@@ -80,16 +80,15 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = GitHistoryModel(repositoryURL: repository)
         history.enterHistory()
-        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
-
+        await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "root", in: history.commits))
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
 
         XCTAssertEqual(Set(history.changedFiles.map(\.status)), [.added])
         XCTAssertEqual(Set(history.changedFiles.map(\.path)), ["note.txt", "old.txt", "other.txt"])
 
         history.selectCommit(try commit(subject: "changed", in: history.commits))
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
         XCTAssertEqual(
             Dictionary(uniqueKeysWithValues: history.changedFiles.map { ($0.path, $0.status) }),
             [
@@ -105,7 +104,7 @@ final class GitHistoryModelTests: XCTestCase {
 
         let note = try XCTUnwrap(history.changedFiles.first { $0.path == "note.txt" })
         history.selectFile(note)
-        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+        await history.waitForPendingTasks()
         guard case .content(let text) = history.patchResult else {
             return XCTFail("文本文件应返回正常 patch")
         }
@@ -137,31 +136,31 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = GitHistoryModel(repositoryURL: repository, pageSize: 10)
         history.enterHistory()
-        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+        await history.waitForPendingTasks()
 
         history.selectCommit(try commit(subject: "binary", in: history.commits))
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "binary.dat" }))
-        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .binary)
 
         history.selectCommit(try commit(subject: "large", in: history.commits))
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "large.txt" }))
-        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .exceedsLimit)
 
         history.selectCommit(try commit(subject: "merge", in: history.commits))
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.changedFiles, [])
         XCTAssertEqual(history.patchResult, .mergeCommit)
 
         history.selectCommit(try commit(subject: "root", in: history.commits))
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
         let rootFile = try XCTUnwrap(history.changedFiles.first { $0.path == "root.txt" })
         let secondFile = try XCTUnwrap(history.changedFiles.first { $0.path == "second.txt" })
         history.selectFile(rootFile)
-        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+        await history.waitForPendingTasks()
         guard case .content(let retainedText) = history.patchResult else {
             return XCTFail("前置 patch 应加载成功")
         }
@@ -171,12 +170,12 @@ final class GitHistoryModelTests: XCTestCase {
             to: repository.appendingPathComponent(".git-disabled")
         )
         history.selectFile(secondFile)
-        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .failure(.notRepository, retainedContent: retainedText))
 
         let retainedChanges = history.changedFiles
         history.selectCommit(try commit(subject: "root", in: history.commits))
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.changedFiles, retainedChanges)
         XCTAssertEqual(history.changedFilesError, .notRepository)
     }
@@ -212,7 +211,7 @@ final class GitHistoryModelTests: XCTestCase {
         let history = GitHistoryModel(repositoryURL: URL(fileURLWithPath: "/tmp/repo"), reader: reader)
         history.selectCommit(commitA)
         history.selectCommit(commitB)
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
         try await Task.sleep(for: .milliseconds(150))
 
         XCTAssertEqual(history.selectedCommit, commitB)
@@ -220,7 +219,7 @@ final class GitHistoryModelTests: XCTestCase {
 
         history.selectFile(fileA)
         history.selectFile(fileB)
-        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+        await history.waitForPendingTasks()
         try await Task.sleep(for: .milliseconds(150))
 
         XCTAssertEqual(history.selectedFile, fileB)
@@ -250,7 +249,7 @@ final class GitHistoryModelTests: XCTestCase {
         history.loadNextPage()
         XCTAssertTrue(history.isLoadingCommits)
 
-        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+        await history.waitForPendingTasks()
         let invocations = await counter.value
         XCTAssertEqual(invocations, 1)
         XCTAssertEqual(history.commits.map(\.hash), [firstHash, secondHash])
@@ -299,20 +298,75 @@ final class GitHistoryModelTests: XCTestCase {
         let enterStart = clock.now
         history.enterHistory()
         XCTAssertLessThan(clock.now - enterStart, .milliseconds(50))
-        try await GitTestSupport.waitUntil { !history.isLoadingCommits }
+        await history.waitForPendingTasks()
         let firstCommit = try XCTUnwrap(history.commits.first)
 
         let commitStart = clock.now
         history.selectCommit(firstCommit)
         XCTAssertLessThan(clock.now - commitStart, .milliseconds(50))
-        try await GitTestSupport.waitUntil { !history.isLoadingChangedFiles }
+        await history.waitForPendingTasks()
         let firstFile = try XCTUnwrap(history.changedFiles.first)
 
         let fileStart = clock.now
         history.selectFile(firstFile)
         XCTAssertLessThan(clock.now - fileStart, .milliseconds(50))
-        try await GitTestSupport.waitUntil { !history.isLoadingPatch }
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .content("@@ -1 +1 @@\n-a\n+b\n"))
+    }
+
+    func testSubprocessExecutionRunsOffMainActorAndDiscardsStaleFileSelection() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        try Data("first\n".utf8).write(to: repository.appendingPathComponent("first.txt"))
+        try Data("second\n".utf8).write(to: repository.appendingPathComponent("second.txt"))
+        try GitTestSupport.commitAll(subject: "root", in: repository)
+
+        let firstStarted = AsyncSignal()
+        let releaseFirst = AsyncSignal()
+        let threadRecorder = OffMainThreadRecorder()
+
+        let reader = GitRepositoryReader(boundedExecutor: { arguments, maxBytes, timeout in
+            let isPatch = arguments.contains("-p")
+            let isLog = arguments.contains("log")
+            let isNameStatus = arguments.contains("--name-status")
+            if isLog || isNameStatus || isPatch {
+                await threadRecorder.record(!isOnMainThread())
+            }
+            if isPatch && arguments.last == "first.txt" {
+                await firstStarted.signal()
+                await releaseFirst.wait()
+                return GitProcessResult(stdout: Data("stale first patch\n".utf8), exitCode: 0)
+            }
+            return try await GitRepositoryReader.run(arguments, maxBytes: maxBytes, timeout: timeout)
+        })
+
+        let history = GitHistoryModel(repositoryURL: repository, reader: reader)
+        history.enterHistory()
+        await history.waitForPendingTasks()
+        history.selectCommit(try XCTUnwrap(history.commits.first))
+        await history.waitForPendingTasks()
+
+        let firstFile = try XCTUnwrap(history.changedFiles.first { $0.path == "first.txt" })
+        let secondFile = try XCTUnwrap(history.changedFiles.first { $0.path == "second.txt" })
+
+        history.selectFile(firstFile)
+        await firstStarted.wait()
+
+        history.selectFile(secondFile)
+        await history.waitForPendingTasks()
+        await releaseFirst.signal()
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(history.selectedFile, secondFile)
+        guard case .content(let text) = history.patchResult else {
+            return XCTFail("第二次选择的文件应返回正常 patch")
+        }
+        XCTAssertTrue(text.contains("second.txt"))
+        XCTAssertFalse(text.contains("stale first patch"))
+
+        let offMainFlags = await threadRecorder.flags
+        XCTAssertFalse(offMainFlags.isEmpty)
+        XCTAssertTrue(offMainFlags.allSatisfy { $0 })
     }
 
     private func commit(subject: String, in commits: [GitCommit]) throws -> GitCommit {
@@ -326,4 +380,37 @@ private actor InvocationCounter {
     func increment() {
         value += 1
     }
+}
+
+private actor OffMainThreadRecorder {
+    private(set) var flags: [Bool] = []
+
+    func record(_ isOffMain: Bool) {
+        flags.append(isOffMain)
+    }
+}
+
+private actor AsyncSignal {
+    private var isSignaled = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func signal() {
+        isSignaled = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.resume()
+        }
+    }
+
+    func wait() async {
+        if isSignaled { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+}
+
+private func isOnMainThread() -> Bool {
+    Thread.isMainThread
 }
