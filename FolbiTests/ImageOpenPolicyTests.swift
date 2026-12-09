@@ -35,6 +35,12 @@ final class ImageOpenPolicyTests: XCTestCase {
         XCTAssertEqual(ImageOpenPolicy.evaluate(fixtureURL("over-limit.png")), .exceedsPixelLimit)
     }
 
+    func testMultiFrameGIFEnforcesCumulativePixelAndFrameLimits() {
+        XCTAssertEqual(ImageOpenPolicy.evaluate(fixtureURL("animated.gif")), .displayable)
+        XCTAssertEqual(ImageOpenPolicy.evaluate(fixtureURL("over-pixel-limit.gif")), .exceedsPixelLimit)
+        XCTAssertEqual(ImageOpenPolicy.evaluate(fixtureURL("over-frame-limit.gif")), .exceedsPixelLimit)
+    }
+
     private func fixtureURL(_ name: String) -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

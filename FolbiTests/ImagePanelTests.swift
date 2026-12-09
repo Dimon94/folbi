@@ -53,6 +53,14 @@ final class ImagePanelTests: XCTestCase {
         }
     }
 
+    func testOverLimitMultiFrameGIFReportsPixelLimit() {
+        for name in ["over-pixel-limit.gif", "over-frame-limit.gif"] {
+            guard case .exceedsPixelLimit = ImagePanel.load(url: fixtureURL(name), maxPixelSize: 512) else {
+                return XCTFail("\(name) 应走超限占位")
+            }
+        }
+    }
+
     func testNonImageContentReportsDecodeFailure() {
         // 内容为文本，扩展名为图片：二次读头不符即占位，不上屏。
         guard case .decodeFailed = ImagePanel.load(url: fixtureURL("notes.webp"), maxPixelSize: 512) else {

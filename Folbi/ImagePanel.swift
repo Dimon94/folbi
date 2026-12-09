@@ -50,7 +50,7 @@ struct ImagePanel: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel("图片 \(url.lastPathComponent)")
         case .exceedsPixelLimit:
-            placeholder("图片像素超过 1 亿上限，无法显示。")
+            placeholder("图片像素或帧数超过上限，无法显示。")
         case .decodeFailed:
             placeholder("图片已损坏或无法解码，无法显示。")
         }
@@ -100,7 +100,6 @@ struct ImagePanel: View {
 
     /// GIF 分流：内容类型为 GIF 才接管，产出动画内容；GIF 文件无法被 AppKit 解析时回落
     /// 解码失败占位，与静态路径同一失败语义。非 GIF 返回 nil，继续走降采样路径。
-    /// NSImageView 播放时按需解码全部帧；首帧像素上限已由 `ImageOpenPolicy` 拦截。
     private static func gifContent(url: URL) -> Content? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
