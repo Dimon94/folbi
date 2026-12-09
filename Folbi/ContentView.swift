@@ -14,24 +14,194 @@ struct EmptyStateEntrancePolicy {
     }
 }
 
+enum DetailViewSegment: Hashable, Identifiable {
+    case content
+    case markdownPreview
+    case gitHistory
+
+    var id: Self { self }
+
+    func title(documentURL: URL?) -> String {
+        switch self {
+        case .content:
+            return documentURL != nil ? "编辑" : "文件"
+        case .markdownPreview:
+            return "预览"
+        case .gitHistory:
+            return "历史"
+        }
+    }
+
+    static func available(content: WorkspaceContent?, hasGitHistory: Bool) -> [DetailViewSegment] {
+        let documentURL: URL?
+        if case .document(let url) = content {
+            documentURL = url
+        } else {
+            documentURL = nil
+        }
+        var segments: [DetailViewSegment] = [.content]
+        if MarkdownPreviewability.isPreviewable(documentURL: documentURL) {
+            segments.append(.markdownPreview)
+        }
+        if hasGitHistory {
+            segments.append(.gitHistory)
+        }
+        return segments
+    }
+}
+
+enum DetailViewMode {
+    case content
+    case markdownPreview(URL)
+    case gitHistory(GitHistoryModel)
+
+    var isShowingHistory: Bool {
+        if case .gitHistory = self {
+            return true
+        }
+        return false
+    }
+
+    var historyModel: GitHistoryModel? {
+        if case .gitHistory(let model) = self {
+            return model
+        }
+        return nil
+    }
+
+    var showsDocumentToolbarItems: Bool {
+        !isShowingHistory
+    }
+
+    func isPreviewing(documentURL: URL?) -> Bool {
+        guard case .markdownPreview(let previewURL) = self,
+              let documentURL else {
+            return false
+        }
+        return previewURL == documentURL
+    }
+
+    func activeSegment(content: WorkspaceContent?, hasGitHistory: Bool) -> DetailViewSegment {
+        let documentURL: URL?
+        if case .document(let url) = content {
+            documentURL = url
+        } else {
+            documentURL = nil
+        }
+        switch self {
+        case .content:
+            return .content
+        case .markdownPreview(let url):
+            guard url == documentURL,
+                  MarkdownPreviewability.isPreviewable(documentURL: documentURL) else {
+                return .content
+            }
+            return .markdownPreview
+        case .gitHistory:
+            return hasGitHistory ? .gitHistory : .content
+        }
+    }
+
+    @MainActor
+    mutating func select(
+        segment: DetailViewSegment,
+        content: WorkspaceContent?,
+        gitHistory: GitHistoryModel?,
+        resignFirstResponder: () -> Void
+    ) {
+        let documentURL: URL?
+        if case .document(let url) = content {
+            documentURL = url
+        } else {
+            documentURL = nil
+        }
+        switch segment {
+        case .content:
+            self = .content
+        case .markdownPreview:
+            guard let documentURL,
+                  MarkdownPreviewability.isPreviewable(documentURL: documentURL) else {
+                return
+            }
+            if case .markdownPreview(let currentURL) = self, currentURL == documentURL {
+                return
+            }
+            resignFirstResponder()
+            self = .markdownPreview(documentURL)
+        case .gitHistory:
+            guard let gitHistory else {
+                return
+            }
+            if case .gitHistory(let currentHistory) = self, currentHistory === gitHistory {
+                return
+            }
+            resignFirstResponder()
+            gitHistory.enterHistory()
+            self = .gitHistory(gitHistory)
+        }
+    }
+
+    @MainActor
+    mutating func toggleMarkdownPreview(
+        content: WorkspaceContent?,
+        resignFirstResponder: () -> Void
+    ) {
+        guard case .document(let documentURL) = content,
+              MarkdownPreviewability.isPreviewable(documentURL: documentURL) else {
+            return
+        }
+        if isPreviewing(documentURL: documentURL) {
+            self = .content
+        } else {
+            resignFirstResponder()
+            self = .markdownPreview(documentURL)
+        }
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
 
-    /// 预览模式开关（spec #10 §2）：视图层状态，值为正在预览的文档 URL，不进入 WorkspaceModel。
-    /// 切换文档后 URL 不再匹配即回到编辑模式；onChange 再清空，切回旧文档也不恢复预览（不做按文档记忆）。
-    @State private var previewingDocumentURL: URL?
-    /// 历史模式开关（spec #42 §2、#45）：视图层状态，值为进入历史视图时的 GitHistoryModel 句柄。
-    /// 进入历史视图时由 model.gitHistory 重建并拉取第一页；切回编辑器时恢复进入前状态。
-    @State private var historyModel: GitHistoryModel?
+    @State private var detailMode: DetailViewMode = .content
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
 
     private var isPreviewing: Bool {
-        previewingDocumentURL != nil && previewingDocumentURL == model.documentURL
+        detailMode.isPreviewing(documentURL: model.documentURL)
     }
 
     private var isShowingHistory: Bool {
-        historyModel != nil
+        detailMode.isShowingHistory
+    }
+
+    private var availableSegments: [DetailViewSegment] {
+        DetailViewSegment.available(
+            content: model.currentContent,
+            hasGitHistory: model.gitHistory != nil
+        )
+    }
+
+    private var detailSegmentBinding: Binding<DetailViewSegment> {
+        Binding(
+            get: {
+                detailMode.activeSegment(
+                    content: model.currentContent,
+                    hasGitHistory: model.gitHistory != nil
+                )
+            },
+            set: { segment in
+                detailMode.select(
+                    segment: segment,
+                    content: model.currentContent,
+                    gitHistory: model.gitHistory,
+                    resignFirstResponder: resignFirstResponder
+                )
+            }
+        )
+    }
+
+    private var modeSwitcherHelpText: String {
+        availableSegments.contains(.markdownPreview) ? "切换视图模式（预览：⌘⇧V）" : "切换视图模式"
     }
 
     var body: some View {
@@ -40,8 +210,10 @@ struct ContentView: View {
                 if model.roots.isEmpty {
                     EmptySidebar(model: model)
                 } else {
-                    FolderTreeView(model: model)
-                        .accessibilityLabel("文件树")
+                    FolderTreeView(model: model) {
+                        detailMode = .content
+                    }
+                    .accessibilityLabel("文件树")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,11 +251,11 @@ struct ContentView: View {
                         .allowsHitTesting(!isShowingHistory)
                         .accessibilityHidden(isShowingHistory)
 
-                        if let historyModel = historyModel {
+                        if let historyModel = detailMode.historyModel {
                             GitHistoryView(model: historyModel)
                         }
                     }
-                } else if let historyModel = historyModel {
+                } else if let historyModel = detailMode.historyModel {
                     GitHistoryView(model: historyModel)
                 } else if case .image(let url) = model.currentContent {
                     ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
@@ -113,7 +285,7 @@ struct ContentView: View {
                 .help("打开根文件夹")
             }
 
-            if model.documentURL != nil {
+            if model.documentURL != nil && detailMode.showsDocumentToolbarItems {
                 ToolbarItem(placement: .automatic) {
                     Button {
                         Task {
@@ -139,40 +311,27 @@ struct ContentView: View {
                 }
             }
 
-            if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
+            if availableSegments.count > 1 {
                 ToolbarItem(placement: .automatic) {
-                    Button {
-                        togglePreview()
-                    } label: {
-                        Label(isPreviewing ? "编辑" : "预览",
-                              systemImage: isPreviewing ? "pencil" : "eye")
+                    Picker("视图模式", selection: detailSegmentBinding) {
+                        ForEach(availableSegments) { segment in
+                            Text(segment.title(documentURL: model.documentURL))
+                                .tag(segment)
+                        }
                     }
-                    .help("切换预览（⌘⇧V）")
-                }
-            }
-
-            if model.gitHistory != nil {
-                ToolbarItem(placement: .automatic) {
-                    Button {
-                        toggleHistory()
-                    } label: {
-                        Label(isShowingHistory ? "编辑" : "历史",
-                              systemImage: isShowingHistory ? "pencil" : "clock")
-                    }
-                    // spec #42 §1 裁定入口不配快捷键；help 不再暗示不存在的 ⌘⇧H。
-                    .help(isShowingHistory ? "切回编辑器" : "切换到历史视图")
-                    .accessibilityAddTraits(isShowingHistory ? [.isSelected] : [])
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel("视图模式")
+                    .help(modeSwitcherHelpText)
                 }
             }
         }
-        .onChange(of: model.currentContent) { content in
-            previewingDocumentURL = nil
-            if case .readOnlyPreview = content {
-                historyModel = nil
-            }
+        .onChange(of: model.currentContent) { _ in
+            detailMode = .content
         }
         .onChange(of: model.gitHistory.map { ObjectIdentifier($0) }) { _ in
-            historyModel = nil
+            detailMode = .content
         }
         .onAppear {
             Task {
@@ -180,32 +339,15 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .toggleMarkdownPreview)) { _ in
-            togglePreview()
+            detailMode.toggleMarkdownPreview(
+                content: model.currentContent,
+                resignFirstResponder: resignFirstResponder
+            )
         }
     }
 
-    /// 编辑/预览双向切换：工具栏按钮与 View 菜单通知共用同一入口。
-    private func togglePreview() {
-        guard MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) else { return }
-        if isPreviewing {
-            previewingDocumentURL = nil
-        } else {
-            // 编辑器保持挂载但不可见，先交出键盘焦点，避免按键落入不可见编辑器。
-            historyModel = nil
-            NSApp.keyWindow?.makeFirstResponder(nil)
-            previewingDocumentURL = model.documentURL
-        }
-    }
-
-    /// 编辑/历史双向切换：工具栏按钮。
-    private func toggleHistory() {
-        if isShowingHistory {
-            historyModel = nil
-        } else if let gitHistory = model.gitHistory {
-            // 进入历史视图时刷新一次：重置浏览状态并拉取第一页。
-            gitHistory.enterHistory()
-            historyModel = gitHistory
-        }
+    private func resignFirstResponder() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
     }
 }
 
