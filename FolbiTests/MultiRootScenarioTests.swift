@@ -299,6 +299,39 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTAssertNil(coordinator.contextMenu(for: childNode).item(withTitle: "从侧边栏移除"))
     }
 
+    func testS11ContextMenuAndSelectionGateExcludeRootFoldersFromRenameAndTrash() async throws {
+        let fixture = try makeFixture()
+        let a = try fixture.folder("A")
+        let b = try fixture.folder("B")
+        let child = try fixture.file("b.txt", in: b)
+        let model = fixture.makeModel()
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
+        XCTAssertTrue(model.addRootFolder(b, presentsError: false))
+        let coordinator = FolderTreeView.Coordinator(model: model)
+        let outline = NSOutlineView()
+        coordinator.update(roots: model.roots, revision: model.treeRevision,
+                           selectedURL: model.treeSelectionURL, usesBrandSkin: false)
+        let nodes = try (0..<2).map { try XCTUnwrap(coordinator.outlineView(outline, child: $0, ofItem: nil) as? FileNode) }
+        for root in nodes {
+            let menu = coordinator.contextMenu(for: root)
+            XCTAssertNil(menu.item(withTitle: "重命名"))
+            XCTAssertNil(menu.item(withTitle: "移到废纸篓"))
+            XCTAssertFalse(model.canModifyItem(at: root.url))
+        }
+        model.treeSelectionURL = a
+        XCTAssertFalse(model.canModifySelectedTreeItem)
+
+        let childNode = try XCTUnwrap(coordinator.outlineView(outline, child: 0, ofItem: nodes[1]) as? FileNode)
+        let childMenu = coordinator.contextMenu(for: childNode)
+        XCTAssertNotNil(childMenu.item(withTitle: "重命名"))
+        XCTAssertNotNil(childMenu.item(withTitle: "移到废纸篓"))
+        XCTAssertTrue(model.canModifyItem(at: childNode.url))
+
+        model.treeSelectionURL = child
+        XCTAssertTrue(model.canModifySelectedTreeItem)
+    }
+
     func testNewItemInDeletedRootReportsMissingFolder() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
