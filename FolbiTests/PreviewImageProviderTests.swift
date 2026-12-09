@@ -94,7 +94,7 @@ final class PreviewImageProviderTests: XCTestCase {
         }
     }
 
-    func testRemoteHTTPURLGoesToNetworkBranch() throws {
+    func testRemoteHTTPSURLReturnsPlaceholderWhenOptInIsOff() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }
         let remote = URL(string: "https://example.com/pic.png")!
@@ -105,10 +105,207 @@ final class PreviewImageProviderTests: XCTestCase {
             rootURL: fixture.rootURL
         )
 
+        guard case .placeholder(let name) = load else {
+            return XCTFail("未开启远程图片加载时应走占位，得到 \(load)")
+        }
+        XCTAssertEqual(name, "pic.png")
+
+        let localLoad = PreviewImageProvider.classify(
+            url: fixture.insideImageURL,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            allowRemoteImages: false
+        )
+        guard case .local = localLoad else {
+            return XCTFail("关闭远程图片加载时本地图片仍应正常加载，得到 \(localLoad)")
+        }
+    }
+
+    func testRemotePublicHTTPSURLLoadsOnlyWhenOptInIsEnabled() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let remote = URL(string: "https://example.com/pic.png")!
+
+        let load = PreviewImageProvider.classify(
+            url: remote,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            allowRemoteImages: true
+        )
+
         guard case .remote(let url) = load else {
-            return XCTFail("远程 http(s) 图片应走网络加载分支，得到 \(load)")
+            return XCTFail("开启远程图片加载后公开 https 图片应走网络加载分支，得到 \(load)")
         }
         XCTAssertEqual(url, remote)
+    }
+
+    func testRemoteInsecureAndNonPublicURLsAreRejectedEvenWhenOptInIsEnabled() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+
+        let rejectedURLs = [
+            "http://example.com/pic.png",
+            "https://user:pass@example.com/pic.png",
+            "https://user@example.com/pic.png",
+            "https://localhost:18443/ssrf-marker.png",
+            "https://sub.localhost/pic.png",
+            "https://printer.local/pic.png",
+            "https://metadata.google.internal/pic.png",
+            "https://intranet/pic.png",
+            "https://127.0.0.1/pic.png",
+            "https://127.1/pic.png",
+            "https://2130706433/pic.png",
+            "https://0.0.0.0/pic.png",
+            "https://10.0.0.1/pic.png",
+            "https://172.16.0.1/pic.png",
+            "https://192.168.1.1/pic.png",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://100.64.0.1/pic.png",
+            "https://[::1]/pic.png",
+            "https://[fe80::1]/pic.png",
+            "https://[fc00::1]/pic.png",
+            "https://[fd12:3456::1]/pic.png",
+            "https://[::ffff:127.0.0.1]/pic.png",
+            "https://[::ffff:169.254.169.254]/pic.png",
+            "https://[::ffff:10.0.0.1]/pic.png",
+        ]
+
+        for raw in rejectedURLs {
+            let url = try XCTUnwrap(URL(string: raw))
+            let load = PreviewImageProvider.classify(
+                url: url,
+                documentURL: fixture.documentURL,
+                rootURL: fixture.rootURL,
+                allowRemoteImages: true
+            )
+            guard case .placeholder = load else {
+                return XCTFail("非公开或不安全远程 URL 应被拒绝：\(raw)，得到 \(load)")
+            }
+        }
+    }
+
+    func testRemotePublicIPLiteralsAreAllowedWhenOptInIsEnabled() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+
+        let allowedURLs = [
+            "https://93.184.216.34/pic.png",
+            "https://[2606:2800:220:1:248:1893:25c8:1946]/pic.png",
+        ]
+
+        for raw in allowedURLs {
+            let url = try XCTUnwrap(URL(string: raw))
+            let load = PreviewImageProvider.classify(
+                url: url,
+                documentURL: fixture.documentURL,
+                rootURL: fixture.rootURL,
+                allowRemoteImages: true
+            )
+            guard case .remote(let resolved) = load else {
+                return XCTFail("公开 IP 字面量在开启远程图片加载后应允许：\(raw)，得到 \(load)")
+            }
+            XCTAssertEqual(resolved, url)
+        }
+    }
+
+    func testDNSResolutionValidationBlocksPrivateAndReboundAddresses() throws {
+        let publicURL = try XCTUnwrap(URL(string: "https://images.example.com/pic.png"))
+
+        XCTAssertNotNil(
+            HardenedRemoteImageLoader.validateAndResolve(publicURL) { _ in ["93.184.216.34"] }
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateAndResolve(publicURL) { _ in ["127.0.0.1"] }
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateAndResolve(publicURL) { _ in ["169.254.169.254"] }
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateAndResolve(publicURL) { _ in ["::ffff:127.0.0.1"] }
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateAndResolve(publicURL) { _ in ["93.184.216.34", "10.0.0.5"] }
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateAndResolve(publicURL) { _ in [] }
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateAndResolve(publicURL) { _ in nil }
+        )
+    }
+
+    func testRedirectValidationBlocksDowngradePrivateAndLimitExceeded() throws {
+        let publicRedirect = try XCTUnwrap(URL(string: "https://cdn.example.com/pic.png"))
+        let httpDowngrade = try XCTUnwrap(URL(string: "http://cdn.example.com/pic.png"))
+        let privateRedirect = try XCTUnwrap(URL(string: "https://169.254.169.254/latest/meta-data/"))
+
+        XCTAssertEqual(
+            HardenedRemoteImageLoader.validateRedirect(
+                currentRedirectCount: 0,
+                newURL: publicRedirect,
+                resolver: { _ in ["93.184.216.34"] }
+            ),
+            publicRedirect
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateRedirect(
+                currentRedirectCount: 0,
+                newURL: publicRedirect,
+                resolver: { _ in ["127.0.0.1"] }
+            )
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateRedirect(
+                currentRedirectCount: 0,
+                newURL: httpDowngrade,
+                resolver: { _ in ["93.184.216.34"] }
+            )
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateRedirect(
+                currentRedirectCount: 0,
+                newURL: privateRedirect,
+                resolver: { _ in ["93.184.216.34"] }
+            )
+        )
+        XCTAssertNil(
+            HardenedRemoteImageLoader.validateRedirect(
+                currentRedirectCount: HardenedRemoteImageLoader.maxRedirects,
+                newURL: publicRedirect,
+                resolver: { _ in ["93.184.216.34"] }
+            )
+        )
+    }
+
+    func testEphemeralSessionConfigurationDisablesSharedState() {
+        let configuration = HardenedRemoteImageLoader.makeEphemeralConfiguration()
+        XCTAssertNil(configuration.httpCookieStorage)
+        XCTAssertFalse(configuration.httpShouldSetCookies)
+        XCTAssertNil(configuration.urlCredentialStorage)
+        XCTAssertNil(configuration.urlCache)
+        XCTAssertEqual(configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertEqual(configuration.timeoutIntervalForRequest, HardenedRemoteImageLoader.requestTimeout)
+        XCTAssertEqual(configuration.timeoutIntervalForResource, HardenedRemoteImageLoader.resourceTimeout)
+    }
+
+    func testDecodeValidatedImageEnforcesImageOpenPolicy() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+
+        let validData = try Data(contentsOf: fixture.insideImageURL)
+        XCTAssertNotNil(HardenedRemoteImageLoader.decodeValidatedImage(from: validData))
+        XCTAssertNil(HardenedRemoteImageLoader.decodeValidatedImage(from: Data("not an image".utf8)))
+        XCTAssertNil(
+            HardenedRemoteImageLoader.decodeValidatedImage(
+                from: Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"/>".utf8)
+            )
+        )
+
+        let overLimitURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/ImageOpenPolicy/over-limit.png")
+        let overLimitData = try Data(contentsOf: overLimitURL)
+        XCTAssertNil(HardenedRemoteImageLoader.decodeValidatedImage(from: overLimitData))
     }
 
     func testUnsupportedSchemeFallsToPlaceholder() {
@@ -117,7 +314,8 @@ final class PreviewImageProviderTests: XCTestCase {
         let load = PreviewImageProvider.classify(
             url: unsupported,
             documentURL: nil,
-            rootURL: nil
+            rootURL: nil,
+            allowRemoteImages: true
         )
 
         guard case .placeholder(let name) = load else {
@@ -135,7 +333,7 @@ final class PreviewImageProviderTests: XCTestCase {
         XCTAssertNil(name)
     }
 
-    func testMissingContextFailsClosedForLocalButKeepsRemote() throws {
+    func testMissingContextFailsClosedForLocalButKeepsRemoteWhenOptInEnabled() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanup() }
 
@@ -149,9 +347,19 @@ final class PreviewImageProviderTests: XCTestCase {
         }
 
         let remote = URL(string: "https://example.com/pic.png")!
-        let network = PreviewImageProvider.classify(url: remote, documentURL: nil, rootURL: nil)
+        let gated = PreviewImageProvider.classify(url: remote, documentURL: nil, rootURL: nil)
+        guard case .placeholder = gated else {
+            return XCTFail("未开启远程图片加载时应走占位，得到 \(gated)")
+        }
+
+        let network = PreviewImageProvider.classify(
+            url: remote,
+            documentURL: nil,
+            rootURL: nil,
+            allowRemoteImages: true
+        )
         guard case .remote = network else {
-            return XCTFail("远程图片不依赖本地上下文，仍应走网络加载分支，得到 \(network)")
+            return XCTFail("远程图片不依赖本地上下文，开启后仍应走网络加载分支，得到 \(network)")
         }
     }
 
@@ -306,11 +514,25 @@ final class PreviewImageProviderTests: XCTestCase {
         )
         XCTAssertEqual(
             PreviewImageProvider.route(url: httpsURL, documentURL: nil, rootURL: nil),
+            .placeholder(name: "pic.png")
+        )
+        XCTAssertEqual(
+            PreviewImageProvider.route(
+                url: httpsURL,
+                documentURL: nil,
+                rootURL: nil,
+                allowRemoteImages: true
+            ),
             .remote(httpsURL)
         )
         XCTAssertEqual(
-            PreviewImageProvider.route(url: httpURL, documentURL: doc, rootURL: root),
-            .remote(httpURL)
+            PreviewImageProvider.route(
+                url: httpURL,
+                documentURL: doc,
+                rootURL: root,
+                allowRemoteImages: true
+            ),
+            .placeholder(name: "pic.png")
         )
         XCTAssertEqual(
             PreviewImageProvider.route(url: localPNG, documentURL: nil, rootURL: nil),
@@ -529,14 +751,26 @@ final class PreviewImageProviderTests: XCTestCase {
         XCTAssertEqual(corruptName, "corrupt.png")
 
         let remote = URL(string: "https://example.com/pic.png")!
-        let remoteLoad = await PreviewImageProvider.loadAsync(
+        let gatedRemoteLoad = await PreviewImageProvider.loadAsync(
             url: remote,
             documentURL: fixture.documentURL,
             rootURL: fixture.rootURL,
             cache: cache
         )
+        guard case .placeholder(let gatedRemoteName) = gatedRemoteLoad else {
+            return XCTFail("未开启远程图片加载时异步加载应走占位，得到 \(gatedRemoteLoad)")
+        }
+        XCTAssertEqual(gatedRemoteName, "pic.png")
+
+        let remoteLoad = await PreviewImageProvider.loadAsync(
+            url: remote,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            allowRemoteImages: true,
+            cache: cache
+        )
         guard case .remote(let remoteURL) = remoteLoad else {
-            return XCTFail("远程 URL 异步加载应走网络分支，得到 \(remoteLoad)")
+            return XCTFail("开启远程图片加载后公开远程 URL 异步加载应走网络分支，得到 \(remoteLoad)")
         }
         XCTAssertEqual(remoteURL, remote)
     }

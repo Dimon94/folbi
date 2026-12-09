@@ -53,37 +53,57 @@ struct MarkdownPreviewView: View {
     /// 渲染序号：切分在后台线程，外部修改连发时晚到的旧结果不得覆盖新结果。
     /// 读写在主线程，经 @State 存储，跨任务捕获比较的是最新值。
     @State private var renderSequence = 0
+    @State private var allowRemoteImages = false
     @State private var imageCache = PreviewImageCache()
 
     var body: some View {
         let markdownTheme = Theme.surface(surfaceTheme.markdown)
-        ScrollView {
-            if let chunks {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(chunks) { chunk in
-                        Markdown(chunk.text, imageBaseURL: documentURL)
-                            .markdownTheme(markdownTheme)
-                            .markdownImageProvider(
-                                PreviewImageProvider(
-                                    documentURL: documentURL,
-                                    rootURL: rootURL,
-                                    cache: imageCache
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Toggle("加载远程图片", isOn: $allowRemoteImages)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.caption)
+                    .foregroundStyle(surfaceTheme.markdown.secondaryText)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(surfaceTheme.isBrandSkin ? surfaceTheme.layeredSurface : Color.clear)
+
+            Divider()
+                .overlay(surfaceTheme.isBrandSkin ? surfaceTheme.divider : Color.clear)
+
+            ScrollView {
+                if let chunks {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(chunks) { chunk in
+                            Markdown(chunk.text, imageBaseURL: documentURL)
+                                .markdownTheme(markdownTheme)
+                                .markdownImageProvider(
+                                    PreviewImageProvider(
+                                        documentURL: documentURL,
+                                        rootURL: rootURL,
+                                        allowRemoteImages: allowRemoteImages,
+                                        cache: imageCache
+                                    )
                                 )
-                            )
-                            .markdownTextStyle {
-                                BackgroundColor(nil)
-                            }
-                            .textSelection(.enabled)
-                            .padding(.horizontal)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                                .markdownTextStyle {
+                                    BackgroundColor(nil)
+                                }
+                                .textSelection(.enabled)
+                                .padding(.horizontal)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
+                    .padding(.vertical)
                 }
-                .padding(.vertical)
             }
         }
         .background(surfaceTheme.markdown.background)
         .onAppear(perform: startRender)
         .onChange(of: text) { _ in startRender() }
+        .onChange(of: documentURL) { _ in allowRemoteImages = false }
     }
 
     /// 启动一次渲染流程：全文切分放后台线程，块结果回主线程一次性换上；
