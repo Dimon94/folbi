@@ -141,158 +141,754 @@ enum InlineDiffParser {
     }
 }
 
-/// 差异栏的统一单列渲染。行级 LazyVStack 懒渲染：首帧只物化可视行，行视图与文本测量随滚动渐进；
-/// 内容超宽时双轴滚动（单一 ScrollView）。
-/// patch 上限 1 MiB（repo://Folbi/GitHistoryModel.swift），body 内的单次线性解析开销有界。
-/// Equatable：视图唯一输入是 patchText，模型无关发布（如提交列表翻页）不触发重解析。
 struct InlineDiffView: View, Equatable {
-    /// 单文件 patch 文本（GitPatch.text）。
     let patchText: String
 
     var body: some View {
         let rows = InlineDiffParser.rows(from: patchText)
         if rows.isEmpty {
-            // 纯重命名、纯模式变更等无 hunk 的 patch。
             HistoryColumnPlaceholder(message: "无文本差异", systemImage: "doc.text")
         } else {
-            GeometryReader { proxy in
-                ScrollView([.horizontal, .vertical]) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(rows) { row in
-                            InlineDiffRowView(row: row, patchText: patchText, minWidth: proxy.size.width)
-                        }
-                    }
-                    .frame(minWidth: proxy.size.width, alignment: .leading)
-                }
-            }
+            InlineDiffCanvas(patchText: patchText, rows: rows)
         }
     }
 }
 
-private struct InlineDiffRowView: View {
-    let row: InlineDiffRow
-    let patchText: String
-    let minWidth: CGFloat
-    @Environment(\.appearanceMode) private var appearanceMode
+struct InlineDiffPalette: Equatable {
+    let appearanceMode: AppearanceMode
+    let colorScheme: ColorScheme
 
-    var body: some View {
-        switch row {
-        case .hunkHeader(let id, let text):
-            Text(text)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .textSelection(.enabled)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .leading)
-                .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
-                .contentShape(Rectangle())
-                .contextMenu {
-                    rowCopyMenu(rowID: id, lineText: text)
-                }
-        case .noNewlineMarker:
-            Text("行尾无换行符")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .leading)
-        case .line(let id, let kind, let oldLine, let newLine, let text):
-            HStack(spacing: 0) {
-                gutter(oldLine, kind: kind)
-                gutter(newLine, kind: kind)
-                Text(sign(for: kind))
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(signColor(for: kind))
-                    .frame(width: 14)
-                    .frame(maxHeight: .infinity)
-                    .background(contentBackground(for: kind))
-                Text(text.isEmpty ? " " : text)
-                    .font(.system(size: 13, design: .monospaced))
-                    .lineLimit(1)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .frame(maxHeight: .infinity, alignment: .leading)
-                    .background(contentBackground(for: kind))
-            }
-            .frame(minWidth: minWidth, alignment: .leading)
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
-            .contextMenu {
-                rowCopyMenu(rowID: id, lineText: text)
-            }
+    var usesBrandSkin: Bool { appearanceMode.usesBrandSkin }
+
+    var effectiveAppearance: NSAppearance? {
+        switch appearanceMode {
+        case .system:
+            return nil
+        case .light, .folbiCream:
+            return NSAppearance(named: .aqua)
+        case .dark:
+            return NSAppearance(named: .darkAqua)
         }
     }
 
-    @ViewBuilder
-    private func rowCopyMenu(rowID: Int, lineText: String) -> some View {
-        Button("复制当前行") {
-            copyToPasteboard(lineText)
-        }
-        Button("复制当前 Hunk") {
-            copyToPasteboard(InlineDiffParser.hunkText(forRowID: rowID, in: patchText) ?? lineText)
-        }
-        Divider()
-        Button("复制完整补丁") {
-            copyToPasteboard(patchText)
-        }
+    var background: NSColor {
+        usesBrandSkin ? NSColor(BrandPalette.surface) : .textBackgroundColor
     }
 
-    private func copyToPasteboard(_ string: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(string, forType: .string)
+    var gutterBackground: NSColor {
+        usesBrandSkin ? NSColor(BrandPalette.layeredSurface) : NSColor.secondaryLabelColor.withAlphaComponent(0.08)
     }
 
-    /// 行号 gutter 固定宽：五位数以内行号完整显示（超出时缩小一档而非截断），各行 gutter 垂直对齐。
-    private static let gutterWidth: CGFloat = 44
-
-    private func gutter(_ line: Int?, kind: InlineDiffRow.Kind) -> some View {
-        Text(line.map(String.init) ?? "")
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .padding(.trailing, 6)
-            .frame(width: Self.gutterWidth, alignment: .trailing)
-            .frame(maxHeight: .infinity)
-            .background(gutterBackground(for: kind, hasLine: line != nil))
+    var hunkBackground: NSColor {
+        usesBrandSkin ? NSColor(BrandPalette.layeredSurface) : .controlBackgroundColor
     }
 
-    private func sign(for kind: InlineDiffRow.Kind) -> String {
+    var dividerColor: NSColor {
+        usesBrandSkin ? NSColor(BrandPalette.divider) : .separatorColor
+    }
+
+    var primaryText: NSColor {
+        usesBrandSkin ? NSColor(BrandPalette.primaryText) : .labelColor
+    }
+
+    var secondaryText: NSColor {
+        usesBrandSkin ? NSColor(BrandPalette.secondaryText) : .secondaryLabelColor
+    }
+
+    var tertiaryText: NSColor {
+        usesBrandSkin ? NSColor(BrandPalette.secondaryText).withAlphaComponent(0.75) : .tertiaryLabelColor
+    }
+
+    var selectionBackground: NSColor {
+        usesBrandSkin ? NSColor(BrandPalette.selection) : .selectedTextBackgroundColor
+    }
+
+    func signColor(for kind: InlineDiffRow.Kind) -> NSColor {
         switch kind {
-        case .context: return " "
-        case .deleted: return "-"
-        case .added: return "+"
+        case .context: return secondaryText
+        case .deleted: return .systemRed
+        case .added: return .systemGreen
         }
     }
 
-    private func signColor(for kind: InlineDiffRow.Kind) -> Color {
+    func contentBackground(for kind: InlineDiffRow.Kind) -> NSColor? {
         switch kind {
-        case .context: return .secondary
-        case .deleted: return Color(nsColor: .systemRed)
-        case .added: return Color(nsColor: .systemGreen)
-        }
-    }
-
-    private func tintColor(for kind: InlineDiffRow.Kind) -> Color? {
-        switch kind {
-        case .deleted: return Color(nsColor: .systemRed)
-        case .added: return Color(nsColor: .systemGreen)
+        case .deleted: return NSColor.systemRed.withAlphaComponent(0.15)
+        case .added: return NSColor.systemGreen.withAlphaComponent(0.15)
         case .context: return nil
         }
     }
 
-    private func contentBackground(for kind: InlineDiffRow.Kind) -> Color {
-        if let tint = tintColor(for: kind) { return tint.opacity(0.15) }
-        return .clear
+    func gutterBackground(for kind: InlineDiffRow.Kind, hasLine: Bool) -> NSColor {
+        if hasLine {
+            switch kind {
+            case .deleted: return NSColor.systemRed.withAlphaComponent(0.25)
+            case .added: return NSColor.systemGreen.withAlphaComponent(0.25)
+            case .context: break
+            }
+        }
+        return gutterBackground
+    }
+}
+
+struct InlineDiffDocument {
+    static let codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    static let hunkFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    static let markerFont = NSFont.systemFont(ofSize: 11, weight: .regular)
+    static let lineHeight: CGFloat = 20
+
+    let rows: [InlineDiffRow]
+    let lineRanges: [NSRange]
+    let attributedString: NSAttributedString
+
+    init(rows: [InlineDiffRow], palette: InlineDiffPalette) {
+        self.rows = rows
+
+        var lineTexts: [String] = []
+        lineTexts.reserveCapacity(rows.count)
+        var totalUTF16 = 0
+        for row in rows {
+            let text = Self.displayText(for: row)
+            lineTexts.append(text)
+            totalUTF16 += text.utf16.count
+        }
+        if rows.count > 1 {
+            totalUTF16 += rows.count - 1
+        }
+
+        var fullText = ""
+        fullText.reserveCapacity(totalUTF16)
+        var ranges: [NSRange] = []
+        ranges.reserveCapacity(rows.count)
+        var offset = 0
+        for (index, text) in lineTexts.enumerated() {
+            if index > 0 {
+                fullText.append("\n")
+                offset += 1
+            }
+            let length = text.utf16.count
+            ranges.append(NSRange(location: offset, length: length))
+            fullText.append(text)
+            offset += length
+        }
+        self.lineRanges = ranges
+
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.minimumLineHeight = Self.lineHeight
+        paragraphStyle.maximumLineHeight = Self.lineHeight
+        paragraphStyle.lineBreakMode = .byClipping
+
+        let baseAttributes: [NSAttributedString.Key: Any] = [
+            .font: Self.codeFont,
+            .foregroundColor: palette.primaryText,
+            .paragraphStyle: paragraphStyle,
+        ]
+
+        let attributed = NSMutableAttributedString(string: fullText, attributes: baseAttributes)
+        attributed.beginEditing()
+        let hunkAttributes: [NSAttributedString.Key: Any] = [
+            .font: Self.hunkFont,
+            .foregroundColor: palette.secondaryText,
+            .paragraphStyle: paragraphStyle,
+        ]
+        let markerAttributes: [NSAttributedString.Key: Any] = [
+            .font: Self.markerFont,
+            .foregroundColor: palette.tertiaryText,
+            .paragraphStyle: paragraphStyle,
+        ]
+        for (index, row) in rows.enumerated() {
+            let range = ranges[index]
+            guard range.length > 0 else { continue }
+            switch row {
+            case .line:
+                break
+            case .hunkHeader:
+                attributed.setAttributes(hunkAttributes, range: range)
+            case .noNewlineMarker:
+                attributed.setAttributes(markerAttributes, range: range)
+            }
+        }
+        attributed.endEditing()
+        self.attributedString = attributed
     }
 
-    private func gutterBackground(for kind: InlineDiffRow.Kind, hasLine: Bool) -> Color {
-        if hasLine, let tint = tintColor(for: kind) { return tint.opacity(0.25) }
-        if appearanceMode.usesBrandSkin { return BrandPalette.layeredSurface }
-        return Color.secondary.opacity(0.08)
+    static func displayText(for row: InlineDiffRow) -> String {
+        switch row {
+        case .line(_, _, _, _, let text):
+            return text
+        case .hunkHeader(_, let text):
+            return text
+        case .noNewlineMarker:
+            return "行尾无换行符"
+        }
+    }
+
+    func rowIndex(forCharacterIndex charIndex: Int) -> Int? {
+        guard !lineRanges.isEmpty else { return nil }
+        var low = 0
+        var high = lineRanges.count - 1
+        while low <= high {
+            let mid = low + (high - low) / 2
+            let range = lineRanges[mid]
+            let lineEnd = NSMaxRange(range)
+            if charIndex < range.location {
+                high = mid - 1
+            } else if charIndex > lineEnd {
+                low = mid + 1
+            } else {
+                return mid
+            }
+        }
+        return min(max(low, 0), lineRanges.count - 1)
+    }
+
+    func lineText(atRowIndex index: Int) -> String? {
+        guard rows.indices.contains(index) else { return nil }
+        return Self.displayText(for: rows[index])
+    }
+}
+
+private struct InlineDiffCanvas: View {
+    let patchText: String
+    let rows: [InlineDiffRow]
+    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        InlineDiffTextViewRepresentable(
+            patchText: patchText,
+            rows: rows,
+            palette: InlineDiffPalette(appearanceMode: appearanceMode, colorScheme: colorScheme)
+        )
+    }
+}
+
+private struct InlineDiffTextViewRepresentable: NSViewRepresentable {
+    let patchText: String
+    let rows: [InlineDiffRow]
+    let palette: InlineDiffPalette
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> InlineDiffScrollView {
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        let textContainer = NSTextContainer(size: NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        ))
+        textContainer.widthTracksTextView = false
+        textContainer.heightTracksTextView = false
+        textContainer.lineFragmentPadding = 8
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+
+        let textView = InlineDiffTextView(frame: .zero, textContainer: textContainer)
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.usesFontPanel = false
+        textView.usesRuler = false
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
+        textView.isHorizontallyResizable = true
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = []
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.textContainerInset = .zero
+        textView.drawsBackground = true
+
+        let scrollView = InlineDiffScrollView()
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = true
+        scrollView.findBarPosition = .aboveContent
+        scrollView.documentView = textView
+
+        let rulerView = InlineDiffGutterRulerView(scrollView: scrollView, textView: textView)
+        scrollView.verticalRulerView = rulerView
+        scrollView.hasVerticalRuler = true
+        scrollView.rulersVisible = true
+
+        context.coordinator.attach(scrollView: scrollView, textView: textView, rulerView: rulerView)
+        context.coordinator.update(patchText: patchText, rows: rows, palette: palette)
+        return scrollView
+    }
+
+    func updateNSView(_ nsView: InlineDiffScrollView, context: Context) {
+        context.coordinator.update(patchText: patchText, rows: rows, palette: palette)
+    }
+
+    final class Coordinator {
+        private weak var scrollView: InlineDiffScrollView?
+        private weak var textView: InlineDiffTextView?
+        private weak var rulerView: InlineDiffGutterRulerView?
+        private var boundsObserver: NSObjectProtocol?
+        private var frameObserver: NSObjectProtocol?
+        private var lastPatchText: String?
+        private var lastPalette: InlineDiffPalette?
+
+        deinit {
+            if let boundsObserver {
+                NotificationCenter.default.removeObserver(boundsObserver)
+            }
+            if let frameObserver {
+                NotificationCenter.default.removeObserver(frameObserver)
+            }
+        }
+
+        func attach(
+            scrollView: InlineDiffScrollView,
+            textView: InlineDiffTextView,
+            rulerView: InlineDiffGutterRulerView
+        ) {
+            self.scrollView = scrollView
+            self.textView = textView
+            self.rulerView = rulerView
+
+            let contentView = scrollView.contentView
+            contentView.postsBoundsChangedNotifications = true
+            contentView.postsFrameChangedNotifications = true
+
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: contentView,
+                queue: .main
+            ) { [weak rulerView] _ in
+                rulerView?.needsDisplay = true
+            }
+            frameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: contentView,
+                queue: .main
+            ) { [weak rulerView] _ in
+                rulerView?.needsDisplay = true
+            }
+        }
+
+        func update(patchText: String, rows: [InlineDiffRow], palette: InlineDiffPalette) {
+            guard let scrollView, let textView, let rulerView else { return }
+            let patchChanged = lastPatchText != patchText
+            let paletteChanged = lastPalette != palette
+            guard patchChanged || paletteChanged else { return }
+
+            lastPatchText = patchText
+            lastPalette = palette
+
+            let document = InlineDiffDocument(rows: rows, palette: palette)
+            scrollView.appearance = palette.effectiveAppearance
+            scrollView.backgroundColor = palette.background
+            textView.apply(document: document, rawPatchText: patchText, palette: palette)
+            rulerView.apply(document: document, palette: palette)
+        }
+    }
+}
+
+final class InlineDiffScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        guard let textView = documentView as? NSTextView else { return }
+        let minWidth = max(contentView.bounds.width, 0)
+        let minHeight = max(contentView.bounds.height, 0)
+        if textView.minSize.width != minWidth || textView.minSize.height != minHeight {
+            textView.minSize = NSSize(width: minWidth, height: minHeight)
+            if textView.frame.width < minWidth || textView.frame.height < minHeight {
+                textView.setFrameSize(NSSize(
+                    width: max(textView.frame.width, minWidth),
+                    height: max(textView.frame.height, minHeight)
+                ))
+            }
+        }
+        verticalRulerView?.needsDisplay = true
+    }
+}
+
+final class InlineDiffTextView: NSTextView {
+    private(set) var diffDocument = InlineDiffDocument(
+        rows: [],
+        palette: InlineDiffPalette(appearanceMode: .system, colorScheme: .light)
+    )
+    private(set) var rawPatchText = ""
+    private var palette = InlineDiffPalette(appearanceMode: .system, colorScheme: .light)
+    private var contextMenuRowIndex: Int?
+
+    func apply(document: InlineDiffDocument, rawPatchText: String, palette: InlineDiffPalette) {
+        self.diffDocument = document
+        self.rawPatchText = rawPatchText
+        self.palette = palette
+        self.backgroundColor = palette.background
+        self.selectedTextAttributes = [
+            .backgroundColor: palette.selectionBackground,
+            .foregroundColor: palette.primaryText,
+        ]
+
+        if let textStorage {
+            textStorage.setAttributedString(document.attributedString)
+        }
+        if let layoutManager, let textContainer {
+            layoutManager.ensureLayout(for: textContainer)
+            let usedRect = layoutManager.usedRect(for: textContainer)
+            let targetWidth = max(usedRect.width + textContainerInset.width * 2, minSize.width)
+            let targetHeight = max(usedRect.height + textContainerInset.height * 2, minSize.height)
+            setFrameSize(NSSize(width: targetWidth, height: targetHeight))
+        }
+        needsDisplay = true
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard !diffDocument.rows.isEmpty,
+              let layoutManager,
+              let textContainer,
+              let textStorage
+        else {
+            return
+        }
+
+        let origin = textContainerOrigin
+        let containerRect = rect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: containerRect, in: textContainer)
+        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+
+        guard let firstRow = diffDocument.rowIndex(forCharacterIndex: charRange.location) else { return }
+        let upperChar = min(NSMaxRange(charRange), textStorage.length)
+        var lastRow = diffDocument.rowIndex(forCharacterIndex: upperChar) ?? (diffDocument.rows.count - 1)
+        if upperChar >= textStorage.length {
+            lastRow = diffDocument.rows.count - 1
+        }
+        guard firstRow <= lastRow else { return }
+
+        for rowIndex in firstRow...lastRow {
+            let row = diffDocument.rows[rowIndex]
+            let fillColor: NSColor?
+            switch row {
+            case .hunkHeader:
+                fillColor = palette.hunkBackground
+            case .line(_, let kind, _, _, _):
+                fillColor = palette.contentBackground(for: kind)
+            case .noNewlineMarker:
+                fillColor = nil
+            }
+            guard let fillColor else { continue }
+            guard let lineRect = lineFragmentRect(forRowAt: rowIndex, layoutManager: layoutManager, textStorage: textStorage) else {
+                continue
+            }
+            let drawRect = NSRect(
+                x: bounds.minX,
+                y: lineRect.minY + origin.y,
+                width: bounds.width,
+                height: lineRect.height
+            )
+            if drawRect.intersects(rect) {
+                fillColor.setFill()
+                drawRect.fill()
+            }
+        }
+    }
+
+    func lineFragmentRect(
+        forRowAt rowIndex: Int,
+        layoutManager: NSLayoutManager,
+        textStorage: NSTextStorage
+    ) -> NSRect? {
+        guard diffDocument.lineRanges.indices.contains(rowIndex) else { return nil }
+        let range = diffDocument.lineRanges[rowIndex]
+        if range.location < textStorage.length {
+            let glyphIndex = layoutManager.glyphIndexForCharacter(at: range.location)
+            guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+            return layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        }
+        if range.location == textStorage.length {
+            let extraRect = layoutManager.extraLineFragmentRect
+            if !extraRect.isEmpty {
+                return extraRect
+            }
+        }
+        return nil
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        let charIndex = characterIndexForInsertion(at: point)
+        contextMenuRowIndex = diffDocument.rowIndex(forCharacterIndex: charIndex)
+
+        let menu = super.menu(for: event) ?? NSMenu()
+        if !menu.items.isEmpty {
+            menu.addItem(.separator())
+        }
+        let copyLineItem = NSMenuItem(
+            title: "复制当前行",
+            action: #selector(copyCurrentLine(_:)),
+            keyEquivalent: ""
+        )
+        copyLineItem.target = self
+        menu.addItem(copyLineItem)
+
+        let copyHunkItem = NSMenuItem(
+            title: "复制当前 Hunk",
+            action: #selector(copyCurrentHunk(_:)),
+            keyEquivalent: ""
+        )
+        copyHunkItem.target = self
+        menu.addItem(copyHunkItem)
+
+        let copyPatchItem = NSMenuItem(
+            title: "复制完整补丁",
+            action: #selector(copyFullPatch(_:)),
+            keyEquivalent: ""
+        )
+        copyPatchItem.target = self
+        menu.addItem(copyPatchItem)
+        return menu
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(copyCurrentLine(_:)) {
+            return currentLineTextForCopy() != nil
+        }
+        if menuItem.action == #selector(copyCurrentHunk(_:)) {
+            return currentHunkTextForCopy() != nil
+        }
+        if menuItem.action == #selector(copyFullPatch(_:)) {
+            return !rawPatchText.isEmpty
+        }
+        return super.validateMenuItem(menuItem)
+    }
+
+    func currentLineTextForCopy() -> String? {
+        if let rowIndex = contextMenuRowIndex,
+           let line = diffDocument.lineText(atRowIndex: rowIndex) {
+            return line
+        }
+        let selection = selectedRange()
+        guard let rowIndex = diffDocument.rowIndex(forCharacterIndex: selection.location) else {
+            return nil
+        }
+        return diffDocument.lineText(atRowIndex: rowIndex)
+    }
+
+    func currentHunkTextForCopy() -> String? {
+        if let rowIndex = contextMenuRowIndex,
+           let hunk = InlineDiffParser.hunkText(forRowID: rowIndex, in: rawPatchText) {
+            return hunk
+        }
+        let selection = selectedRange()
+        guard let rowIndex = diffDocument.rowIndex(forCharacterIndex: selection.location) else {
+            return nil
+        }
+        return InlineDiffParser.hunkText(forRowID: rowIndex, in: rawPatchText)
+    }
+
+    func selectedCleanText() -> String {
+        let range = selectedRange()
+        guard range.length > 0 else { return "" }
+        let full = string as NSString
+        guard NSMaxRange(range) <= full.length else { return "" }
+        return full.substring(with: range)
+    }
+
+    @objc func copyCurrentLine(_ sender: Any?) {
+        guard let line = currentLineTextForCopy() else { return }
+        writeToPasteboard(line)
+    }
+
+    @objc func copyCurrentHunk(_ sender: Any?) {
+        guard let hunk = currentHunkTextForCopy() else { return }
+        writeToPasteboard(hunk)
+    }
+
+    @objc func copyFullPatch(_ sender: Any?) {
+        guard !rawPatchText.isEmpty else { return }
+        writeToPasteboard(rawPatchText)
+    }
+
+    private func writeToPasteboard(_ value: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(value, forType: .string)
+    }
+}
+
+final class InlineDiffGutterRulerView: NSRulerView {
+    static let lineNumberWidth: CGFloat = 44
+    static let signWidth: CGFloat = 14
+    static let totalWidth: CGFloat = lineNumberWidth * 2 + signWidth
+
+    private static let lineNumberFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    private static let signFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+
+    private weak var diffTextView: InlineDiffTextView?
+    private var diffDocument = InlineDiffDocument(
+        rows: [],
+        palette: InlineDiffPalette(appearanceMode: .system, colorScheme: .light)
+    )
+    private var palette = InlineDiffPalette(appearanceMode: .system, colorScheme: .light)
+
+    init(scrollView: NSScrollView, textView: InlineDiffTextView) {
+        self.diffTextView = textView
+        super.init(scrollView: scrollView, orientation: .verticalRuler)
+        self.clientView = textView
+        self.ruleThickness = Self.totalWidth
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func apply(document: InlineDiffDocument, palette: InlineDiffPalette) {
+        self.diffDocument = document
+        self.palette = palette
+        self.needsDisplay = true
+    }
+
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        palette.background.setFill()
+        rect.fill()
+
+        let lineNumbersBandWidth = Self.lineNumberWidth * 2
+        let gutterRect = NSRect(x: 0, y: rect.minY, width: lineNumbersBandWidth, height: rect.height)
+        palette.gutterBackground.setFill()
+        gutterRect.fill()
+
+        guard let textView = diffTextView,
+              let scrollView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer,
+              let textStorage = textView.textStorage,
+              !diffDocument.rows.isEmpty
+        else {
+            drawDivider(in: rect)
+            return
+        }
+
+        let origin = textView.textContainerOrigin
+        let visibleTextRect = scrollView.contentView.bounds.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleTextRect, in: textContainer)
+        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+
+        guard let firstRow = diffDocument.rowIndex(forCharacterIndex: charRange.location) else {
+            drawDivider(in: rect)
+            return
+        }
+        let upperChar = min(NSMaxRange(charRange), textStorage.length)
+        var lastRow = diffDocument.rowIndex(forCharacterIndex: upperChar) ?? (diffDocument.rows.count - 1)
+        if upperChar >= textStorage.length {
+            lastRow = diffDocument.rows.count - 1
+        }
+
+        let rightAlignedStyle = NSMutableParagraphStyle()
+        rightAlignedStyle.alignment = .right
+        let centeredStyle = NSMutableParagraphStyle()
+        centeredStyle.alignment = .center
+
+        let lineNumberAttributes: [NSAttributedString.Key: Any] = [
+            .font: Self.lineNumberFont,
+            .foregroundColor: palette.secondaryText,
+            .paragraphStyle: rightAlignedStyle,
+        ]
+
+        if firstRow <= lastRow {
+            for rowIndex in firstRow...lastRow {
+                guard let lineRect = textView.lineFragmentRect(
+                    forRowAt: rowIndex,
+                    layoutManager: layoutManager,
+                    textStorage: textStorage
+                ) else {
+                    continue
+                }
+                let topInRuler = convert(NSPoint(x: 0, y: lineRect.minY + origin.y), from: textView).y
+                let bottomInRuler = convert(NSPoint(x: 0, y: lineRect.maxY + origin.y), from: textView).y
+                let rowRect = NSRect(
+                    x: 0,
+                    y: min(topInRuler, bottomInRuler),
+                    width: bounds.width,
+                    height: abs(bottomInRuler - topInRuler)
+                )
+                guard rowRect.intersects(rect) else { continue }
+
+                switch diffDocument.rows[rowIndex] {
+                case .hunkHeader:
+                    palette.hunkBackground.setFill()
+                    rowRect.fill()
+                    drawCenteredText(
+                        "...",
+                        in: NSRect(x: 0, y: rowRect.minY, width: lineNumbersBandWidth - 6, height: rowRect.height),
+                        attributes: lineNumberAttributes
+                    )
+                case .noNewlineMarker:
+                    palette.gutterBackground.setFill()
+                    NSRect(x: 0, y: rowRect.minY, width: lineNumbersBandWidth, height: rowRect.height).fill()
+                    palette.background.setFill()
+                    NSRect(x: lineNumbersBandWidth, y: rowRect.minY, width: Self.signWidth, height: rowRect.height).fill()
+                case .line(_, let kind, let oldLine, let newLine, _):
+                    let oldRect = NSRect(x: 0, y: rowRect.minY, width: Self.lineNumberWidth, height: rowRect.height)
+                    palette.gutterBackground(for: kind, hasLine: oldLine != nil).setFill()
+                    oldRect.fill()
+
+                    let newRect = NSRect(x: Self.lineNumberWidth, y: rowRect.minY, width: Self.lineNumberWidth, height: rowRect.height)
+                    palette.gutterBackground(for: kind, hasLine: newLine != nil).setFill()
+                    newRect.fill()
+
+                    let signRect = NSRect(x: lineNumbersBandWidth, y: rowRect.minY, width: Self.signWidth, height: rowRect.height)
+                    (palette.contentBackground(for: kind) ?? palette.background).setFill()
+                    signRect.fill()
+
+                    if let oldLine {
+                        drawCenteredText(
+                            String(oldLine),
+                            in: NSRect(x: 0, y: rowRect.minY, width: Self.lineNumberWidth - 6, height: rowRect.height),
+                            attributes: lineNumberAttributes
+                        )
+                    }
+                    if let newLine {
+                        drawCenteredText(
+                            String(newLine),
+                            in: NSRect(x: Self.lineNumberWidth, y: rowRect.minY, width: Self.lineNumberWidth - 6, height: rowRect.height),
+                            attributes: lineNumberAttributes
+                        )
+                    }
+                    let signText: String
+                    switch kind {
+                    case .context: signText = " "
+                    case .deleted: signText = "-"
+                    case .added: signText = "+"
+                    }
+                    if signText != " " {
+                        let signAttributes: [NSAttributedString.Key: Any] = [
+                            .font: Self.signFont,
+                            .foregroundColor: palette.signColor(for: kind),
+                            .paragraphStyle: centeredStyle,
+                        ]
+                        drawCenteredText(signText, in: signRect, attributes: signAttributes)
+                    }
+                }
+            }
+        }
+
+        drawDivider(in: rect)
+    }
+
+    private func drawDivider(in rect: NSRect) {
+        palette.dividerColor.setFill()
+        NSRect(x: Self.lineNumberWidth * 2 - 1, y: rect.minY, width: 1, height: rect.height).fill()
+    }
+
+    private func drawCenteredText(
+        _ string: String,
+        in rect: NSRect,
+        attributes: [NSAttributedString.Key: Any]
+    ) {
+        let attributed = NSAttributedString(string: string, attributes: attributes)
+        let size = attributed.size()
+        let yOffset = rect.minY + floor((rect.height - size.height) / 2)
+        attributed.draw(in: NSRect(x: rect.minX, y: yOffset, width: rect.width, height: size.height))
     }
 }

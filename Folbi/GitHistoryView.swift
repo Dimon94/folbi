@@ -96,6 +96,7 @@ final class HistoryListSelectionBackgroundView: NSView {
 struct GitHistoryView: View {
     @ObservedObject var model: GitHistoryModel
     @Environment(\.appearanceMode) private var appearanceMode
+    @State private var copiedCommitHash: String?
 
     /// 列表日期格式：短日期加短时间，配合等宽数字在提交行行尾右对齐（#47 排版打磨）。
     private static let dateFormatter: DateFormatter = {
@@ -106,21 +107,120 @@ struct GitHistoryView: View {
     }()
 
     var body: some View {
-        // HSplitView 承担分隔线拖拽与窗口缩放分配（macOS 三栏原生惯例）；
-        // 三栏最小宽度之和 680pt 低于窗口最小宽度 720pt，最小窗口下也不互相挤压。
         HSplitView {
             commitListColumn
                 .frame(minWidth: 220, idealWidth: 280, maxWidth: 400, maxHeight: .infinity)
                 .overlay(alignment: .trailing) { brandDivider }
-            changedFilesColumn
-                .frame(minWidth: 180, idealWidth: 240, maxWidth: 360, maxHeight: .infinity)
-                .overlay(alignment: .trailing) { brandDivider }
-            diffColumn
-                .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+            detailArea
+                .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
                 .layoutPriority(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color.clear)
+    }
+
+    private var detailArea: some View {
+        VStack(spacing: 0) {
+            if let commit = model.selectedCommit {
+                commitMetadataBanner(commit)
+            }
+            HSplitView {
+                changedFilesColumn
+                    .frame(minWidth: 180, idealWidth: 240, maxWidth: 360, maxHeight: .infinity)
+                    .overlay(alignment: .trailing) { brandDivider }
+                diffColumn
+                    .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+                    .layoutPriority(1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func commitMetadataBanner(_ commit: GitCommit) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(commit.subject)
+                        .font(.headline)
+                        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+
+                    HStack(spacing: 8) {
+                        Text(Self.authorDisplayText(for: commit))
+                            .font(.caption)
+                            .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .textSelection(.enabled)
+                        Text("•")
+                            .font(.caption)
+                            .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.secondary.opacity(0.6))
+                            .accessibilityHidden(true)
+                        Text(Self.dateFormatter.string(from: commit.authorDate))
+                            .font(.caption)
+                            .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize()
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    Text(commit.hash)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .help(commit.hash)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color(nsColor: .textBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(
+                                    appearanceMode.usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor),
+                                    lineWidth: 1
+                                )
+                        )
+                        .frame(maxWidth: 260, alignment: .trailing)
+
+                    Button {
+                        copyCommitHash(commit.hash)
+                    } label: {
+                        Image(systemName: copiedCommitHash == commit.hash ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 12))
+                            .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                            .frame(width: 24, height: 24)
+                            .background(appearanceMode.usesBrandSkin ? BrandPalette.surface : Color(nsColor: .textBackgroundColor))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5)
+                                    .strokeBorder(
+                                        appearanceMode.usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor),
+                                        lineWidth: 1
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("复制完整 Hash")
+                    .accessibilityLabel("复制完整 Hash")
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
+
+            Divider()
+                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
+        }
     }
 
     // MARK: - 提交列表栏
@@ -217,10 +317,6 @@ struct GitHistoryView: View {
                 inlineError(changedFilesError)
             }
 
-            if let commit = model.selectedCommit {
-                commitMetadataHeader(commit)
-            }
-
             if model.selectedCommit == nil {
                 HistoryColumnPlaceholder(message: "选中提交后显示", systemImage: "doc.text")
             } else if model.changedFiles.isEmpty {
@@ -242,61 +338,6 @@ struct GitHistoryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-
-    private func commitMetadataHeader(_ commit: GitCommit) -> some View {
-        let secondaryColor = appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary
-        let primaryColor = appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary
-        return VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(commit.subject)
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(primaryColor)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Self.commitAuthorLine(for: commit))
-                        .font(.caption)
-                        .foregroundStyle(secondaryColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                    Text(Self.dateFormatter.string(from: commit.authorDate))
-                        .font(.caption)
-                        .foregroundStyle(secondaryColor)
-                        .monospacedDigit()
-                        .textSelection(.enabled)
-                }
-
-                Divider()
-                    .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider.opacity(0.6) : Color.clear)
-
-                HStack(alignment: .center, spacing: 6) {
-                    Text(commit.hash)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(secondaryColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 4)
-                    CopyHashButton(
-                        hash: commit.hash,
-                        usesBrandSkin: appearanceMode.usesBrandSkin,
-                        onCopy: copyToPasteboard
-                    )
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                appearanceMode.usesBrandSkin
-                    ? BrandPalette.layeredSurface.opacity(0.55)
-                    : Color(nsColor: .controlBackgroundColor).opacity(0.5)
-            )
-
-            Divider()
-                .overlay(appearanceMode.usesBrandSkin ? BrandPalette.divider : Color.clear)
-        }
     }
 
     private func fileRow(_ file: GitFileChange) -> some View {
@@ -443,17 +484,6 @@ struct GitHistoryView: View {
         }
     }
 
-    nonisolated static func commitAuthorLine(for commit: GitCommit) -> String {
-        if commit.authorEmail.isEmpty {
-            return commit.authorName
-        }
-        return "\(commit.authorName) <\(commit.authorEmail)>"
-    }
-
-    nonisolated static func commitTooltip(for commit: GitCommit) -> String {
-        "\(commit.subject)\n\(commitAuthorLine(for: commit))\n\(commit.hash)"
-    }
-
     private func columnHeader(_ title: String) -> some View {
         VStack(spacing: 0) {
             Text(title)
@@ -528,6 +558,28 @@ struct GitHistoryView: View {
         }
     }
 
+    static func authorDisplayText(for commit: GitCommit) -> String {
+        if commit.authorEmail.isEmpty {
+            return commit.authorName
+        }
+        return "\(commit.authorName) <\(commit.authorEmail)>"
+    }
+
+    static func commitTooltip(for commit: GitCommit) -> String {
+        "\(commit.subject)\n\(authorDisplayText(for: commit))\n\(commit.hash)"
+    }
+
+    private func copyCommitHash(_ hash: String) {
+        copyToPasteboard(hash)
+        copiedCommitHash = hash
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if copiedCommitHash == hash {
+                copiedCommitHash = nil
+            }
+        }
+    }
+
     /// 右键菜单共用的剪贴板写入。只读查看能力，不触碰 .git 或工作区。
     private func copyToPasteboard(_ string: String) {
         let pasteboard = NSPasteboard.general
@@ -594,49 +646,5 @@ private struct CopyPatchButton: View {
 
     private var borderColor: Color {
         usesBrandSkin ? BrandPalette.divider : Color.secondary.opacity(0.3)
-    }
-}
-
-private struct CopyHashButton: View {
-    let hash: String
-    let usesBrandSkin: Bool
-    let onCopy: (String) -> Void
-    @State private var isCopied = false
-    @State private var resetTask: Task<Void, Never>?
-
-    var body: some View {
-        Button {
-            onCopy(hash)
-            isCopied = true
-            resetTask?.cancel()
-            resetTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard !Task.isCancelled else { return }
-                isCopied = false
-            }
-        } label: {
-            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                .font(.caption)
-                .foregroundStyle(foregroundColor)
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(isCopied ? "已复制 Hash" : "复制完整 Hash")
-        .accessibilityLabel("复制完整 Hash")
-        .onChange(of: hash) { _ in
-            resetTask?.cancel()
-            isCopied = false
-        }
-        .onDisappear {
-            resetTask?.cancel()
-        }
-    }
-
-    private var foregroundColor: Color {
-        if isCopied {
-            return usesBrandSkin ? BrandPalette.folderGreen : Color(nsColor: .systemGreen)
-        }
-        return usesBrandSkin ? BrandPalette.secondaryText : Color.secondary
     }
 }
