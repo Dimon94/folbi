@@ -136,6 +136,23 @@ private struct FolbiCommands: Commands {
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
             .disabled(model.roots.isEmpty)
+
+            Divider()
+
+            Button("重命名…") {
+                Task {
+                    _ = await model.renameItem()
+                }
+            }
+            .disabled(!model.canModifySelectedTreeItem)
+
+            Button("移到废纸篓…") {
+                Task {
+                    _ = await model.trashItem()
+                }
+            }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(!model.canModifySelectedTreeItem)
         }
 
         CommandGroup(replacing: .saveItem) {

@@ -632,6 +632,211 @@ final class WorkspaceModel: ObservableObject {
         return newURL
     }
 
+    var canModifySelectedTreeItem: Bool {
+        guard let selectedURL = treeSelectionURL else { return false }
+        return canModifyItem(at: selectedURL)
+    }
+
+    func canModifyItem(at url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let components = url.standardizedFileURL.pathComponents
+        guard let owningRoot = roots.first(where: { components.starts(with: $0.url.pathComponents) }) else {
+            return false
+        }
+        return components != owningRoot.url.pathComponents
+    }
+
+    @discardableResult
+    func renameItem(at itemURL: URL? = nil) async -> Bool {
+        guard let targetURL = (itemURL ?? treeSelectionURL)?.standardizedFileURL,
+              canModifyItem(at: targetURL) else { return false }
+
+        let originalName = targetURL.lastPathComponent
+        let values = try? targetURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let isDirectory = values?.isDirectory == true && values?.isSymbolicLink != true
+
+        let alert = NSAlert()
+        alert.messageText = "重命名"
+        alert.informativeText = "输入新名称。"
+        alert.addButton(withTitle: "重命名")
+        alert.addButton(withTitle: "取消")
+        let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        nameField.stringValue = originalName
+        alert.accessoryView = nameField
+        alert.window.initialFirstResponder = nameField
+        let selectionRange = Self.renameSelectionRange(for: originalName, isDirectory: isDirectory)
+        Task { @MainActor in
+            nameField.currentEditor()?.selectedRange = selectionRange
+        }
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+
+        return await performRenameItem(at: targetURL, to: nameField.stringValue, presentsError: true)
+    }
+
+    @discardableResult
+    func performRenameItem(at itemURL: URL, to newName: String, presentsError: Bool = true) async -> Bool {
+        let sourceURL = itemURL.standardizedFileURL
+        guard let root = root(containing: sourceURL),
+              canModifyItem(at: sourceURL) else { return false }
+
+        do {
+            try DocumentIO.validateNewItemName(newName)
+            if newName == sourceURL.lastPathComponent {
+                return true
+            }
+
+            if let activeWrite = inFlightWriteTask {
+                await activeWrite.value
+            }
+
+            let destinationURL = try Self.moveItemOnDisk(from: sourceURL, toNewName: newName)
+
+            if let currentContent,
+               let remappedContentURL = Self.remappedURL(currentContent.url, from: sourceURL, to: destinationURL) {
+                switch currentContent {
+                case .document:
+                    self.currentContent = .document(remappedContentURL)
+                    if let updatedFingerprint = try? FileFingerprint(url: remappedContentURL) {
+                        self.fingerprint = updatedFingerprint
+                    }
+                case .image, .readOnlyPreview:
+                    self.currentContent = WorkspaceContent(fileURL: remappedContentURL)
+                }
+            }
+
+            if let selectedURL = treeSelectionURL,
+               let remappedSelectionURL = Self.remappedURL(selectedURL, from: sourceURL, to: destinationURL) {
+                treeSelectionURL = remappedSelectionURL
+            }
+
+            let parentURL = sourceURL.deletingLastPathComponent()
+            root.loadedNode(at: parentURL)?.invalidateChildren()
+            treeRevision += 1
+            return true
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法重命名")
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func trashItem(at itemURL: URL? = nil) async -> Bool {
+        guard let targetURL = (itemURL ?? treeSelectionURL)?.standardizedFileURL,
+              canModifyItem(at: targetURL) else { return false }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "将“\(targetURL.lastPathComponent)”移到废纸篓吗？"
+        alert.informativeText = "你可以在废纸篓中恢复此项目。"
+        alert.addButton(withTitle: "移到废纸篓")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+
+        return await performTrashItem(at: targetURL, presentsError: true)
+    }
+
+    @discardableResult
+    func performTrashItem(at itemURL: URL, presentsError: Bool = true) async -> Bool {
+        let targetURL = itemURL.standardizedFileURL
+        guard let root = root(containing: targetURL),
+              canModifyItem(at: targetURL) else { return false }
+
+        let targetComponents = targetURL.pathComponents
+        let affectsCurrentContent = currentContent?.url.pathComponents.starts(with: targetComponents) == true
+        if affectsCurrentContent {
+            guard await confirmCanAbandonCurrentDocument() else { return false }
+        }
+
+        do {
+            try FileManager.default.trashItem(at: targetURL, resultingItemURL: nil)
+        } catch {
+            if presentsError {
+                presentError(error, title: "无法移到废纸篓")
+            }
+            return false
+        }
+
+        if affectsCurrentContent {
+            resetContent()
+        }
+        if treeSelectionURL?.pathComponents.starts(with: targetComponents) == true {
+            treeSelectionURL = nil
+        }
+
+        let parentURL = targetURL.deletingLastPathComponent()
+        root.loadedNode(at: parentURL)?.invalidateChildren()
+        treeRevision += 1
+        return true
+    }
+
+    nonisolated static func renameSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
+        let nsName = name as NSString
+        let fullRange = NSRange(location: 0, length: nsName.length)
+        guard !isDirectory else { return fullRange }
+        let dotRange = nsName.range(of: ".", options: .backwards)
+        guard dotRange.location != NSNotFound,
+              dotRange.location > 0,
+              dotRange.location < nsName.length - 1 else {
+            return fullRange
+        }
+        return NSRange(location: 0, length: dotRange.location)
+    }
+
+    nonisolated static func remappedURL(_ url: URL, from oldBaseURL: URL, to newBaseURL: URL) -> URL? {
+        let standardizedURL = url.standardizedFileURL
+        let oldComponents = oldBaseURL.standardizedFileURL.pathComponents
+        let urlComponents = standardizedURL.pathComponents
+        guard urlComponents.starts(with: oldComponents) else { return nil }
+        let remainder = Array(urlComponents.dropFirst(oldComponents.count))
+        guard !remainder.isEmpty else {
+            return newBaseURL.standardizedFileURL
+        }
+        var result = newBaseURL.standardizedFileURL
+        for (index, component) in remainder.enumerated() {
+            let isLast = index == remainder.count - 1
+            result.appendPathComponent(component, isDirectory: isLast ? standardizedURL.hasDirectoryPath : true)
+        }
+        return result.standardizedFileURL
+    }
+
+    nonisolated static func moveItemOnDisk(from sourceURL: URL, toNewName newName: String) throws -> URL {
+        try DocumentIO.validateNewItemName(newName)
+        let standardizedSource = sourceURL.standardizedFileURL
+        var sourceInfo = stat()
+        guard lstat(standardizedSource.path, &sourceInfo) == 0 else {
+            throw posixError(errno)
+        }
+        let values = try? standardizedSource.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let isDirectory = values?.isDirectory == true && values?.isSymbolicLink != true
+        let parentURL = standardizedSource.deletingLastPathComponent()
+        let destinationURL = parentURL.appendingPathComponent(newName, isDirectory: isDirectory).standardizedFileURL
+
+        var destinationInfo = stat()
+        if lstat(destinationURL.path, &destinationInfo) == 0 {
+            let isSameFile = sourceInfo.st_dev == destinationInfo.st_dev
+                && sourceInfo.st_ino == destinationInfo.st_ino
+            if !isSameFile || standardizedSource.lastPathComponent == newName {
+                throw FolbiError.itemAlreadyExists
+            }
+        } else {
+            let lstatError = errno
+            if lstatError != ENOENT {
+                throw posixError(lstatError)
+            }
+        }
+
+        do {
+            try FileManager.default.moveItem(at: standardizedSource, to: destinationURL)
+        } catch let error as CocoaError where error.code == .fileWriteFileExists {
+            throw FolbiError.itemAlreadyExists
+        } catch let error as POSIXError where error.code == .EEXIST {
+            throw FolbiError.itemAlreadyExists
+        }
+        return destinationURL
+    }
+
     private nonisolated static func posixError(_ code: Int32) -> Error {
         if let posixCode = POSIXErrorCode(rawValue: code) {
             return POSIXError(posixCode)
