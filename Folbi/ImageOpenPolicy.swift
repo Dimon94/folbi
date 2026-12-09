@@ -12,14 +12,8 @@ enum ImageOpenPolicy {
         case notImage
     }
 
-    struct InspectedImage {
-        let source: CGImageSource
-        let typeIdentifier: String
-        let pixelSize: CGSize
-    }
-
     enum Inspection {
-        case displayable(InspectedImage)
+        case displayable(source: CGImageSource, typeIdentifier: String, firstFramePixelSize: CGSize)
         case exceedsPixelLimit
         case notImage
     }
@@ -34,17 +28,6 @@ enum ImageOpenPolicy {
 
     private static let maxPixelCount: Int64 = 100_000_000
     private static let maxFrameCount = 500
-
-    static func evaluate(_ url: URL) -> Decision {
-        switch inspect(url) {
-        case .displayable:
-            return .displayable
-        case .exceedsPixelLimit:
-            return .exceedsPixelLimit
-        case .notImage:
-            return .notImage
-        }
-    }
 
     static func inspect(_ url: URL) -> Inspection {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
@@ -66,8 +49,8 @@ enum ImageOpenPolicy {
             return .exceedsPixelLimit
         }
 
-        var firstFrameSize: CGSize?
         var totalPixels: Int64 = 0
+        var firstFramePixelSize: CGSize?
         for index in 0..<frameCount {
             guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
                   let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
@@ -79,7 +62,7 @@ enum ImageOpenPolicy {
             }
 
             if index == 0 {
-                firstFrameSize = CGSize(width: Double(width), height: Double(height))
+                firstFramePixelSize = CGSize(width: Double(width), height: Double(height))
             }
 
             let (framePixels, pixelOverflow) = width.multipliedReportingOverflow(by: height)
@@ -94,16 +77,25 @@ enum ImageOpenPolicy {
             totalPixels = nextTotal
         }
 
-        guard let pixelSize = firstFrameSize else {
+        guard let firstFramePixelSize else {
             return .notImage
         }
 
         return .displayable(
-            InspectedImage(
-                source: source,
-                typeIdentifier: typeIdentifier,
-                pixelSize: pixelSize
-            )
+            source: source,
+            typeIdentifier: typeIdentifier,
+            firstFramePixelSize: firstFramePixelSize
         )
+    }
+
+    static func evaluate(_ url: URL) -> Decision {
+        switch inspect(url) {
+        case .displayable:
+            return .displayable
+        case .exceedsPixelLimit:
+            return .exceedsPixelLimit
+        case .notImage:
+            return .notImage
+        }
     }
 }

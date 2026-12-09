@@ -49,20 +49,20 @@ final class ImageOpenPolicyTests: XCTestCase {
             ("gif.txt", CGSize(width: 16, height: 16)),
         ]
         for (name, expectedSize) in cases {
-            guard case .displayable(let inspected) = ImageOpenPolicy.inspect(fixtureURL(name)) else {
+            guard case .displayable(_, let typeIdentifier, let pixelSize) = ImageOpenPolicy.inspect(fixtureURL(name)) else {
                 return XCTFail("\(name) 应返回可显示检查结果")
             }
-            XCTAssertEqual(inspected.typeIdentifier, UTType.gif.identifier, name)
-            XCTAssertEqual(inspected.pixelSize, expectedSize, name)
+            XCTAssertEqual(typeIdentifier, UTType.gif.identifier, name)
+            XCTAssertEqual(pixelSize, expectedSize, name)
         }
     }
 
     func testInspectEnforcesInclusivePixelLimitBoundaries() {
-        guard case .displayable(let atLimit) = ImageOpenPolicy.inspect(fixtureURL("at-limit.png")) else {
+        guard case .displayable(_, let typeIdentifier, let pixelSize) = ImageOpenPolicy.inspect(fixtureURL("at-limit.png")) else {
             return XCTFail("at-limit.png 应在像素上限内")
         }
-        XCTAssertEqual(atLimit.typeIdentifier, UTType.png.identifier)
-        XCTAssertEqual(atLimit.pixelSize, CGSize(width: 10_000, height: 10_000))
+        XCTAssertEqual(typeIdentifier, UTType.png.identifier)
+        XCTAssertEqual(pixelSize, CGSize(width: 10_000, height: 10_000))
 
         for name in ["over-limit.png", "over-pixel-limit.gif", "over-frame-limit.gif"] {
             guard case .exceedsPixelLimit = ImageOpenPolicy.inspect(fixtureURL(name)) else {
