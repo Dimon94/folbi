@@ -17,7 +17,7 @@ final class RecentFolderListTests: XCTestCase {
     }
 
     func testNormalizesTrailingSlashAndSymbolicLinkBeforeDeduplicating() throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let target = root.appendingPathComponent("target", isDirectory: true)
         let link = root.appendingPathComponent("link", isDirectory: true)
@@ -50,12 +50,6 @@ final class RecentFolderListTests: XCTestCase {
 
         list.clear()
         XCTAssertTrue(list.isEmpty)
-    }
-
-    private func makeTemporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        return url
     }
 }
 
@@ -115,7 +109,7 @@ final class RecentFoldersStoreTests: XCTestCase {
 @MainActor
 final class WorkspaceModelRecentFoldersTests: XCTestCase {
     func testSuccessfulOpenRecordsFolderButFailedOpenDoesNot() async throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("file.txt")
         try Data().write(to: file)
@@ -132,8 +126,8 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testOpenRecentFolderWithValidPathOpensFolderAndMovesItToFront() async throws {
-        let first = try makeTemporaryDirectory()
-        let second = try makeTemporaryDirectory()
+        let first = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let second = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: first)
             try? FileManager.default.removeItem(at: second)
@@ -146,9 +140,48 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         XCTAssertEqual(model.recentFolders.paths.first, second.standardizedFileURL.resolvingSymlinksInPath().path)
     }
 
+    func testOpenRecentFolderAppendsWhenRootsExistAndFocusesExistingRoot() async throws {
+        let first = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let second = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+        let document = first.appendingPathComponent("note.md")
+        try Data("初始内容".utf8).write(to: document)
+        let model = makeModel(paths: [first.path, second.path])
+        let openedFirst = await model.openRootFolder(first, presentsError: false)
+        XCTAssertTrue(openedFirst)
+        let openedDocument = await model.openFile(at: document)
+        XCTAssertTrue(openedDocument)
+        model.text = "未保存编辑"
+        XCTAssertTrue(model.isDirty)
+
+        await model.openRecentFolder(at: second.path, presentsError: false)
+
+        XCTAssertEqual(
+            model.roots.map { $0.url.resolvingSymlinksInPath() },
+            [first.resolvingSymlinksInPath(), second.resolvingSymlinksInPath()]
+        )
+        XCTAssertEqual(model.treeSelectionURL?.resolvingSymlinksInPath(), second.resolvingSymlinksInPath())
+        XCTAssertEqual(model.documentURL, document.standardizedFileURL)
+        XCTAssertEqual(model.text, "未保存编辑")
+        XCTAssertTrue(model.isDirty)
+        XCTAssertEqual(model.recentFolders.paths.first, second.standardizedFileURL.resolvingSymlinksInPath().path)
+
+        await model.openRecentFolder(at: first.path, presentsError: false)
+
+        XCTAssertEqual(
+            model.roots.map { $0.url.resolvingSymlinksInPath() },
+            [first.resolvingSymlinksInPath(), second.resolvingSymlinksInPath()]
+        )
+        XCTAssertEqual(model.treeSelectionURL?.resolvingSymlinksInPath(), first.resolvingSymlinksInPath())
+        XCTAssertTrue(model.recentFolders.paths.contains(first.standardizedFileURL.resolvingSymlinksInPath().path))
+    }
+
     func testOpenRecentFolderWithInvalidPathRemovesEntryAndKeepsWorkspace() async throws {
-        let current = try makeTemporaryDirectory()
-        let surviving = try makeTemporaryDirectory()
+        let current = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let surviving = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: current)
             try? FileManager.default.removeItem(at: surviving)
@@ -170,8 +203,41 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         XCTAssertEqual(store.load(), model.recentFolders)
     }
 
+    func testMissingFolderPresentsInvalidRootFolderErrorInOpenAndRecent() async throws {
+        let current = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: current) }
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let regularFile = current.appendingPathComponent("regular.txt")
+        try Data().write(to: regularFile)
+        var presented: [(FolbiError?, String)] = []
+        let store = makeStore(paths: [missing.path, regularFile.path])
+        let model = WorkspaceModel(
+            recentFoldersStore: store,
+            errorPresenter: { error, title in
+                presented.append((error as? FolbiError, title))
+            }
+        )
+        let openedCurrent = await model.openRootFolder(current, presentsError: false)
+        XCTAssertTrue(openedCurrent)
+
+        let openedMissing = await model.openRootFolder(missing, presentsError: true)
+        XCTAssertFalse(openedMissing)
+        await model.openRecentFolder(at: missing.path, presentsError: true)
+        await model.openRecentFolder(at: regularFile.path, presentsError: true)
+
+        XCTAssertEqual(presented.count, 3)
+        XCTAssertEqual(presented[0].0, .invalidRootFolder(missing))
+        XCTAssertEqual(presented[0].1, "无法打开文件夹")
+        XCTAssertEqual(presented[1].0, .invalidRootFolder(URL(fileURLWithPath: missing.path, isDirectory: true)))
+        XCTAssertEqual(presented[1].1, "无法打开文件夹")
+        XCTAssertEqual(presented[2].0, .invalidRootFolder(URL(fileURLWithPath: regularFile.path, isDirectory: true)))
+        XCTAssertEqual(presented[2].1, "无法打开文件夹")
+        XCTAssertEqual(model.roots.map(\.url), [current.standardizedFileURL])
+        XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [current.path]).paths)
+    }
+
     func testClearRecentFoldersEmptiesListAndPersists() throws {
-        let folder = try makeTemporaryDirectory()
+        let folder = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = makeStore(paths: [folder.path])
         let model = WorkspaceModel(recentFoldersStore: store)
@@ -183,8 +249,8 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testLaunchRestorationPrefersStoredRootWithoutReorderingRecentFolders() async throws {
-        let first = try makeTemporaryDirectory()
-        let second = try makeTemporaryDirectory()
+        let first = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let second = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: first)
             try? FileManager.default.removeItem(at: second)
@@ -201,7 +267,7 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
 
     func testLaunchRestorationRemovesInvalidFirstFolderWithoutTryingSecond() async throws {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let validSecond = try makeTemporaryDirectory()
+        let validSecond = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: validSecond) }
         let store = makeStore(paths: [missing.path, validSecond.path])
         let model = WorkspaceModel(recentFoldersStore: store)
@@ -215,7 +281,7 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
     }
 
     func testLaunchRestorationWithStoredEmptySetDoesNotReopenRecentFolder() async throws {
-        let folder = try makeTemporaryDirectory()
+        let folder = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = makeStore(paths: [folder.path])
         store.saveRootFolderPaths([])
@@ -226,6 +292,48 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         XCTAssertTrue(model.roots.isEmpty)
         XCTAssertEqual(store.loadRootFolderPaths(), [])
         XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [folder.path]).paths)
+    }
+
+    func testOpenRecentFolderWithInvalidPathPresentsInvalidRootFolderWithoutMultiRootPrompt() async throws {
+        let first = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        let second = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer {
+            try? FileManager.default.removeItem(at: first)
+            try? FileManager.default.removeItem(at: second)
+        }
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let regularFile = first.appendingPathComponent("regular.txt")
+        try Data().write(to: regularFile)
+        let store = makeStore(paths: [missing.path, regularFile.path])
+        var presented: [(FolbiError?, String)] = []
+        var confirmCount = 0
+        let model = WorkspaceModel(
+            recentFoldersStore: store,
+            errorPresenter: { error, title in
+                presented.append((error as? FolbiError, title))
+            },
+            multiRootOpenConfirmer: { _, _ in
+                confirmCount += 1
+                return .cancel
+            }
+        )
+        let openedFirst = await model.openRootFolder(first, presentsError: false)
+        XCTAssertTrue(openedFirst)
+        XCTAssertTrue(model.addRootFolder(second, presentsError: false))
+
+        await model.openRecentFolder(at: missing.path, presentsError: true)
+        await model.openRecentFolder(at: regularFile.path, presentsError: true)
+
+        XCTAssertEqual(confirmCount, 0)
+        XCTAssertEqual(presented.count, 2)
+        XCTAssertEqual(presented[0].0, .invalidRootFolder(URL(fileURLWithPath: missing.path, isDirectory: true)))
+        XCTAssertEqual(presented[0].1, "无法打开文件夹")
+        XCTAssertEqual(presented[1].0, .invalidRootFolder(URL(fileURLWithPath: regularFile.path, isDirectory: true)))
+        XCTAssertEqual(presented[1].1, "无法打开文件夹")
+        XCTAssertEqual(model.roots.map(\.url), [first, second])
+        XCTAssertFalse(model.recentFolders.paths.contains(missing.path))
+        XCTAssertFalse(model.recentFolders.paths.contains(regularFile.path))
     }
 
     private func makeModel(paths: [String]) -> WorkspaceModel {
@@ -246,11 +354,5 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
             defaults.removePersistentDomain(forName: suiteName)
         }
         return defaults
-    }
-
-    private func makeTemporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        return url
     }
 }
