@@ -5,7 +5,7 @@ import XCTest
 final class GitHistoryModelTests: XCTestCase {
     func testWorkspaceRebuildsGitHistoryForRepositoryAndClearsItForNonRepository() async throws {
         let repository = try GitTestSupport.makeRepository()
-        let nonRepository = try GitTestSupport.makeTemporaryDirectory()
+        let nonRepository = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: repository)
             try? FileManager.default.removeItem(at: nonRepository)
