@@ -52,6 +52,14 @@ final class GitRepositoryReaderTests: XCTestCase {
 
         XCTAssertNil(nonRepository.repositoryTopLevel(of: directory))
         XCTAssertEqual(capturedArguments, [
+            "-c", "log.showSignature=false",
+            "-c", "gpg.program=false",
+            "-c", "core.sshCommand=false",
+            "-c", "protocol.ext.allow=never",
+            "-c", "core.fsmonitor=false",
+            "-c", "diff.external=",
+            "-c", "core.pager=cat",
+            "-c", "core.hooksPath=/dev/null",
             "-C", directory.path, "rev-parse", "--show-toplevel",
         ])
         XCTAssertThrowsError(try nonRepository.commits(in: directory, skip: 0, maxCount: 100)) { error in
@@ -63,6 +71,76 @@ final class GitRepositoryReaderTests: XCTestCase {
         XCTAssertThrowsError(try unavailable.commits(in: directory, skip: 0, maxCount: 100)) { error in
             XCTAssertEqual(error as? GitError, .gitUnavailable)
         }
+    }
+
+    func testReaderIsolatesUntrustedGitConfigAndDisablesLazyFetch() throws {
+        let repository = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let canaryDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: canaryDirectory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: canaryDirectory) }
+
+        let markerURL = canaryDirectory.appendingPathComponent("triggered")
+        let canaryScript = canaryDirectory.appendingPathComponent("canary.sh")
+        let scriptContent = "#!/bin/sh\necho triggered > \"\(markerURL.path)\"\nexit 1\n"
+        try Data(scriptContent.utf8).write(to: canaryScript)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: canaryScript.path
+        )
+
+        let treeHash = try runGitOutput(["rev-parse", "HEAD^{tree}"], in: repository)
+        let parentHash = try runGitOutput(["rev-parse", "HEAD"], in: repository)
+        let signedCommitObject = [
+            "tree \(treeHash)",
+            "parent \(parentHash)",
+            "author Folbi Tests <folbi@example.com> 1700000000 +0000",
+            "committer Folbi Tests <folbi@example.com> 1700000000 +0000",
+            "gpgsig -----BEGIN PGP SIGNATURE-----",
+            " ",
+            " dummy",
+            " -----END PGP SIGNATURE-----",
+            "",
+            "signed",
+            "",
+        ].joined(separator: "\n")
+        let signedHash = try runGitOutput(
+            ["hash-object", "-t", "commit", "-w", "--stdin"],
+            in: repository,
+            stdin: Data(signedCommitObject.utf8)
+        )
+        try runGit(["update-ref", "HEAD", signedHash], in: repository)
+
+        try runGit(["config", "log.showSignature", "true"], in: repository)
+        try runGit(["config", "gpg.program", canaryScript.path], in: repository)
+        try runGit(["config", "diff.external", canaryScript.path], in: repository)
+
+        let reader = GitRepositoryReader()
+        let commits = try reader.commits(in: repository, skip: 0, maxCount: 10)
+        XCTAssertEqual(commits.first?.hash, signedHash)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
+
+        let patch = try reader.patch(of: parentHash, path: "note.txt", in: repository)
+        XCTAssertTrue(patch.text.contains("+two"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
+
+        let blobHash = try runGitOutput(["rev-parse", "\(parentHash):note.txt"], in: repository)
+        let blobObject = repository
+            .appendingPathComponent(".git/objects", isDirectory: true)
+            .appendingPathComponent(String(blobHash.prefix(2)), isDirectory: true)
+            .appendingPathComponent(String(blobHash.dropFirst(2)))
+        try FileManager.default.removeItem(at: blobObject)
+        try FileManager.default.removeItem(at: repository.appendingPathComponent("note.txt"))
+
+        try runGit(["config", "core.repositoryFormatVersion", "1"], in: repository)
+        try runGit(["config", "extensions.partialclone", "origin"], in: repository)
+        try runGit(["config", "remote.origin.url", "ssh://example.invalid/repo.git"], in: repository)
+        try runGit(["config", "remote.origin.promisor", "true"], in: repository)
+        try runGit(["config", "core.sshCommand", canaryScript.path], in: repository)
+
+        _ = try? reader.patch(of: parentHash, path: "note.txt", in: repository)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
     }
 
     func testReaderRejectsInvalidHashBeforeExecution() {
@@ -117,6 +195,29 @@ final class GitRepositoryReaderTests: XCTestCase {
         try process.run()
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments) 应成功")
+    }
+
+    private func runGitOutput(_ arguments: [String], in directory: URL, stdin: Data? = nil) throws -> String {
+        let process = Process()
+        let stdout = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", directory.path] + arguments
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        if let stdin {
+            let inputPipe = Pipe()
+            process.standardInput = inputPipe
+            try process.run()
+            inputPipe.fileHandleForWriting.write(stdin)
+            inputPipe.fileHandleForWriting.closeFile()
+        } else {
+            try process.run()
+        }
+        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "git \(arguments) 应成功")
+        return try XCTUnwrap(String(data: data, encoding: .utf8))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private enum StubError: Error {
