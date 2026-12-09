@@ -45,11 +45,14 @@ struct PreviewImageProvider: ImageProvider {
         case placeholder(name: String?)
     }
 
+    static let defaultMaxPixelSize = 2048
+
     /// 判定一个图片 URL 走哪个分支。纯逻辑（磁盘只读），视图与网络都不参与。
     static func classify(
         url: URL?,
         documentURL: URL?,
-        rootURL: URL?
+        rootURL: URL?,
+        maxPixelSize: Int = defaultMaxPixelSize
     ) -> ImageLoad {
         guard let url else { return .placeholder(name: nil) }
         let name = url.lastPathComponent
@@ -62,8 +65,6 @@ struct PreviewImageProvider: ImageProvider {
             }
         }
         guard let documentURL, let rootURL else { return .placeholder(name: name) }
-        // 本地 SVG 可渲染性 Unknown（ticket #16 推断不支持）：按缺失/不可读走占位分支。
-        guard url.pathExtension.lowercased() != "svg" else { return .placeholder(name: name) }
         // absoluteString 原样回传：解析器的 URL(string:relativeTo:) 对绝对 URL 串原样还原，
         // 边界与存在性规则只在解析器一处定义，这里不复制。
         guard case .loadable(let fileURL) = ImagePathResolver.resolve(
@@ -73,8 +74,13 @@ struct PreviewImageProvider: ImageProvider {
         ) else {
             return .placeholder(name: name)
         }
+        guard ImageOpenPolicy.evaluate(fileURL) == .displayable else {
+            return .placeholder(name: name)
+        }
         // 解码失败（损坏文件、零 representation）同样占位，不崩溃。
-        guard let image = NSImage(contentsOf: fileURL), image.isValid else {
+        guard let (image, _) = ImagePanel.downsample(url: fileURL, maxPixelSize: max(1, maxPixelSize)),
+              image.isValid
+        else {
             return .placeholder(name: name)
         }
         return .local(image)

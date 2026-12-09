@@ -155,6 +155,144 @@ final class PreviewImageProviderTests: XCTestCase {
         }
     }
 
+    func testOverLimitImageFallsToPlaceholder() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let overLimit = fixture.rootURL.appendingPathComponent("docs/images/over-limit.png")
+        try FileManager.default.copyItem(at: policyFixtureURL("over-limit.png"), to: overLimit)
+
+        let load = PreviewImageProvider.classify(
+            url: overLimit,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL
+        )
+
+        guard case .placeholder(let name) = load else {
+            return XCTFail("超过 1 亿像素的图片应走占位，得到 \(load)")
+        }
+        XCTAssertEqual(name, "over-limit.png")
+    }
+
+    func testSymlinkedSVGFallsToPlaceholder() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let svg = fixture.rootURL.appendingPathComponent("docs/images/vector.svg")
+        try Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"/>".utf8).write(to: svg)
+        let link = fixture.rootURL.appendingPathComponent("docs/images/pic-link.png")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: svg)
+
+        let load = PreviewImageProvider.classify(
+            url: link,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL
+        )
+
+        guard case .placeholder(let name) = load else {
+            return XCTFail("指向 SVG 的符号链接应走占位，得到 \(load)")
+        }
+        XCTAssertEqual(name, "pic-link.png")
+    }
+
+    func testNonWhitelistedFormatsWithImageExtensionFallToPlaceholder() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+
+        let fakeVector = fixture.rootURL.appendingPathComponent("docs/images/vector.png")
+        try FileManager.default.copyItem(at: policyFixtureURL("vector.png"), to: fakeVector)
+        let vectorLoad = PreviewImageProvider.classify(
+            url: fakeVector,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL
+        )
+        guard case .placeholder(let vectorName) = vectorLoad else {
+            return XCTFail("伪装成 .png 的 SVG 应走占位，得到 \(vectorLoad)")
+        }
+        XCTAssertEqual(vectorName, "vector.png")
+
+        let fakeTIFF = fixture.rootURL.appendingPathComponent("docs/images/disguised-tiff.png")
+        try writeTIFF(to: fakeTIFF)
+        let tiffLoad = PreviewImageProvider.classify(
+            url: fakeTIFF,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL
+        )
+        guard case .placeholder(let tiffName) = tiffLoad else {
+            return XCTFail("伪装成 .png 的 TIFF 应走占位，得到 \(tiffLoad)")
+        }
+        XCTAssertEqual(tiffName, "disguised-tiff.png")
+    }
+
+    func testValidImageWithoutExtensionLoadsLocally() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let noExt = fixture.rootURL.appendingPathComponent("docs/images/png-no-extension")
+        try FileManager.default.copyItem(at: policyFixtureURL("png-no-extension"), to: noExt)
+
+        let load = PreviewImageProvider.classify(
+            url: noExt,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL
+        )
+
+        guard case .local(let image) = load else {
+            return XCTFail("无扩展名的合法 PNG 应走本地加载，得到 \(load)")
+        }
+        XCTAssertEqual(image.size, NSSize(width: 16, height: 16))
+    }
+
+    func testAnimatedGIFLoadsDownsampledFirstFrame() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let gif = fixture.rootURL.appendingPathComponent("docs/images/animated.gif")
+        try FileManager.default.copyItem(at: policyFixtureURL("animated.gif"), to: gif)
+
+        let defaultLoad = PreviewImageProvider.classify(
+            url: gif,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL
+        )
+        guard case .local(let defaultImage) = defaultLoad else {
+            return XCTFail("合法 GIF 应走本地加载，得到 \(defaultLoad)")
+        }
+        XCTAssertEqual(defaultImage.size, NSSize(width: 32, height: 16))
+
+        let cappedLoad = PreviewImageProvider.classify(
+            url: gif,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            maxPixelSize: 16
+        )
+        guard case .local(let cappedImage) = cappedLoad else {
+            return XCTFail("合法 GIF 降采样应走本地加载，得到 \(cappedLoad)")
+        }
+        XCTAssertEqual(cappedImage.size, NSSize(width: 16, height: 8))
+    }
+
+    func testLargeImageDownsamplesToMaxPixelSize() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanup() }
+        let large = fixture.rootURL.appendingPathComponent("docs/images/large.png")
+        try writePNG(to: large, width: 64, height: 32)
+
+        let load = PreviewImageProvider.classify(
+            url: large,
+            documentURL: fixture.documentURL,
+            rootURL: fixture.rootURL,
+            maxPixelSize: 16
+        )
+
+        guard case .local(let image) = load else {
+            return XCTFail("合法大图降采样后应走本地加载，得到 \(load)")
+        }
+        XCTAssertEqual(image.size, NSSize(width: 16, height: 8))
+    }
+
+    private func policyFixtureURL(_ name: String) -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/ImageOpenPolicy/\(name)")
+    }
+
     private struct Fixture {
         let baseURL: URL
         let rootURL: URL
@@ -189,7 +327,24 @@ final class PreviewImageProviderTests: XCTestCase {
     }
 
     /// 2x2 真实 PNG：NSImage 可解码，区别于「存在但不可解码」分支。
-    private func writePNG(to url: URL) throws {
+    private func writePNG(to url: URL, width: Int = 2, height: Int = 2) throws {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+        let data = try XCTUnwrap(rep?.representation(using: .png, properties: [:]))
+        try data.write(to: url)
+    }
+
+    private func writeTIFF(to url: URL) throws {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: 2,
@@ -202,7 +357,7 @@ final class PreviewImageProviderTests: XCTestCase {
             bytesPerRow: 0,
             bitsPerPixel: 0
         )
-        let data = try XCTUnwrap(rep?.representation(using: .png, properties: [:]))
+        let data = try XCTUnwrap(rep?.representation(using: .tiff, properties: [:]))
         try data.write(to: url)
     }
 }

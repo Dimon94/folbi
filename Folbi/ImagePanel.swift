@@ -117,7 +117,7 @@ struct ImagePanel: View {
     }
 
     /// ImageIO 降采样：产出不超过 maxPixelSize 的缩略图；maxPixelSize 不放大原图。
-    private static func downsample(url: URL, maxPixelSize: Int) -> (NSImage, CGSize)? {
+    static func downsample(url: URL, maxPixelSize: Int) -> (NSImage, CGSize)? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
         let downsampleOptions = [
