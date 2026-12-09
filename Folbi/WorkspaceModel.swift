@@ -627,11 +627,18 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openFile(at url: URL) async -> Bool {
-        let content = WorkspaceContent(fileURL: url.standardizedFileURL)
+    func openFile(at url: URL, presentsError: Bool = true) async -> Bool {
+        let standardizedURL = url.standardizedFileURL
+        do {
+            try validateOpenableFile(at: standardizedURL)
+        } catch {
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+
+        let content = WorkspaceContent(fileURL: standardizedURL)
         switch content {
         case .document(let url):
-            return await openDocument(at: url)
+            return await openValidatedDocument(at: url, presentsError: presentsError)
         case .image, .readOnlyPreview:
             if currentContent == content {
                 cancelPendingLoad()
@@ -647,8 +654,17 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func openDocument(at url: URL) async -> Bool {
+    func openDocument(at url: URL, presentsError: Bool = true) async -> Bool {
         let standardizedURL = url.standardizedFileURL
+        do {
+            try validateOpenableFile(at: standardizedURL)
+        } catch {
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+        return await openValidatedDocument(at: standardizedURL, presentsError: presentsError)
+    }
+
+    private func openValidatedDocument(at standardizedURL: URL, presentsError: Bool) async -> Bool {
         if standardizedURL == documentURL {
             cancelPendingLoad()
             unsupportedSelectionNotice = nil
@@ -666,12 +682,38 @@ final class WorkspaceModel: ObservableObject {
         } catch is CancellationError {
             return false
         } catch {
-            unsupportedSelectionNotice = UnsupportedSelectionNotice(
-                url: standardizedURL,
-                reason: error.localizedDescription
-            )
-            treeSelectionURL = standardizedURL
-            return true
+            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+        }
+    }
+
+    private func showUnsupportedSelection(_ url: URL, error: any Error, presentsError: Bool) -> Bool {
+        guard presentsError else { return false }
+        unsupportedSelectionNotice = UnsupportedSelectionNotice(url: url, reason: error.localizedDescription)
+        treeSelectionURL = url
+        return true
+    }
+
+    private func validateOpenableFile(at standardizedURL: URL) throws {
+        guard standardizedURL.isFileURL else {
+            throw FolbiError.notRegularFile
+        }
+        let values: URLResourceValues
+        do {
+            values = try standardizedURL.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        } catch {
+            throw FolbiError.notRegularFile
+        }
+        guard values.isSymbolicLink != true, values.isRegularFile == true else {
+            throw FolbiError.notRegularFile
+        }
+        guard !roots.isEmpty else { return }
+        let resolvedURL = standardizedURL.resolvingSymlinksInPath().standardizedFileURL
+        let isWithinActiveRoot = roots.contains { root in
+            let resolvedRoot = root.url.resolvingSymlinksInPath().standardizedFileURL
+            return resolvedURL.pathComponents.starts(with: resolvedRoot.pathComponents)
+        }
+        guard isWithinActiveRoot else {
+            throw FolbiError.notRegularFile
         }
     }
 

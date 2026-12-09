@@ -50,8 +50,8 @@ private struct FilePreviewUnavailableView: View {
         VStack(spacing: 12) {
             Text("无法预览“\(url.lastPathComponent)”")
                 .foregroundStyle(surfaceTheme.primaryText)
-            Button("用默认应用打开") {
-                NSWorkspace.shared.open(url)
+            Button("在 Finder 中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
             }
             .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
         }
