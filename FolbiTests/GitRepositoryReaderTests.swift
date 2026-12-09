@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import Folbi
 
@@ -12,7 +13,7 @@ final class GitRepositoryReaderTests: XCTestCase {
         let discovered = await reader.repositoryTopLevel(of: child)
         XCTAssertEqual(discovered, repository.standardizedFileURL)
 
-        let nonRepository = try GitTestSupport.makeTemporaryDirectory()
+        let nonRepository = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: nonRepository) }
         let nonRepoResult = await reader.repositoryTopLevel(of: nonRepository)
         XCTAssertNil(nonRepoResult)
@@ -118,7 +119,7 @@ final class GitRepositoryReaderTests: XCTestCase {
     }
 
     func testReaderRejectsInvalidArgumentsAndMissingRepository() async throws {
-        let nonRepository = try GitTestSupport.makeTemporaryDirectory()
+        let nonRepository = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: nonRepository) }
         let reader = GitRepositoryReader()
 
@@ -141,6 +142,172 @@ final class GitRepositoryReaderTests: XCTestCase {
             XCTFail("Expected GitError.parseFailed")
         } catch {
             XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+    }
+
+    func testReaderIsolatesUntrustedGitConfigAndDisablesLazyFetch() async throws {
+        let repository = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let canaryDirectory = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: canaryDirectory) }
+
+        let markerURL = canaryDirectory.appendingPathComponent("triggered")
+        let canaryScript = canaryDirectory.appendingPathComponent("canary.sh")
+        let scriptContent = "#!/bin/sh\necho triggered > \"\(markerURL.path)\"\nexit 1\n"
+        try Data(scriptContent.utf8).write(to: canaryScript)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755],
+            ofItemAtPath: canaryScript.path
+        )
+
+        let treeHash = try runGitOutput(["rev-parse", "HEAD^{tree}"], in: repository)
+        let parentHash = try runGitOutput(["rev-parse", "HEAD"], in: repository)
+        let signedCommitObject = [
+            "tree \(treeHash)",
+            "parent \(parentHash)",
+            "author Folbi Tests <folbi@example.com> 1700000000 +0000",
+            "committer Folbi Tests <folbi@example.com> 1700000000 +0000",
+            "gpgsig -----BEGIN PGP SIGNATURE-----",
+            " ",
+            " dummy",
+            " -----END PGP SIGNATURE-----",
+            "",
+            "signed",
+            "",
+        ].joined(separator: "\n")
+        let signedHash = try runGitOutput(
+            ["hash-object", "-t", "commit", "-w", "--stdin"],
+            in: repository,
+            stdin: Data(signedCommitObject.utf8)
+        )
+        try runGit(["update-ref", "HEAD", signedHash], in: repository)
+
+        try runGit(["config", "log.showSignature", "true"], in: repository)
+        try runGit(["config", "gpg.program", canaryScript.path], in: repository)
+        try runGit(["config", "diff.external", canaryScript.path], in: repository)
+
+        let reader = GitRepositoryReader()
+        let commits = try await reader.commits(in: repository, skip: 0, maxCount: 10)
+        XCTAssertEqual(commits.first?.hash, signedHash)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
+
+        let patch = try await reader.patch(of: parentHash, path: "note.txt", in: repository)
+        XCTAssertTrue(patch.text.contains("+two"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
+
+        let blobHash = try runGitOutput(["rev-parse", "\(parentHash):note.txt"], in: repository)
+        let blobObject = repository
+            .appendingPathComponent(".git/objects", isDirectory: true)
+            .appendingPathComponent(String(blobHash.prefix(2)), isDirectory: true)
+            .appendingPathComponent(String(blobHash.dropFirst(2)))
+        try FileManager.default.removeItem(at: blobObject)
+        try FileManager.default.removeItem(at: repository.appendingPathComponent("note.txt"))
+
+        try runGit(["config", "core.repositoryFormatVersion", "1"], in: repository)
+        try runGit(["config", "extensions.partialclone", "origin"], in: repository)
+        try runGit(["config", "remote.origin.url", "ssh://example.invalid/repo.git"], in: repository)
+        try runGit(["config", "remote.origin.promisor", "true"], in: repository)
+        try runGit(["config", "core.sshCommand", canaryScript.path], in: repository)
+
+        _ = try? await reader.patch(of: parentHash, path: "note.txt", in: repository)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
+    }
+
+    func testReaderRejectsInvalidHashBeforeExecution() async {
+        let tracker = OperationExecutionTracker()
+        let reader = GitRepositoryReader(beforeOperation: { _ in
+            tracker.markExecuted()
+        })
+        let repository = URL(fileURLWithPath: "/tmp/repository")
+
+        do {
+            _ = try await reader.changedFiles(of: "--help", in: repository)
+            XCTFail("Expected GitError.parseFailed")
+        } catch {
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+        do {
+            _ = try await reader.patch(of: "--help", path: "note.txt", in: repository)
+            XCTFail("Expected GitError.parseFailed")
+        } catch {
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+        do {
+            _ = try await reader.patch(of: "", path: nil, in: repository)
+            XCTFail("Expected GitError.parseFailed")
+        } catch {
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+        XCTAssertFalse(tracker.didExecute)
+    }
+
+    func testPatchRejectsNegativeMaxBytesBeforeExecution() async {
+        let tracker = OperationExecutionTracker()
+        let reader = GitRepositoryReader(beforeOperation: { _ in
+            tracker.markExecuted()
+        })
+
+        do {
+            _ = try await reader.patch(
+                of: String(repeating: "a", count: 40),
+                path: "note.txt",
+                in: URL(fileURLWithPath: "/tmp/repository"),
+                maxBytes: -1
+            )
+            XCTFail("Expected GitError.parseFailed")
+        } catch {
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+        XCTAssertFalse(tracker.didExecute)
+    }
+
+    func testPatchRespectsExactOneMiBBoundary() async throws {
+        let repository = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let limit = 1_048_576
+        let reader = GitRepositoryReader()
+
+        var probeData = Data(repeating: 0x61, count: 1_048_000)
+        probeData.append(0x0A)
+        try probeData.write(to: repository.appendingPathComponent("a.txt"))
+        try runGit(["add", "a.txt"], in: repository)
+        try runGit(["commit", "-q", "-m", "probe"], in: repository)
+        let probeHash = try runGitOutput(["rev-parse", "HEAD"], in: repository)
+        let probePatch = try await reader.patch(of: probeHash, path: "a.txt", in: repository)
+        let overhead = probePatch.text.utf8.count - probeData.count
+
+        var exactData = Data(repeating: 0x61, count: limit - overhead - 1)
+        exactData.append(0x0A)
+        try exactData.write(to: repository.appendingPathComponent("b.txt"))
+        try runGit(["add", "b.txt"], in: repository)
+        try runGit(["commit", "-q", "-m", "exact"], in: repository)
+        let exactHash = try runGitOutput(["rev-parse", "HEAD"], in: repository)
+
+        let boundedExact = try await reader.patch(of: exactHash, path: "b.txt", in: repository, maxBytes: limit)
+        XCTAssertEqual(boundedExact.text.utf8.count, limit)
+
+        do {
+            _ = try await reader.patch(of: exactHash, path: "b.txt", in: repository, maxBytes: limit - 1)
+            XCTFail("Expected GitError.exceedsLimit")
+        } catch {
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
+        }
+
+        var overData = Data(repeating: 0x61, count: limit + 1 - overhead - 1)
+        overData.append(0x0A)
+        try overData.write(to: repository.appendingPathComponent("c.txt"))
+        try runGit(["add", "c.txt"], in: repository)
+        try runGit(["commit", "-q", "-m", "over"], in: repository)
+        let overHash = try runGitOutput(["rev-parse", "HEAD"], in: repository)
+
+        let allowedOver = try await reader.patch(of: overHash, path: "c.txt", in: repository, maxBytes: limit + 1)
+        XCTAssertEqual(allowedOver.text.utf8.count, limit + 1)
+
+        do {
+            _ = try await reader.patch(of: overHash, path: "c.txt", in: repository, maxBytes: limit)
+            XCTFail("Expected GitError.exceedsLimit")
+        } catch {
+            XCTAssertEqual(error as? GitError, .exceedsLimit)
         }
     }
 
@@ -183,9 +350,7 @@ final class GitRepositoryReaderTests: XCTestCase {
     }
 
     private func makeRepository() throws -> URL {
-        let repository = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: false)
+        let repository = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         try runGit(["init", "-q"], in: repository)
         try runGit(["config", "user.name", "Folbi Tests"], in: repository)
         try runGit(["config", "user.email", "folbi@example.com"], in: repository)
@@ -221,18 +386,43 @@ final class GitRepositoryReaderTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments) 应成功")
     }
 
-    private func runGitOutput(_ arguments: [String], in directory: URL) throws -> String {
+    private func runGitOutput(_ arguments: [String], in directory: URL, stdin: Data? = nil) throws -> String {
         let process = Process()
         let stdout = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["-C", directory.path] + arguments
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        if let stdin {
+            let inputPipe = Pipe()
+            process.standardInput = inputPipe
+            try process.run()
+            inputPipe.fileHandleForWriting.write(stdin)
+            inputPipe.fileHandleForWriting.closeFile()
+        } else {
+            try process.run()
+        }
+        let data = try stdout.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments) 应成功")
         return try XCTUnwrap(String(data: data, encoding: .utf8))
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private final class OperationExecutionTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var executed = false
+
+    var didExecute: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return executed
+    }
+
+    func markExecuted() {
+        lock.lock()
+        executed = true
+        lock.unlock()
     }
 }

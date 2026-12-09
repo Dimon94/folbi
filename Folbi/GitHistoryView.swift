@@ -39,25 +39,6 @@ struct HistoryColumnPlaceholder: View {
     }
 }
 
-private struct HistoryColumnLoadingPlaceholder: View {
-    let message: String
-    @Environment(\.surfaceTheme) private var surfaceTheme
-
-    var body: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .controlSize(.regular)
-            Text(message)
-                .font(.callout)
-                .foregroundStyle(surfaceTheme.secondaryText)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(surfaceTheme.primarySurface)
-    }
-}
-
 private struct HistoryListSelectionBackground: NSViewRepresentable {
     let isSelected: Bool
     let usesBrandSkin: Bool
@@ -250,15 +231,13 @@ struct GitHistoryView: View {
             columnHeader("提交历史")
 
             if let commitsError = model.commitsError {
-                inlineError(commitsError)
+                inlineError(commitsError, retry: model.retryCommits)
             }
 
-            if model.commits.isEmpty && model.commitsError == nil {
-                if model.isLoadingCommits {
-                    HistoryColumnLoadingPlaceholder(message: "正在加载提交…")
-                } else {
-                    HistoryColumnPlaceholder(message: "暂无提交", systemImage: "clock")
-                }
+            if model.commits.isEmpty && model.isLoadingCommits {
+                loadingPlaceholder("正在加载提交…")
+            } else if model.commits.isEmpty && model.commitsError == nil {
+                HistoryColumnPlaceholder(message: "暂无提交", systemImage: "clock")
             } else {
                 // List 承担原生选中态、方向键导航与焦点环；选中经绑定转发给 GitHistoryModel。
                 List(selection: Self.commitSelectionBinding(model: model)) {
@@ -267,17 +246,15 @@ struct GitHistoryView: View {
                             .tag(commit.hash)
                     }
                     if model.isLoadingCommits {
-                        HStack(spacing: 8) {
+                        HStack {
                             Spacer()
                             ProgressView()
                                 .controlSize(.small)
-                            Text("正在加载更多提交…")
-                                .font(.caption)
-                                .foregroundStyle(surfaceTheme.secondaryText)
                             Spacer()
                         }
                         .padding(.vertical, 6)
-                    } else if model.hasMoreCommits {
+                        .listRowInsets(EdgeInsets())
+                    } else if model.hasMoreCommits && model.commitsError == nil {
                         LoadMoreAnchor {
                             model.loadNextPage()
                         }
@@ -346,13 +323,13 @@ struct GitHistoryView: View {
             columnHeader("已更改文件（\(model.changedFiles.count)）")
 
             if let changedFilesError = model.changedFilesError {
-                inlineError(changedFilesError)
+                inlineError(changedFilesError, retry: model.retryChangedFiles)
             }
 
             if model.selectedCommit == nil {
                 HistoryColumnPlaceholder(message: "选中提交后显示", systemImage: "doc.text")
-            } else if model.isLoadingChangedFiles && model.changedFiles.isEmpty && model.changedFilesError == nil {
-                HistoryColumnLoadingPlaceholder(message: "正在加载变更文件…")
+            } else if model.isLoadingChangedFiles {
+                loadingPlaceholder("正在加载变更文件…")
             } else if model.changedFiles.isEmpty {
                 // diff 执行失败时横幅已承担占位，正文留空；
                 // 空输出即合并提交（#44 模型语义，spec #42 §5）。
@@ -360,9 +337,6 @@ struct GitHistoryView: View {
                     HistoryColumnPlaceholder(message: "合并提交，不展示差异", systemImage: "arrow.triangle.merge")
                 }
             } else {
-                if model.isLoadingChangedFiles {
-                    inlineLoadingBanner("正在加载变更文件…")
-                }
                 List(selection: Self.fileSelectionBinding(model: model)) {
                     ForEach(model.changedFiles, id: \.path) { file in
                         fileRow(file)
@@ -457,15 +431,20 @@ struct GitHistoryView: View {
         if model.selectedCommit == nil {
             HistoryColumnPlaceholder(message: "选中提交后显示", systemImage: "doc.text")
         } else if model.selectedFile == nil {
-            if model.isLoadingChangedFiles {
-                HistoryColumnLoadingPlaceholder(message: "正在加载变更文件…")
-            } else if model.patchResult == .mergeCommit {
+            if !model.isLoadingChangedFiles && model.patchResult == .mergeCommit {
                 HistoryColumnPlaceholder(message: "合并提交，不展示差异", systemImage: "arrow.triangle.merge")
             } else {
                 HistoryColumnPlaceholder(message: "选中文件后显示", systemImage: "doc.text")
             }
         } else if model.isLoadingPatch {
-            HistoryColumnLoadingPlaceholder(message: "正在加载差异…")
+            if let text = model.retainedPatchText {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                InlineDiffView(patchText: text).equatable()
+            } else {
+                loadingPlaceholder("正在加载差异…")
+            }
         } else {
             switch model.patchResult {
             case .content(let text):
@@ -475,7 +454,7 @@ struct GitHistoryView: View {
             case .binary:
                 HistoryColumnPlaceholder(message: "二进制文件，无文本差异", systemImage: "doc.zipper")
             case .failure(let error, let retainedContent):
-                inlineError(error)
+                inlineError(error, retry: model.retryPatch)
                 if let retainedContent {
                     InlineDiffView(patchText: retainedContent)
                         .equatable()
@@ -490,10 +469,22 @@ struct GitHistoryView: View {
         }
     }
 
+    private func loadingPlaceholder(_ message: String) -> some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.regular)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(surfaceTheme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceTheme.primarySurface)
+    }
+
     private func selectedFileDiff(_ patchText: String) -> some View {
         VStack(spacing: 0) {
             if let file = model.selectedFile {
-                columnHeader(displayPath(of: file))
+                columnHeader(displayPath(of: file), patchText: patchText)
             }
             InlineDiffView(patchText: patchText)
                 .equatable()
@@ -501,17 +492,23 @@ struct GitHistoryView: View {
         }
     }
 
-    private func columnHeader(_ title: String) -> some View {
+    private func columnHeader(_ title: String, patchText: String? = nil) -> some View {
         VStack(spacing: 0) {
-            Text(title)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(surfaceTheme.primaryText)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(title)
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                .background(surfaceTheme.headerSurface)
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(surfaceTheme.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(title)
+                if let patchText {
+                    Spacer(minLength: 4)
+                    CopyPatchButton(text: patchText, usesBrandSkin: surfaceTheme.isBrandSkin, onCopy: copyToPasteboard)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .background(surfaceTheme.headerSurface)
             Divider()
                 .overlay(surfaceTheme.divider)
         }
@@ -553,26 +550,8 @@ struct GitHistoryView: View {
 
     // MARK: - 内联错误
 
-    private func inlineLoadingBanner(_ message: String) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(surfaceTheme.secondaryText)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(surfaceTheme.layeredSurface)
-            Divider()
-                .overlay(surfaceTheme.divider)
-        }
-    }
-
     /// 栏顶内联错误横幅：图标加一行说明，底部以分隔线与正文分区。
-    private func inlineError(_ error: GitError) -> some View {
+    private func inlineError(_ error: GitError, retry: @escaping () -> Void) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -581,6 +560,8 @@ struct GitHistoryView: View {
                 Text(error.localizedDescription)
                     .font(.caption)
                     .foregroundStyle(surfaceTheme.secondaryText)
+                Spacer()
+                Button("重试", action: retry)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -618,5 +599,66 @@ struct GitHistoryView: View {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(string, forType: .string)
+    }
+}
+
+private struct CopyPatchButton: View {
+    let text: String
+    let usesBrandSkin: Bool
+    let onCopy: (String) -> Void
+    @State private var isCopied = false
+    @State private var resetTask: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            onCopy(text)
+            isCopied = true
+            resetTask?.cancel()
+            resetTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled else { return }
+                isCopied = false
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                    .font(.caption2)
+                Text(isCopied ? "已复制" : "复制补丁")
+                    .font(.caption)
+            }
+            .foregroundStyle(foregroundColor)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(backgroundColor)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(borderColor, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help("复制完整补丁")
+        .onChange(of: text) { _ in
+            resetTask?.cancel()
+            isCopied = false
+        }
+        .onDisappear {
+            resetTask?.cancel()
+        }
+    }
+
+    private var foregroundColor: Color {
+        if isCopied {
+            return usesBrandSkin ? BrandPalette.folderGreen : Color(nsColor: .systemGreen)
+        }
+        return usesBrandSkin ? BrandPalette.primaryText : Color.primary
+    }
+
+    private var backgroundColor: Color {
+        usesBrandSkin ? BrandPalette.surface : Color(nsColor: .controlBackgroundColor)
+    }
+
+    private var borderColor: Color {
+        usesBrandSkin ? BrandPalette.divider : Color.secondary.opacity(0.3)
     }
 }

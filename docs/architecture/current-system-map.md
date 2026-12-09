@@ -48,7 +48,7 @@ Status: active
 | `ImagePathResolver` | Markdown 本地图片路径的文档目录解析、根文件夹边界与可读性判定 | 网络加载、图片解码与渲染 | `ImagePathResolver.resolve` | `ImagePathResolverTests` |
 | `ImageOpenPolicy` | 图片打开策略的内容白名单与 1 亿像素上限 | 图片解码、展示与选中分流 | `ImageOpenPolicy.evaluate` | `ImageOpenPolicyTests` |
 | `ImagePanel` | 当前图片的 GIF 动画播放（`AnimatedImageView` 包装 `NSImageView`）、非 GIF 的 ImageIO 降采样、适应窗口布局、品牌承载表面与超限/解码失败占位 | 白名单与像素上限（复用 `ImageOpenPolicy`）、选中分流、图片像素语义 | `ImagePanel`、`ImagePanel.load` | `ImagePanelTests` + app build / 手工设计 QA |
-| `FilePreviewView`（repo://Folbi/FilePreviewView.swift） | 挂载 `PDFView` 或 `QLPreviewView`，在文件切换时释放旧 Quick Look 查看器 | 内容选中、文件分流与磁盘写入 | `FilePreviewView(url:format:)` | `FilePreviewScenarioTests` |
+| `FilePreviewView`（repo://Folbi/FilePreviewView.swift） | 异步载入 PDF 与 Office 只读预览、加密/缺失/损坏占位与恢复动作，以及在修订更新或切换时刷新与释放 `PDFView` / `QLPreviewView` | 内容选中、文件分流、磁盘监控与磁盘写入 | `FilePreviewView(url:format:revision:brandSkinEnabled:onReload:)`、`FilePreviewView.load`、`FilePreviewView.loadAsync` | `FilePreviewScenarioTests` |
 | `PreviewImageProvider` | 预览图片的本地、http(s) 与占位分支；本地图片解码 | 本地路径边界规则、远程网络传输 | `PreviewImageProvider.makeImage`、`PreviewImageProvider.classify` | `PreviewImageProviderTests` + app build / 手工交互 |
 | `EditorThemes` | Default、GitHub、Solarized 明暗映射，以及奶油色固定 Folbi 编辑器主题 | 主题偏好、文档内容 | `EditorThemes.effectiveTheme`、`EditorThemes.theme` | `EditorThemesTests` + app build / 手工设计 QA |
 | `AppearanceMode` | 外观模式四态、到 `ColorScheme` 的映射、菜单展示名和品牌皮肤判定；持久 owner 为 `FolbiApp` 的 `@AppStorage("appearanceMode")` | 具体品牌配色、工作区与磁盘状态 | `AppearanceMode` enum、SwiftUI environment 只读投影 | `AppearanceModeTests` |

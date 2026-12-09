@@ -88,7 +88,7 @@ actor GitRepositoryReader {
     func repositoryTopLevel(of directory: URL) async -> URL? {
         if let beforeOperation {
             do {
-                try await beforeOperation("discover")
+                try await beforeOperation("discover:\(directory.path)")
             } catch {
                 return nil
             }
@@ -305,8 +305,15 @@ actor GitRepositoryReader {
         return changes
     }
 
-    func patch(of hash: String, path: String?, in repository: URL) async throws -> GitPatch {
+    func patch(
+        of hash: String,
+        path: String?,
+        in repository: URL,
+        maxBytes: Int? = nil
+    ) async throws -> GitPatch {
         try Self.validateHash(hash)
+        let limit = maxBytes ?? maximumPatchBytes
+        guard limit >= 0 else { throw GitError.parseFailed }
         if let path {
             try Self.validatePath(path)
         }
@@ -365,7 +372,7 @@ actor GitRepositoryReader {
         guard let diff else { throw GitError.parseFailed }
         defer { git_diff_free(diff) }
 
-        let context = PatchStreamContext(maximumBytes: maximumPatchBytes)
+        let context = PatchStreamContext(maximumBytes: limit)
         let printCallback: git_diff_line_cb = { _, _, linePtr, payload in
             guard let linePtr, let payload else {
                 return Int32(GIT_OK.rawValue)
