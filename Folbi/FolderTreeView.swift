@@ -39,11 +39,11 @@ enum FileTreeIcon {
 
 struct FolderTreeView: NSViewRepresentable {
     @ObservedObject var model: WorkspaceModel
-    var onAlreadySelectedFileClick: (() -> Void)? = nil
+    var onFileActivated: @MainActor () -> Void = {}
     @Environment(\.appearanceMode) private var appearanceMode
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(model: model, onAlreadySelectedFileClick: onAlreadySelectedFileClick)
+        Coordinator(model: model, onFileActivated: onFileActivated)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -88,7 +88,7 @@ struct FolderTreeView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.model = model
-        context.coordinator.onAlreadySelectedFileClick = onAlreadySelectedFileClick
+        context.coordinator.onFileActivated = onFileActivated
         (scrollView.documentView as? NSOutlineView)?.backgroundColor = appearanceMode.usesBrandSkin
             ? NSColor(BrandPalette.layeredSurface)
             : .controlBackgroundColor
@@ -110,7 +110,7 @@ struct FolderTreeView: NSViewRepresentable {
         }
 
         var model: WorkspaceModel
-        var onAlreadySelectedFileClick: (() -> Void)?
+        var onFileActivated: @MainActor () -> Void
         weak var outlineView: NSOutlineView?
         private var roots: [FileNode] = []
         private var lastRevision = -1
@@ -126,9 +126,9 @@ struct FolderTreeView: NSViewRepresentable {
         private var deferredUpdate: PendingViewUpdate?
         private var renameCommandCancellable: AnyCancellable?
 
-        init(model: WorkspaceModel, onAlreadySelectedFileClick: (() -> Void)? = nil) {
+        init(model: WorkspaceModel, onFileActivated: @escaping @MainActor () -> Void = {}) {
             self.model = model
-            self.onAlreadySelectedFileClick = onAlreadySelectedFileClick
+            self.onFileActivated = onFileActivated
             super.init()
             renameCommandCancellable = NotificationCenter.default
                 .publisher(for: .renameSelectedSidebarItem)
@@ -320,7 +320,9 @@ struct FolderTreeView: NSViewRepresentable {
                 guard let self else { return }
                 let opened = await self.model.openFile(at: targetURL)
                 guard !Task.isCancelled else { return }
-                if !opened, self.model.treeSelectionURL == targetURL {
+                if opened {
+                    self.onFileActivated()
+                } else if self.model.treeSelectionURL == targetURL {
                     self.model.treeSelectionURL = previousURL
                     self.synchronizeSelection(to: previousURL)
                 }
@@ -337,9 +339,8 @@ struct FolderTreeView: NSViewRepresentable {
             }
             guard let node = outlineView.item(atRow: row) as? FileNode,
                   !node.isDirectory,
-                  node.url == model.treeSelectionURL,
                   node.url == model.currentContent?.url else { return }
-            onAlreadySelectedFileClick?()
+            onFileActivated()
             if model.previewURL == node.url {
                 selectionTask?.cancel()
                 let targetURL = node.url
