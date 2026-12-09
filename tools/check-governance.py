@@ -82,6 +82,13 @@ HARDENING_CATEGORIES = {
     "合规",
     "—",
 }
+CODE_SUFFIXES = {
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".py", ".go", ".rs",
+    ".swift", ".kt", ".java", ".rb", ".c", ".h", ".cc", ".cpp", ".m", ".mm", ".sh",
+}
+MEMBERS_SECTION_RE = re.compile(r"^## 成员清单\s*\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+MEMBER_RE = re.compile(r"`([A-Za-z0-9_./-]+)`")
+PARENT_MAP_LABEL = "上级地图："
 HARDENING_SEVERITIES = {"P0", "P1", "P2", "P3", "—"}
 HARDENING_STATUSES = {"Open", "Done", "Dropped", "—"}
 
@@ -145,25 +152,37 @@ def check_principle_index(root: Path) -> list[str]:
     return failures
 
 
-def check_tools_inventory(root: Path) -> list[str]:
-    tools_dir = root / "tools"
-    agents = tools_dir / "AGENTS.md"
-    if not tools_dir.is_dir() or not agents.is_file():
-        return []
-    section_match = re.search(r"^## 成员清单\s*\n(.*?)(?=^## |\Z)", agents.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
-    if not section_match:
-        return []
-    listed = set(re.findall(r"`([A-Za-z0-9_./-]+\.(?:sh|py))`", section_match.group(1)))
-    on_disk = {
-        str(p.relative_to(tools_dir))
-        for p in tools_dir.rglob("*")
-        if p.is_file() and p.suffix in {".sh", ".py"} and "__pycache__" not in p.parts
-    }
+def owning_module(path: Path, root: Path, module_dirs: set[Path]) -> Path:
+    for parent in path.parents:
+        if parent in module_dirs or parent == root:
+            return parent
+    return root
+
+
+def check_module_inventory(root: Path) -> list[str]:
+    module_agents = [p for p in iter_files(root, name="AGENTS.md") if p.parent != root]
+    module_dirs = {p.parent for p in module_agents}
+    code_files = [p for p in iter_files(root) if p.suffix in CODE_SUFFIXES]
     failures: list[str] = []
-    for missing in sorted(on_disk - listed):
-        failures.append(f"tools/AGENTS.md: missing member in 成员清单: {missing}")
-    for extra in sorted(listed - on_disk):
-        failures.append(f"tools/AGENTS.md: listed member does not exist: {extra}")
+    for agents in module_agents:
+        text = agents.read_text(encoding="utf-8")
+        section_match = MEMBERS_SECTION_RE.search(text)
+        if not section_match:
+            continue
+        module = agents.parent
+        rel = agents.relative_to(root)
+        if PARENT_MAP_LABEL not in text:
+            failures.append(f"{rel}: missing parent map line '{PARENT_MAP_LABEL}repo://...'")
+        listed = {m for m in MEMBER_RE.findall(section_match.group(1)) if Path(m).suffix in CODE_SUFFIXES}
+        owned = {
+            p.relative_to(module).as_posix()
+            for p in code_files
+            if owning_module(p, root, module_dirs) == module
+        }
+        for missing in sorted(owned - listed):
+            failures.append(f"{rel}: missing member in 成员清单: {missing}")
+        for extra in sorted(listed - owned):
+            failures.append(f"{rel}: listed member does not exist: {extra}")
     return failures
 
 
@@ -281,7 +300,7 @@ def run_all(root: Path = ROOT) -> list[str]:
     failures.extend(check_claude_parity(root))
     failures.extend(check_pointers(root))
     failures.extend(check_principle_index(root))
-    failures.extend(check_tools_inventory(root))
+    failures.extend(check_module_inventory(root))
     failures.extend(check_adrs(root))
     failures.extend(check_deferred_hardening(root))
     failures.extend(check_glossary(root))

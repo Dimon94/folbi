@@ -62,6 +62,8 @@ Owner 无法由代码、运行证据或合同确认时标为 Unknown。获授权
 
 难回退的 public interface 至少设计两版差异显著的方案（如最少入口、最常见 caller 最简、ports & adapters），按 depth、locality 和 seam 位置对比后推荐一版。
 
+- 引入第三方依赖或框架前先确认现有依赖无法承接；引入时在交付收口写明选型依据、替代方案与它占据的边界，难回退的写 ADR。
+
 ## 5. Deep Module
 
 优先使用小而完整的 interface 隐藏 caller 不应重复知道的复杂度。设计 interface 时依次压缩：更少入口、更简单参数、更多复杂度藏进 implementation。Deep module 内部可以由小的可替换部件组成，它们不进入 interface。

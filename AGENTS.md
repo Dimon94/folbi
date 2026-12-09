@@ -156,6 +156,6 @@ Standards 轴先审 Coding，再审 Architecture。Spec 轴独立核对需求。
 先交付可端到端验证的最小切片，再逐步增加能力。
 新增依赖前检查现有依赖、官方文档和类型定义。
 替换旧设计执行 clean-break：同一次变更彻底切换并删除旧路径，不留新旧并存分支。持久状态和外部合同的破坏性删除必须先证明零读零写，并取得明确授权。
-重复规则和并行机制出现时，读取 repo://docs/agents/entropy-governance.md。
+增删规则或门禁，或出现重复规则和并行机制时，读取 repo://docs/agents/entropy-governance.md。
 根因诊断、互斥方案和落地推演时，读取 repo://docs/agents/thinking-model.md。
 </principles>

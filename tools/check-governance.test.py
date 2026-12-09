@@ -25,7 +25,9 @@ def main() -> None:
             encoding="utf-8",
         )
         (root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
-        (root / "tools/AGENTS.md").write_text("## 成员清单\n- `a.sh`：ok\n", encoding="utf-8")
+        (root / "tools/AGENTS.md").write_text(
+            "上级地图：repo://docs/architecture/current-system-map.md\n\n## 成员清单\n- `a.sh`：ok\n", encoding="utf-8"
+        )
         (root / "tools/CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
         (root / "tools/a.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
         (root / "docs/architecture/current-system-map.md").write_text("Status: bootstrap\n", encoding="utf-8")
@@ -52,6 +54,19 @@ def main() -> None:
         (root / "CLAUDE.md").unlink()
         assert any("missing sibling CLAUDE.md" in f for f in MOD.check_claude_parity(root))
         (root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+
+        (root / "tools/sub").mkdir()
+        (root / "tools/sub/b.py").write_text("", encoding="utf-8")
+        assert "tools/AGENTS.md: missing member in 成员清单: sub/b.py" in MOD.check_module_inventory(root)
+        (root / "tools/sub/AGENTS.md").write_text("## 成员清单\n- `b.py`：ok\n- `gone.py`：old\n", encoding="utf-8")
+        inventory = MOD.check_module_inventory(root)
+        assert not any(f.startswith("tools/AGENTS.md") for f in inventory), inventory
+        assert "tools/sub/AGENTS.md: listed member does not exist: gone.py" in inventory, inventory
+        assert any(f.startswith("tools/sub/AGENTS.md: missing parent map line") for f in inventory), inventory
+        for path in ("tools/sub/AGENTS.md", "tools/sub/b.py"):
+            (root / path).unlink()
+        (root / "tools/sub").rmdir()
+        assert MOD.check_module_inventory(root) == []
 
         (root / "docs/deferred-hardening.md").write_text(
             "| 日期 | 条目 | 类别 | 触发场景与影响 | 证据坐标 | 严重度 | 状态 |\n"
