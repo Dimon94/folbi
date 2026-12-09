@@ -101,17 +101,19 @@ struct FolderTreeView: NSViewRepresentable {
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
             if item == nil { return roots.count }
             guard let node = item as? FileNode, node.isDirectory else { return 0 }
-            do {
-                return try node.loadChildren().count
-            } catch {
-                model.presentError(error, title: "无法读取文件夹")
-                return 0
+            if let children = node.children {
+                return children.count
             }
+            model.requestChildrenLoad(for: node)
+            return 0
         }
 
         func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
             if item == nil { return roots[index] }
             guard let node = item as? FileNode else { return NSObject() }
+            if let children = node.children {
+                return index < children.count ? children[index] : NSObject()
+            }
             do {
                 return try node.loadChildren()[index]
             } catch {
