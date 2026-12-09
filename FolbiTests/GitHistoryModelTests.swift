@@ -27,7 +27,7 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertNil(model.gitHistory)
     }
 
-    func testEnteringHistoryResetsBrowsingStateAndLoadsLatestFirstPage() throws {
+    func testEnteringHistoryResetsBrowsingStateAndLoadsLatestFirstPage() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
@@ -36,19 +36,24 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 2))
         history.enterHistory()
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.commits.map(\.subject), ["third", "second"])
         XCTAssertTrue(history.hasMoreCommits)
 
         history.loadNextPage()
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.commits.map(\.subject), ["third", "second", "first"])
         XCTAssertFalse(history.hasMoreCommits)
         history.selectCommit(history.commits[0])
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first))
+        await history.waitForPendingTasks()
         XCTAssertNotNil(history.selectedCommit)
         XCTAssertNotNil(history.selectedFile)
 
         try GitTestSupport.commitText("four\n", path: "note.txt", subject: "fourth", in: repository)
         history.enterHistory()
+        await history.waitForPendingTasks()
 
         XCTAssertEqual(history.commits.map(\.subject), ["fourth", "third"])
         XCTAssertNil(history.selectedCommit)
@@ -57,7 +62,7 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertNil(history.patchResult)
     }
 
-    func testSelectingCommitLoadsRootChangesAndSelectingFileLoadsOnlyItsPatch() throws {
+    func testSelectingCommitLoadsRootChangesAndSelectingFileLoadsOnlyItsPatch() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try Data("note\n".utf8).write(to: repository.appendingPathComponent("note.txt"))
@@ -71,12 +76,15 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
         history.enterHistory()
+        await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "root", in: history.commits))
+        await history.waitForPendingTasks()
 
         XCTAssertEqual(Set(history.changedFiles.map(\.status)), [.added])
         XCTAssertEqual(Set(history.changedFiles.map(\.path)), ["note.txt", "old.txt", "other.txt"])
 
         history.selectCommit(try commit(subject: "changed", in: history.commits))
+        await history.waitForPendingTasks()
         XCTAssertEqual(
             Dictionary(uniqueKeysWithValues: history.changedFiles.map { ($0.path, $0.status) }),
             [
@@ -92,6 +100,7 @@ final class GitHistoryModelTests: XCTestCase {
 
         let note = try XCTUnwrap(history.changedFiles.first { $0.path == "note.txt" })
         history.selectFile(note)
+        await history.waitForPendingTasks()
         guard case .content(let text) = history.patchResult else {
             return XCTFail("文本文件应返回正常 patch")
         }
@@ -99,7 +108,7 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertFalse(text.contains("other.txt"))
     }
 
-    func testPatchResultClassifiesBinaryOversizeMergeAndPreservesContentOnFailure() throws {
+    func testPatchResultClassifiesBinaryOversizeMergeAndPreservesContentOnFailure() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try Data("root\n".utf8).write(to: repository.appendingPathComponent("root.txt"))
@@ -123,23 +132,31 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
+        await history.waitForPendingTasks()
 
         history.selectCommit(try commit(subject: "binary", in: history.commits))
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "binary.dat" }))
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .binary)
 
         history.selectCommit(try commit(subject: "large", in: history.commits))
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "large.txt" }))
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .exceedsLimit)
 
         history.selectCommit(try commit(subject: "merge", in: history.commits))
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.changedFiles, [])
         XCTAssertEqual(history.patchResult, .mergeCommit)
 
         history.selectCommit(try commit(subject: "root", in: history.commits))
+        await history.waitForPendingTasks()
         let rootFile = try XCTUnwrap(history.changedFiles.first { $0.path == "root.txt" })
         let secondFile = try XCTUnwrap(history.changedFiles.first { $0.path == "second.txt" })
         history.selectFile(rootFile)
+        await history.waitForPendingTasks()
         guard case .content(let retainedText) = history.patchResult else {
             return XCTFail("前置 patch 应加载成功")
         }
@@ -149,15 +166,17 @@ final class GitHistoryModelTests: XCTestCase {
             to: repository.appendingPathComponent(".git-disabled")
         )
         history.selectFile(secondFile)
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .failure(.notRepository, retainedContent: retainedText))
 
         let retainedChanges = history.changedFiles
         history.selectCommit(try commit(subject: "root", in: history.commits))
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.changedFiles, retainedChanges)
         XCTAssertEqual(history.changedFilesError, .notRepository)
     }
 
-    func testSelectFileRespectsExactOneMiBBoundaryAndSkipsInvalidUTF8WhenOversized() throws {
+    func testSelectFileRespectsExactOneMiBBoundaryAndSkipsInvalidUTF8WhenOversized() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         let limit = GitHistoryModel.maximumPatchBytes
@@ -187,24 +206,31 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
+        await history.waitForPendingTasks()
 
         history.selectCommit(try commit(subject: "exact", in: history.commits))
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "b.txt" }))
+        await history.waitForPendingTasks()
         guard case .content(let exactText) = history.patchResult else {
             return XCTFail("1 MiB 边界内 patch 应正常返回")
         }
         XCTAssertEqual(exactText.utf8.count, limit)
 
         history.selectCommit(try commit(subject: "over", in: history.commits))
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "c.txt" }))
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .exceedsLimit)
 
         history.selectCommit(try commit(subject: "invalid", in: history.commits))
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "invalid.txt" }))
+        await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .exceedsLimit)
     }
 
-    func testSelectFileLazyBinaryScanMatchesOnlyCompleteBinaryMarkerLines() throws {
+    func testSelectFileLazyBinaryScanMatchesOnlyCompleteBinaryMarkerLines() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         let misleadingText = "Binary files a/fake and b/fake\na/fake and b/fake differ\n"
@@ -212,8 +238,11 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
+        await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "text", in: history.commits))
+        await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "text.txt" }))
+        await history.waitForPendingTasks()
 
         guard case .content(let patchText) = history.patchResult else {
             return XCTFail("不完整二进制标记行不应被误判为二进制")
@@ -221,7 +250,7 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertTrue(patchText.contains("+Binary files a/fake and b/fake"))
     }
 
-    func testMeasureSelectFilePerformanceForSixteenMiBTextFile() throws {
+    func testMeasureSelectFilePerformanceForSixteenMiBTextFile() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         let line = Data(repeating: 0x61, count: 63) + Data([0x0A])
@@ -235,19 +264,25 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
+        await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "sixteen-mib", in: history.commits))
+        await history.waitForPendingTasks()
         let file = try XCTUnwrap(history.changedFiles.first { $0.path == "sixteen-mib.txt" })
 
         measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
-            MainActor.assumeIsolated {
+            let done = expectation(description: "selectFile")
+            Task { @MainActor in
                 history.selectFile(nil)
                 history.selectFile(file)
+                await history.waitForPendingTasks()
+                done.fulfill()
             }
+            wait(for: [done], timeout: 30)
         }
         XCTAssertEqual(history.patchResult, .exceedsLimit)
     }
 
-    func testMeasureSelectFilePerformanceForNineHundredKiBTextFile() throws {
+    func testMeasureSelectFilePerformanceForNineHundredKiBTextFile() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         let line = Data(repeating: 0x62, count: 63) + Data([0x0A])
@@ -261,19 +296,88 @@ final class GitHistoryModelTests: XCTestCase {
 
         let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
+        await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "nine-hundred-kib", in: history.commits))
+        await history.waitForPendingTasks()
         let file = try XCTUnwrap(history.changedFiles.first { $0.path == "nine-hundred-kib.txt" })
 
         measure(metrics: [XCTClockMetric(), XCTMemoryMetric()]) {
-            MainActor.assumeIsolated {
+            let done = expectation(description: "selectFile")
+            Task { @MainActor in
                 history.selectFile(nil)
                 history.selectFile(file)
+                await history.waitForPendingTasks()
+                done.fulfill()
             }
+            wait(for: [done], timeout: 30)
         }
         guard case .content(let text) = history.patchResult else {
             return XCTFail("900 KiB 文本文件应返回正常 patch")
         }
         XCTAssertFalse(text.isEmpty)
+    }
+
+    func testSubprocessExecutionRunsOffMainActorAndDiscardsStaleFileSelection() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        try Data("first\n".utf8).write(to: repository.appendingPathComponent("first.txt"))
+        try Data("second\n".utf8).write(to: repository.appendingPathComponent("second.txt"))
+        try GitTestSupport.commitAll(subject: "root", in: repository)
+
+        let firstStarted = DispatchSemaphore(value: 0)
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var ranOffMainThread: [Bool] = []
+
+        let reader = GitRepositoryReader(boundedExecutor: { arguments, maxBytes, timeout in
+            let isPatch = arguments.contains("-p")
+            let isLog = arguments.contains("log")
+            let isNameStatus = arguments.contains("--name-status")
+            if isLog || isNameStatus || isPatch {
+                lock.lock()
+                ranOffMainThread.append(!Thread.isMainThread)
+                lock.unlock()
+            }
+            if isPatch && arguments.last == "first.txt" {
+                firstStarted.signal()
+                _ = releaseFirst.wait(timeout: .now() + 2)
+                return GitProcessResult(stdout: Data("stale first patch\n".utf8), exitCode: 0)
+            }
+            return try GitRepositoryReader.run(arguments, maxBytes: maxBytes, timeout: timeout)
+        })
+
+        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, reader: reader))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+        history.selectCommit(try XCTUnwrap(history.commits.first))
+        await history.waitForPendingTasks()
+
+        let firstFile = try XCTUnwrap(history.changedFiles.first { $0.path == "first.txt" })
+        let secondFile = try XCTUnwrap(history.changedFiles.first { $0.path == "second.txt" })
+
+        history.selectFile(firstFile)
+        let waitResult = await Task.detached {
+            firstStarted.wait(timeout: .now() + 2)
+        }.value
+        XCTAssertEqual(waitResult, .success)
+
+        history.selectFile(secondFile)
+        await history.waitForPendingTasks()
+        releaseFirst.signal()
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(history.selectedFile, secondFile)
+        guard case .content(let text) = history.patchResult else {
+            return XCTFail("第二次选择的文件应返回正常 patch")
+        }
+        XCTAssertTrue(text.contains("second.txt"))
+        XCTAssertFalse(text.contains("stale first patch"))
+
+        lock.lock()
+        let offMainFlags = ranOffMainThread
+        lock.unlock()
+        XCTAssertFalse(offMainFlags.isEmpty)
+        XCTAssertTrue(offMainFlags.allSatisfy { $0 })
     }
 
     private func commit(subject: String, in commits: [GitCommit]) throws -> GitCommit {

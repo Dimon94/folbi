@@ -6,7 +6,7 @@ import Foundation
 // POS: Git 机器格式的纯解析层；不启动进程，不读取文件。
 // TEST: repo://FolbiTests/GitOutputParserTests.swift
 
-struct GitCommit: Equatable {
+struct GitCommit: Equatable, Sendable {
     let hash: String
     let authorName: String
     let authorEmail: String
@@ -14,8 +14,8 @@ struct GitCommit: Equatable {
     let subject: String
 }
 
-struct GitFileChange: Equatable {
-    enum Status: Equatable {
+struct GitFileChange: Equatable, Sendable {
+    enum Status: Equatable, Sendable {
         case added
         case modified
         case deleted
@@ -34,14 +34,8 @@ struct GitFileChange: Equatable {
     }
 }
 
-struct GitPatch: Equatable {
+struct GitPatch: Equatable, Sendable {
     let text: String
-    let isTruncated: Bool
-
-    init(text: String, isTruncated: Bool = false) {
-        self.text = text
-        self.isTruncated = isTruncated
-    }
 }
 
 /// 解析 git 的机器格式输出。它不启动进程，也不读取文件。
@@ -133,15 +127,15 @@ enum GitOutputParser {
     static func patch(
         stdout: Data,
         exitCode: Int32,
-        maxBytes: Int? = nil,
-        isTruncated: Bool = false
+        isTruncated: Bool = false,
+        maximumBytes: Int? = nil
     ) throws -> GitPatch {
         if isTruncated {
-            return GitPatch(text: "", isTruncated: true)
+            throw GitError.exceedsLimit
         }
         try requireSuccess(exitCode)
-        if let maxBytes, stdout.count > maxBytes {
-            return GitPatch(text: "", isTruncated: true)
+        if let maximumBytes, stdout.count > maximumBytes {
+            throw GitError.exceedsLimit
         }
         guard let text = String(data: stdout, encoding: .utf8) else {
             throw GitError.parseFailed
