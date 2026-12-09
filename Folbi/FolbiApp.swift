@@ -140,16 +140,14 @@ private struct FolbiCommands: Commands {
 
             Divider()
 
-            Button("重命名…") {
-                Task {
-                    _ = await model.renameItem()
-                }
+            Button("重命名") {
+                NotificationCenter.default.post(name: .renameSelectedSidebarItem, object: nil)
             }
             .disabled(!model.canModifySelectedTreeItem)
 
-            Button("移到废纸篓…") {
+            Button("移到废纸篓") {
                 Task {
-                    _ = await model.trashItem()
+                    await model.trashSelectedItem()
                 }
             }
             .keyboardShortcut(.delete, modifiers: .command)

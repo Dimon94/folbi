@@ -315,8 +315,8 @@ final class MultiRootScenarioTests: XCTestCase {
         let nodes = try (0..<2).map { try XCTUnwrap(coordinator.outlineView(outline, child: $0, ofItem: nil) as? FileNode) }
         for root in nodes {
             let menu = coordinator.contextMenu(for: root)
-            XCTAssertNil(menu.item(withTitle: "重命名…"))
-            XCTAssertNil(menu.item(withTitle: "移到废纸篓…"))
+            XCTAssertNil(menu.item(withTitle: "重命名"))
+            XCTAssertNil(menu.item(withTitle: "移到废纸篓"))
             XCTAssertFalse(model.canModifyItem(at: root.url))
         }
         model.treeSelectionURL = a
@@ -324,8 +324,8 @@ final class MultiRootScenarioTests: XCTestCase {
 
         let childNode = try XCTUnwrap(coordinator.outlineView(outline, child: 0, ofItem: nodes[1]) as? FileNode)
         let childMenu = coordinator.contextMenu(for: childNode)
-        XCTAssertNotNil(childMenu.item(withTitle: "重命名…"))
-        XCTAssertNotNil(childMenu.item(withTitle: "移到废纸篓…"))
+        XCTAssertNotNil(childMenu.item(withTitle: "重命名"))
+        XCTAssertNotNil(childMenu.item(withTitle: "移到废纸篓"))
         XCTAssertTrue(model.canModifyItem(at: childNode.url))
 
         model.treeSelectionURL = child

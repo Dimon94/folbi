@@ -516,7 +516,7 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
         XCTAssertNil(model.currentContent)
         XCTAssertNil(model.documentURL)
-        XCTAssertNil(model.treeSelectionURL)
+        XCTAssertEqual(model.treeSelectionURL, root.standardizedFileURL)
     }
 
     @MainActor
