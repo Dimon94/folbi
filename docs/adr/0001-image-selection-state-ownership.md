@@ -4,6 +4,8 @@ Status: accepted
 
 Related: #18、#20、repo://GLOSSARY.md、repo://docs/research/2026-08-24-image-decoding-facts.md
 
+新增只读文件预览后，`WorkspaceModel.currentContent` 用单个枚举表示文档、图片和只读文件预览。`documentURL` 从文档分支派生。下文记录最初只有文档和图片时的决策。
+
 ## Context
 
 图片预览（map #18）要求：文件树中选中 PNG/JPEG/GIF 图片时，内容区选中即显示图片面板（无 toggle），仅适应窗口。此前「文档（Document）」定义为当前选中的普通 UTF-8 文本文件，绑定编辑缓冲区、显式保存、脏检查与外部冲突检测一整套文本语义（repo://GLOSSARY.md）。

@@ -22,6 +22,7 @@ Status: active
                                       |
                                       +-> EditorPane -> CodeEditSourceEditor -> CodeEditLanguages
                                       +-> ImagePanel（当前图片，内容源 = 图片文件；品牌皮肤只换承载表面） -> ImageOpenPolicy 判定 -> GIF 走 AnimatedImageView（NSImageView 包装，按帧时长播放）；其余格式走 ImageIO 降采样
+                                      +-> FilePreviewView（只读文件预览，内容源 = 选中的文件 URL） -> PDFKit / Quick Look
                                       +-> MarkdownPreviewView（预览模式，内容源 = 编辑缓冲区；品牌皮肤换 Folbi Markdown 主题与承载表面） -> FenceAwareChunker 分块（后台线程） -> 每块一个 MarkdownUI 视图（LazyVStack 懒渲染） -> PreviewImageProvider -> ImagePathResolver（本地）/ MarkdownUI 默认网络加载（http(s)）
                                       +-> GitHistoryView（历史模式，内容源 = GitHistoryModel） -> GitRepositoryReader -> GitOutputParser -> /usr/bin/git log/diff-tree（只读）
 
@@ -30,7 +31,8 @@ Status: active
 | Module | Owns | Does not own | Public interface | Verification |
 | --- | --- | --- | --- | --- |
 | `FolbiApp` / `WindowSurfaceBridge` | `appearanceMode` UserDefaults 偏好、单窗口入口与窗口壳层投影 | 工作区、编辑器主题、内容状态、第二份外观状态 | `FolbiApp` scene、`WindowSurfaceBridge.update` | `AppearanceModeTests` + repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
-| `WorkspaceModel` | 有序根文件夹组（`roots`，由模型集中写入）、最近文件夹、启动恢复、当前文档、当前图片、编辑缓冲区、当前会话的编辑器主题选择、选中分流、自动保存与显式保存、冲突裁决、Git 历史模型句柄（活动根 URL 变化时重建，活动根 = 选中项所在根，无选中时为首个根） | 编辑器颜色与图片渲染、Git 会话状态 | `roots`、`openRootFolder`、`restoreRootFoldersAtLaunch`、`addRootFolder`、`chooseFolderToAdd`、`removeRootFolder`、`root(containing:)`、`openFile` 与可观察状态 | `MultiRootScenarioTests`、`FolbiCoreTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
+| `WorkspaceModel` | 有序根文件夹组（`roots`，由模型集中写入）、最近文件夹、启动恢复、内容选中、编辑缓冲区、当前会话的编辑器主题选择、选中分流、自动保存与显式保存、冲突裁决、Git 历史模型句柄（活动根 URL 变化时重建，活动根 = 选中项所在根，无选中时为首个根） | 编辑器颜色、图片和文件预览渲染、Git 会话状态 | `roots`、`openRootFolder`、`restoreRootFoldersAtLaunch`、`addRootFolder`、`chooseFolderToAdd`、`removeRootFolder`、`root(containing:)`、`openFile` 与可观察状态 | `MultiRootScenarioTests`、`FolbiCoreTests`、`FilePreviewScenarioTests`、`WorkspaceModelImageRoutingTests`、`WorkspaceModelRecentFoldersTests`、`EditorThemesTests`、`GitHistoryModelTests` + app build |
+| `WorkspaceContent`（repo://Folbi/WorkspaceContent.swift） | 内容选中的互斥类型与文件分流，先复用 `ImageOpenPolicy`，再判断预览扩展名，最后走文档路径 | 内容选中的当前值、渲染与文件写入 | `WorkspaceContent(fileURL:)`、`FilePreviewFormat` | `FilePreviewScenarioTests`、`WorkspaceModelImageRoutingTests` |
 | `RecentFolderList` | 最近文件夹的路径标准化、MRU 去重、10 条上限、移除、清空和菜单条目投影 | 持久读写与根文件夹打开 | `record`、`remove`、`clear`、`paths`、`menuItems` | `RecentFolderListTests` |
 | `RecentFoldersStore` | 分别读写 UserDefaults 的 `recentFolderPaths` 和 `rootFolderPaths`。后者保存有序路径，区分缺少记录（`nil`）和空组（`[]`） | MRU 规则与工作区状态 | `load`、`save`、`loadRootFolderPaths`、`saveRootFolderPaths` | `RecentFoldersStoreTests`、`MultiRootScenarioTests` |
 | `FileNode` | 一个目录的惰性子节点快照 | 全局选择、磁盘写入 | `loadChildren`、`refreshLoadedChildren` | `FolbiCoreTests` |
@@ -38,13 +40,14 @@ Status: active
 | `GitRepositoryReader` | git CLI 四个只读命令的进程起停与错误映射 | Git 会话状态、UI、Git 写操作 | `repositoryTopLevel`、`commits`、`changedFiles`、`patch` | `GitRepositoryReaderTests` |
 | `GitOutputParser` | stdout Data 与退出码到 Git 领域值的纯函数解析 | 进程起停、Git 会话状态 | 四类机器格式解析函数 | `GitOutputParserTests` |
 | `FolderTreeView` | `NSOutlineView` 按顺序把 `roots` 全部投影为顶层项，以及右键菜单（仅根节点有「从侧边栏移除」） | 文件树真相 | SwiftUI representable | `MultiRootScenarioTests` S10–S11 / 手工交互 |
-| `ContentView` / `EditorPane` | 窗口布局、工具栏、基础品牌表面投影、编辑器绑定（提交已确认正文）、主题选择器可见性、编辑/预览/历史模式切换与预览状态、历史模式覆盖当前内容并在退出后恢复图片/文档/空态、历史期间保持文档编辑器栈挂载、两类空态角色图与一次性进入动效 | 外观选择、主题偏好、磁盘状态、互斥不变量 | SwiftUI views | `EmptyStateEntrancePolicyTests` + app build / repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
+| `ContentView` / `EditorPane` | 窗口布局、工具栏、基础品牌表面投影、编辑器绑定（提交已确认正文）、主题选择器可见性、内容选中投影、Markdown 预览和历史模式切换、历史期间保持文档编辑器栈挂载、两类空态角色图与一次性进入动效 | 外观选择、主题偏好、磁盘状态、互斥不变量 | SwiftUI views | `FilePreviewScenarioTests`、`EmptyStateEntrancePolicyTests` + app build / repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
 | `GitHistoryView` | 三栏历史视图布局（HSplitView 可拖分隔线）与选中联动（提交 → 变更文件 → 单文件差异，List 原生选中）、提交列表滚动分页（List 末项 anchor 触发）、品牌皮肤的三栏容器、表头、列表选中态、分隔线与差异 hunk/gutter 表面投影、变更文件状态徽标（新增/修改/删除/重命名）、统一单列内联差异行解析与双 gutter 行号、行级懒渲染（`InlineDiffView`）、合并/二进制/超限/失败内联占位 | Git 会话状态、Git 写操作、外观选择 | `GitHistoryView`、`InlineDiffView` | `GitHistoryViewTests` + app build / 手工交互 |
 | `MarkdownPreviewView` | Markdown 预览的分块懒渲染、「是否可预览」判定与品牌主题投影 | 磁盘状态、编辑缓冲区内容、外观选择 | `MarkdownPreviewView`、`MarkdownPreviewability.isPreviewable` | `MarkdownPreviewabilityTests` + app build / 手工设计 QA |
 | `FenceAwareChunker` | Markdown 源文本按顶层块边界的 fence 感知切分（纯函数） | 磁盘状态、缓冲区状态 | `FenceAwareChunker.split` | `FenceAwareChunkerTests` |
 | `ImagePathResolver` | Markdown 本地图片路径的文档目录解析、根文件夹边界与可读性判定 | 网络加载、图片解码与渲染 | `ImagePathResolver.resolve` | `ImagePathResolverTests` |
 | `ImageOpenPolicy` | 图片打开策略的内容白名单与 1 亿像素上限 | 图片解码、展示与选中分流 | `ImageOpenPolicy.evaluate` | `ImageOpenPolicyTests` |
 | `ImagePanel` | 当前图片的 GIF 动画播放（`AnimatedImageView` 包装 `NSImageView`）、非 GIF 的 ImageIO 降采样、适应窗口布局、品牌承载表面与超限/解码失败占位 | 白名单与像素上限（复用 `ImageOpenPolicy`）、选中分流、图片像素语义 | `ImagePanel`、`ImagePanel.load` | `ImagePanelTests` + app build / 手工设计 QA |
+| `FilePreviewView`（repo://Folbi/FilePreviewView.swift） | 挂载 `PDFView` 或 `QLPreviewView`，在文件切换时释放旧 Quick Look 查看器 | 内容选中、文件分流与磁盘写入 | `FilePreviewView(url:format:)` | `FilePreviewScenarioTests` |
 | `PreviewImageProvider` | 预览图片的本地、http(s) 与占位分支；本地图片解码 | 本地路径边界规则、远程网络传输 | `PreviewImageProvider.makeImage`、`PreviewImageProvider.classify` | `PreviewImageProviderTests` + app build / 手工交互 |
 | `EditorThemes` | Default、GitHub、Solarized 明暗映射，以及奶油色固定 Folbi 编辑器主题 | 主题偏好、文档内容 | `EditorThemes.effectiveTheme`、`EditorThemes.theme` | `EditorThemesTests` + app build / 手工设计 QA |
 | `AppearanceMode` | 外观模式四态、到 `ColorScheme` 的映射、菜单展示名和品牌皮肤判定；持久 owner 为 `FolbiApp` 的 `@AppStorage("appearanceMode")` | 具体品牌配色、工作区与磁盘状态 | `AppearanceMode` enum、SwiftUI environment 只读投影 | `AppearanceModeTests` |
@@ -59,6 +62,8 @@ Status: active
 - 不静默丢弃未保存修改，也不静默覆盖外部修改。
 - `WorkspaceModel` 是工作区状态和磁盘写副作用的唯一 owner；UI 与编辑器只是投影。Git 会话状态归 Git 历史模型（ADR 0002，#36），只读且无磁盘副作用。
 - 符号链接目录不按目录递归，避免循环遍历。
+
+选择只读文件时，`WorkspaceModel.openFile` 先完成现有待保存修改处理，再切换内容选中。保存与外部冲突检测只读取 `documentURL`，该 URL 只由文档类型投影。移除当前内容所在根时清空内容选中。
 
 ## 文件系统事件
 

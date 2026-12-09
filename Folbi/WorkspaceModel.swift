@@ -177,12 +177,8 @@ final class WorkspaceModel: ObservableObject {
             refreshGitHistory(previousRootURL: activeRootURL(for: oldValue))
         }
     }
-    @Published private(set) var documentURL: URL?
+    @Published private(set) var currentContent: WorkspaceContent?
     @Published private(set) var documentRevision = 0
-    // 当前图片（spec #25 §1、ADR 0001 决策 2）：与 documentURL 互斥的选中图片。
-    // 互斥只由集中的打开/清空方法维持——openImage 置值前先 clearDocument，
-    // loadDocument/clearDocument 反向清空；视图照读，不投影为局部枚举。
-    @Published private(set) var currentImageURL: URL?
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
     @Published private(set) var automaticSaveError: String?
@@ -193,6 +189,11 @@ final class WorkspaceModel: ObservableObject {
             isDirty = text != savedText
             scheduleAutomaticSave()
         }
+    }
+
+    var documentURL: URL? {
+        guard case .document(let url) = currentContent else { return nil }
+        return url
     }
 
     var documentDisplayName: String {
@@ -245,7 +246,7 @@ final class WorkspaceModel: ObservableObject {
         let root = FileNode(url: url, isDirectory: true)
         replaceRoots(with: [root])
         treeSelectionURL = root.url
-        clearDocument()
+        resetContent()
         recordRecentFolder(root.url)
         return true
     }
@@ -292,10 +293,9 @@ final class WorkspaceModel: ObservableObject {
         guard let rootIndex = roots.firstIndex(where: { $0.url == rootURL }) else { return false }
 
         let rootComponents = rootURL.pathComponents
-        let currentContentURL = documentURL ?? currentImageURL
-        if currentContentURL?.pathComponents.starts(with: rootComponents) == true {
+        if currentContent?.url.pathComponents.starts(with: rootComponents) == true {
             guard confirmCanAbandonCurrentDocument() else { return false }
-            clearDocument()
+            resetContent()
         }
 
         if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
@@ -392,30 +392,19 @@ final class WorkspaceModel: ObservableObject {
         recentFoldersStore.save(recentFolders)
     }
 
-    /// 选中文件的分流入口（spec #25 §1/§2、ADR 0001 决策 2/3）。
-    /// 按内容嗅探：白名单图片（含超限）→ 当前图片；SVG 与其他文件 → 文本路径。
-    /// 超限不在此拦截——它是可显示的图片选中态，占位由图片面板承担、不回滚树选中。
-    /// 返回 false 表示未切换（脏缓冲区被用户取消或文本打开失败），由调用方回滚树选中。
     @discardableResult
     func openFile(at url: URL) -> Bool {
-        switch ImageOpenPolicy.evaluate(url) {
-        case .displayable, .exceedsPixelLimit:
-            return openImage(at: url)
-        case .notImage:
+        let content = WorkspaceContent(fileURL: url.standardizedFileURL)
+        switch content {
+        case .document(let url):
             return openDocument(at: url)
+        case .image, .readOnlyPreview:
+            guard currentContent != content else { return true }
+            guard confirmCanAbandonCurrentDocument() else { return false }
+            resetContent(to: content)
+            treeSelectionURL = content.url
+            return true
         }
-    }
-
-    @discardableResult
-    func openImage(at url: URL) -> Bool {
-        let standardizedURL = url.standardizedFileURL
-        guard standardizedURL != currentImageURL else { return true }
-        guard confirmCanAbandonCurrentDocument() else { return false }
-
-        clearDocument()
-        currentImageURL = standardizedURL
-        treeSelectionURL = standardizedURL
-        return true
     }
 
     @discardableResult
@@ -529,7 +518,7 @@ final class WorkspaceModel: ObservableObject {
             if isDirectory {
                 treeSelectionURL = newURL
             } else {
-                _ = openDocument(at: newURL)
+                _ = openFile(at: newURL)
             }
         } catch {
             presentError(error, title: isDirectory ? "无法新建文件夹" : "无法新建文件")
@@ -617,22 +606,20 @@ final class WorkspaceModel: ObservableObject {
         text = loadedText
         isApplyingDiskContent = false
         savedText = loadedText
-        documentURL = url
-        currentImageURL = nil
+        currentContent = .document(url)
         fingerprint = loadedFingerprint
         isDirty = false
         hasExternalConflict = false
         automaticSaveError = nil
     }
 
-    private func clearDocument() {
+    private func resetContent(to content: WorkspaceContent? = nil) {
         cancelAutomaticSave()
         isApplyingDiskContent = true
         text = ""
         isApplyingDiskContent = false
         savedText = ""
-        documentURL = nil
-        currentImageURL = nil
+        currentContent = content
         fingerprint = nil
         isDirty = false
         hasExternalConflict = false

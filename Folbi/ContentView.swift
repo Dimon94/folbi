@@ -85,9 +85,12 @@ struct ContentView: View {
                     }
                 } else if let historyModel = historyModel {
                     GitHistoryView(model: historyModel)
-                } else if let currentImageURL = model.currentImageURL {
-                    ImagePanel(url: currentImageURL, brandSkinEnabled: appearanceMode.usesBrandSkin)
-                        .id(currentImageURL)
+                } else if case .image(let url) = model.currentContent {
+                    ImagePanel(url: url, brandSkinEnabled: appearanceMode.usesBrandSkin)
+                        .id(url)
+                } else if case .readOnlyPreview(let url, let format) = model.currentContent {
+                    FilePreviewView(url: url, format: format)
+                        .id(url)
                 } else {
                     EmptyEditor(model: model)
                         .id(model.roots.isEmpty)
@@ -160,9 +163,9 @@ struct ContentView: View {
                 }
             }
         }
-        .onChange(of: model.documentURL) { _ in
+        .onChange(of: model.currentContent) { content in
             previewingDocumentURL = nil
-            if !isShowingHistory {
+            if case .readOnlyPreview = content {
                 historyModel = nil
             }
         }
