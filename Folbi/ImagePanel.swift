@@ -14,16 +14,38 @@ struct ImagePanel: View {
     let brandSkinEnabled: Bool
     @Environment(\.displayScale) private var displayScale
     @State private var content: Content = .loading
+    @State private var loadedPath: String?
 
     var body: some View {
         GeometryReader { geometry in
             // maxPixelSize = 面板点尺寸 × 显示缩放，供降采样按显示尺寸而非原图尺寸解码。
-            let maxPixelSize = max(1, Int((max(geometry.size.width, geometry.size.height) * displayScale).rounded()))
+            let rawPixelSize = max(1, Int((max(geometry.size.width, geometry.size.height) * displayScale).rounded()))
+            let maxPixelSize = Self.quantizedPixelSize(rawPixelSize)
             view(for: content)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(brandSkinEnabled ? BrandPalette.surface : Color(nsColor: .windowBackgroundColor))
                 .task(id: TaskKey(path: url.path, maxPixelSize: maxPixelSize)) {
-                    content = Self.load(url: url, maxPixelSize: maxPixelSize)
+                    let targetPath = url.path
+                    guard Self.shouldReload(
+                        currentContent: content,
+                        loadedPath: loadedPath,
+                        targetPath: targetPath
+                    ) else {
+                        return
+                    }
+                    let delay = Self.reloadDelay(
+                        currentContent: content,
+                        loadedPath: loadedPath,
+                        targetPath: targetPath
+                    )
+                    if let decoded = await Self.loadAsync(
+                        url: url,
+                        maxPixelSize: maxPixelSize,
+                        debounce: delay
+                    ) {
+                        content = decoded
+                        loadedPath = targetPath
+                    }
                 }
         }
     }
@@ -71,7 +93,7 @@ struct ImagePanel: View {
     }
 
     /// 面板显示态。静态图携带降采样后像素尺寸，GIF 携带原始帧像素尺寸，均供视图换算自然点尺寸。
-    enum Content {
+    enum Content: @unchecked Sendable {
         case loading
         case image(NSImage, pixelSize: CGSize)
         case gif(NSImage, pixelSize: CGSize)
@@ -79,52 +101,104 @@ struct ImagePanel: View {
         case decodeFailed
     }
 
+    nonisolated static let pixelSizeBucket = 128
+    nonisolated static let resizeDebounceDuration: Duration = .milliseconds(80)
+
+    nonisolated static func quantizedPixelSize(_ rawPixelSize: Int) -> Int {
+        let clamped = max(1, rawPixelSize)
+        return ((clamped - 1) / pixelSizeBucket + 1) * pixelSizeBucket
+    }
+
+    nonisolated static func shouldReload(
+        currentContent: Content,
+        loadedPath: String?,
+        targetPath: String
+    ) -> Bool {
+        guard loadedPath == targetPath else { return true }
+        switch currentContent {
+        case .loading, .image:
+            return true
+        case .gif, .exceedsPixelLimit, .decodeFailed:
+            return false
+        }
+    }
+
+    nonisolated static func reloadDelay(
+        currentContent: Content,
+        loadedPath: String?,
+        targetPath: String
+    ) -> Duration? {
+        guard loadedPath == targetPath, case .image = currentContent else {
+            return nil
+        }
+        return resizeDebounceDuration
+    }
+
+    nonisolated static func loadAsync(
+        url: URL,
+        maxPixelSize: Int,
+        debounce: Duration? = nil,
+        decode: @escaping @Sendable (URL, Int) -> Content = { ImagePanel.load(url: $0, maxPixelSize: $1) }
+    ) async -> Content? {
+        if let debounce {
+            do {
+                try await Task.sleep(for: debounce)
+            } catch {
+                return nil
+            }
+        }
+        guard !Task.isCancelled else { return nil }
+        let decodeTask = Task.detached(priority: .userInitiated) {
+            decode(url, maxPixelSize)
+        }
+        let result = await withTaskCancellationHandler {
+            await decodeTask.value
+        } onCancel: {
+            decodeTask.cancel()
+        }
+        guard !Task.isCancelled else { return nil }
+        return result
+    }
+
     /// 解码分流（纯逻辑，磁盘只读）：先复用 `ImageOpenPolicy` 判定白名单与像素上限，
     /// 再按内容类型分流——GIF 走动画内容，其余按 WWDC18-219 配方降采样。判定与视图分离，供单元测试直验。
-    static func load(url: URL, maxPixelSize: Int) -> Content {
-        switch ImageOpenPolicy.evaluate(url) {
+    nonisolated static func load(url: URL, maxPixelSize: Int) -> Content {
+        switch ImageOpenPolicy.inspect(url) {
         case .exceedsPixelLimit:
             return .exceedsPixelLimit
         case .notImage:
             return .decodeFailed
-        case .displayable:
-            if let gif = gifContent(url: url) {
-                return gif
+        case .displayable(let source, let typeIdentifier, let firstFramePixelSize):
+            if typeIdentifier == UTType.gif.identifier {
+                return gifContent(url: url, pixelSize: firstFramePixelSize)
             }
-            guard let (image, pixelSize) = downsample(url: url, maxPixelSize: maxPixelSize) else {
+            guard let (image, pixelSize) = downsample(source: source, maxPixelSize: maxPixelSize) else {
                 return .decodeFailed
             }
             return .image(image, pixelSize: pixelSize)
         }
     }
 
-    /// GIF 分流：内容类型为 GIF 才接管，产出动画内容；GIF 文件无法被 AppKit 解析时回落
-    /// 解码失败占位，与静态路径同一失败语义。非 GIF 返回 nil，继续走降采样路径。
-    private static func gifContent(url: URL) -> Content? {
-        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
-              let type = CGImageSourceGetType(source),
-              type as String == UTType.gif.identifier
-        else { return nil }
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value,
-              width > 0,
-              height > 0,
-              let image = NSImage(contentsOf: url)
-        else { return .decodeFailed }
-        return .gif(image, pixelSize: CGSize(width: Double(width), height: Double(height)))
+    nonisolated private static func gifContent(url: URL, pixelSize: CGSize) -> Content {
+        guard let image = NSImage(contentsOf: url) else {
+            return .decodeFailed
+        }
+        return .gif(image, pixelSize: pixelSize)
     }
 
     /// ImageIO 降采样：产出不超过 maxPixelSize 的缩略图；maxPixelSize 不放大原图。
-    static func downsample(url: URL, maxPixelSize: Int) -> (NSImage, CGSize)? {
+    nonisolated static func downsample(url: URL, maxPixelSize: Int) -> (NSImage, CGSize)? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
+        return downsample(source: source, maxPixelSize: maxPixelSize)
+    }
+
+    nonisolated static func downsample(source: CGImageSource, maxPixelSize: Int) -> (NSImage, CGSize)? {
         let downsampleOptions = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixelSize),
         ] as CFDictionary
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, downsampleOptions) else { return nil }
         let pixelSize = CGSize(width: cgImage.width, height: cgImage.height)
