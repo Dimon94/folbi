@@ -17,10 +17,11 @@ enum FileTreeIcon {
 
 struct FolderTreeView: NSViewRepresentable {
     @ObservedObject var model: WorkspaceModel
+    var onAlreadySelectedFileClick: (() -> Void)? = nil
     @Environment(\.appearanceMode) private var appearanceMode
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(model: model)
+        Coordinator(model: model, onAlreadySelectedFileClick: onAlreadySelectedFileClick)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -59,6 +60,7 @@ struct FolderTreeView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.model = model
+        context.coordinator.onAlreadySelectedFileClick = onAlreadySelectedFileClick
         (scrollView.documentView as? NSOutlineView)?.backgroundColor = appearanceMode.usesBrandSkin
             ? NSColor(BrandPalette.layeredSurface)
             : .controlBackgroundColor
@@ -72,6 +74,7 @@ struct FolderTreeView: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
         var model: WorkspaceModel
+        var onAlreadySelectedFileClick: (() -> Void)?
         weak var outlineView: NSOutlineView?
         private var roots: [FileNode] = []
         private var lastRevision = -1
@@ -79,8 +82,9 @@ struct FolderTreeView: NSViewRepresentable {
         private var usesBrandSkin = false
         private var selectionTask: Task<Void, Never>?
 
-        init(model: WorkspaceModel) {
+        init(model: WorkspaceModel, onAlreadySelectedFileClick: (() -> Void)? = nil) {
             self.model = model
+            self.onAlreadySelectedFileClick = onAlreadySelectedFileClick
         }
 
         func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
@@ -250,11 +254,15 @@ struct FolderTreeView: NSViewRepresentable {
             }
             guard let node = outlineView.item(atRow: row) as? FileNode,
                   !node.isDirectory,
-                  model.previewURL == node.url else { return }
-            selectionTask?.cancel()
-            let targetURL = node.url
-            selectionTask = Task { @MainActor [weak self] in
-                _ = await self?.model.openFile(at: targetURL)
+                  node.url == model.treeSelectionURL,
+                  node.url == model.currentContent?.url else { return }
+            onAlreadySelectedFileClick?()
+            if model.previewURL == node.url {
+                selectionTask?.cancel()
+                let targetURL = node.url
+                selectionTask = Task { @MainActor [weak self] in
+                    _ = await self?.model.openFile(at: targetURL)
+                }
             }
         }
 
@@ -270,6 +278,11 @@ struct FolderTreeView: NSViewRepresentable {
             let menu = NSMenu()
             menu.addItem(menuItem("新建文件…", action: #selector(createFile(_:)), node: node))
             menu.addItem(menuItem("新建文件夹…", action: #selector(createFolder(_:)), node: node))
+            if !roots.contains(node) {
+                menu.addItem(.separator())
+                menu.addItem(menuItem("重命名…", action: #selector(renameItem(_:)), node: node))
+                menu.addItem(menuItem("移到废纸篓…", action: #selector(trashItem(_:)), node: node))
+            }
             menu.addItem(.separator())
             menu.addItem(menuItem("复制绝对路径", action: #selector(copyAbsolutePath(_:)), node: node))
             menu.addItem(menuItem("复制相对路径", action: #selector(copyRelativePath(_:)), node: node))
@@ -279,6 +292,24 @@ struct FolderTreeView: NSViewRepresentable {
                 menu.addItem(menuItem("从侧边栏移除", action: #selector(removeRootFolder(_:)), node: node))
             }
             return menu
+        }
+
+        @MainActor @objc private func renameItem(_ sender: NSMenuItem) {
+            if let node = sender.representedObject as? FileNode {
+                let url = node.url
+                Task {
+                    _ = await model.renameItem(at: url)
+                }
+            }
+        }
+
+        @MainActor @objc private func trashItem(_ sender: NSMenuItem) {
+            if let node = sender.representedObject as? FileNode {
+                let url = node.url
+                Task {
+                    _ = await model.trashItem(at: url)
+                }
+            }
         }
 
         @MainActor @objc private func removeRootFolder(_ sender: NSMenuItem) {
