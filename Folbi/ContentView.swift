@@ -219,7 +219,7 @@ struct ContentView: View {
                     } label: {
                         Label("保存", systemImage: "square.and.arrow.down")
                     }
-                    .disabled(!model.isDirty)
+                    .disabled(!model.canSave)
                     .help("保存当前文件（⌘S）")
                 }
 
@@ -438,6 +438,7 @@ private struct DocumentStatusBar: View {
     @ObservedObject var model: WorkspaceModel
     let documentURL: URL
     @Environment(\.surfaceTheme) private var surfaceTheme
+    @State private var isShowingSaveErrorPopover = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -445,24 +446,127 @@ private struct DocumentStatusBar: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(documentURL.path)
-            Spacer()
+            Spacer(minLength: 8)
             if model.hasExternalConflict {
-                Label("磁盘内容已变化", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-            } else if model.isDirty {
-                if let error = model.automaticSaveError {
-                    Label("自动保存失败", systemImage: "exclamationmark.triangle.fill")
+                HStack(spacing: 6) {
+                    Label("磁盘内容已变化", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                        .help("\(error) 按 ⌘S 手动保存。")
-                } else {
-                    Text("未保存")
-                        .foregroundStyle(surfaceTheme.secondaryText)
+                    StatusBarActionButton(title: "覆盖磁盘", style: .primary) {
+                        Task {
+                            _ = await model.overwriteDiskFromBuffer()
+                        }
+                    }
+                    StatusBarActionButton(title: "重新载入", style: .secondary) {
+                        Task {
+                            _ = await model.reloadFromDisk()
+                        }
+                    }
                 }
+                .fixedSize(horizontal: true, vertical: false)
+            } else if let error = model.automaticSaveError {
+                HStack(spacing: 6) {
+                    Button {
+                        isShowingSaveErrorPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                            Text("自动保存失败")
+                            Image(systemName: "info.circle")
+                        }
+                        .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                    .help("查看自动保存失败原因")
+                    .popover(isPresented: $isShowingSaveErrorPopover, arrowEdge: .top) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("自动保存失败")
+                                .font(.headline)
+                            Text(error)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("点击“重试保存”或按 ⌘S 手动保存。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                        .frame(width: 280, alignment: .leading)
+                    }
+                    StatusBarActionButton(title: "重试保存", style: .primary) {
+                        isShowingSaveErrorPopover = false
+                        Task {
+                            _ = await model.save()
+                        }
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            } else if model.isDirty {
+                Text("未保存")
+                    .foregroundStyle(surfaceTheme.secondaryText)
             }
         }
         .font(.caption)
         .padding(.horizontal, 10)
         .frame(height: 26)
+        .onChange(of: model.automaticSaveError) { error in
+            if error == nil {
+                isShowingSaveErrorPopover = false
+            }
+        }
+    }
+}
+
+private struct StatusBarActionButton: View {
+    enum Style {
+        case primary
+        case secondary
+    }
+
+    let title: String
+    let style: Style
+    let action: () -> Void
+    @Environment(\.surfaceTheme) private var surfaceTheme
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .foregroundStyle(foregroundColor)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(backgroundColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: style == .secondary ? 1 : 0)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var foregroundColor: Color {
+        switch style {
+        case .primary:
+            return surfaceTheme.accent
+        case .secondary:
+            return surfaceTheme.primaryText
+        }
+    }
+
+    private var backgroundColor: Color {
+        switch style {
+        case .primary:
+            return surfaceTheme.accent.opacity(0.14)
+        case .secondary:
+            return surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : surfaceTheme.layeredSurface
+        }
+    }
+
+    private var borderColor: Color {
+        surfaceTheme.divider
     }
 }
 

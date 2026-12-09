@@ -197,6 +197,18 @@ struct UnobservedPublished<Value> {
     }
 }
 
+enum AbandonDocumentDecision: Sendable {
+    case save
+    case discard
+    case cancel
+}
+
+enum ExternalConflictDecision: Sendable {
+    case overwrite
+    case reload
+    case cancel
+}
+
 @MainActor
 final class WorkspaceModel: ObservableObject {
     static let shared = WorkspaceModel()
@@ -225,6 +237,9 @@ final class WorkspaceModel: ObservableObject {
             if isDirty != nextDirty {
                 isDirty = nextDirty
             }
+            if !nextDirty, automaticSaveError != nil {
+                automaticSaveError = nil
+            }
             scheduleAutomaticSave()
         }
     }
@@ -232,6 +247,14 @@ final class WorkspaceModel: ObservableObject {
     var documentURL: URL? {
         guard case .document(let url) = currentContent else { return nil }
         return url
+    }
+
+    var hasUnresolvedDocumentChanges: Bool {
+        isDirty || hasExternalConflict
+    }
+
+    var canSave: Bool {
+        documentURL != nil && hasUnresolvedDocumentChanges
     }
 
     var previewURL: URL? {
@@ -289,6 +312,8 @@ final class WorkspaceModel: ObservableObject {
     private let gitRepositoryReader: GitRepositoryReader
     private let errorPresenter: @MainActor (Error, String) -> Void
     private let multiRootOpenConfirmer: @MainActor (URL, Int) -> MultiRootOpenChoice
+    private let abandonDocumentPrompt: @MainActor (String) -> AbandonDocumentDecision
+    private let externalConflictPrompt: @MainActor () -> ExternalConflictDecision
     private let watcher = FSEventsWatcher()
 
     init(
@@ -302,7 +327,9 @@ final class WorkspaceModel: ObservableObject {
         },
         gitRepositoryReader: GitRepositoryReader = GitRepositoryReader(),
         errorPresenter: @escaping @MainActor (Error, String) -> Void = WorkspaceModel.defaultPresentError,
-        multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen
+        multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen,
+        abandonDocumentPrompt: (@MainActor (String) -> AbandonDocumentDecision)? = nil,
+        externalConflictPrompt: (@MainActor () -> ExternalConflictDecision)? = nil
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
@@ -314,6 +341,8 @@ final class WorkspaceModel: ObservableObject {
         self.gitRepositoryReader = gitRepositoryReader
         self.errorPresenter = errorPresenter
         self.multiRootOpenConfirmer = multiRootOpenConfirmer
+        self.abandonDocumentPrompt = abandonDocumentPrompt ?? Self.presentAbandonDocumentAlert
+        self.externalConflictPrompt = externalConflictPrompt ?? Self.presentExternalConflictAlert
         recentFolders = recentFoldersStore.load()
     }
 
@@ -809,39 +838,39 @@ final class WorkspaceModel: ObservableObject {
         if let activeWrite = inFlightWriteTask {
             await activeWrite.value
         }
-        guard isDirty, let documentURL else { return true }
+        guard hasUnresolvedDocumentChanges, let documentURL else { return true }
         if await detectExternalConflict(at: documentURL) {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "磁盘内容已经变化"
-            alert.informativeText = "选择覆盖磁盘版本、重新载入磁盘内容，或取消。"
-            alert.addButton(withTitle: "覆盖磁盘")
-            alert.addButton(withTitle: "重新载入")
-            alert.addButton(withTitle: "取消")
-
-            switch alert.runModal() {
-            case .alertFirstButtonReturn:
+            switch externalConflictPrompt() {
+            case .overwrite:
                 break
-            case .alertSecondButtonReturn:
-                do {
-                    _ = try await loadDocument(at: documentURL)
-                    return true
-                } catch {
-                    presentError(error, title: "重新载入失败")
-                    return false
-                }
-            default:
+            case .reload:
+                return await reloadDocument(at: documentURL, presentsError: true)
+            case .cancel:
                 return false
             }
         }
 
-        do {
-            try await writeDocument(at: documentURL)
-            return true
-        } catch {
-            presentError(error, title: "保存失败")
-            return false
+        return await writeCurrentDocument(at: documentURL, presentsError: true)
+    }
+
+    @discardableResult
+    func overwriteDiskFromBuffer(presentsError: Bool = true) async -> Bool {
+        cancelAutomaticSave()
+        if let activeWrite = inFlightWriteTask {
+            await activeWrite.value
         }
+        guard let documentURL else { return false }
+        return await writeCurrentDocument(at: documentURL, presentsError: presentsError)
+    }
+
+    @discardableResult
+    func reloadFromDisk(presentsError: Bool = true) async -> Bool {
+        cancelAutomaticSave()
+        if let activeWrite = inFlightWriteTask {
+            await activeWrite.value
+        }
+        guard let documentURL else { return false }
+        return await reloadDocument(at: documentURL, presentsError: presentsError)
     }
 
     func confirmCanAbandonCurrentDocument() async -> Bool {
@@ -852,8 +881,63 @@ final class WorkspaceModel: ObservableObject {
             let saved = await saveAutomatically()
             if !saved { break }
         }
-        guard isDirty else { return true }
+        guard hasUnresolvedDocumentChanges else { return true }
 
+        switch abandonDocumentPrompt(documentDisplayName) {
+        case .save:
+            return await save()
+        case .discard:
+            return true
+        case .cancel:
+            return false
+        }
+    }
+
+    private func writeCurrentDocument(at url: URL, presentsError: Bool) async -> Bool {
+        do {
+            try await writeDocument(at: url)
+            return true
+        } catch {
+            if presentsError {
+                presentError(error, title: "保存失败")
+            }
+            return false
+        }
+    }
+
+    private func reloadDocument(at url: URL, presentsError: Bool) async -> Bool {
+        do {
+            return try await loadDocument(at: url)
+        } catch is CancellationError {
+            return false
+        } catch {
+            if presentsError {
+                presentError(error, title: "重新载入失败")
+            }
+            return false
+        }
+    }
+
+    private static func presentExternalConflictAlert() -> ExternalConflictDecision {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "磁盘内容已经变化"
+        alert.informativeText = "选择覆盖磁盘版本、重新载入磁盘内容，或取消。"
+        alert.addButton(withTitle: "覆盖磁盘")
+        alert.addButton(withTitle: "重新载入")
+        alert.addButton(withTitle: "取消")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return .overwrite
+        case .alertSecondButtonReturn:
+            return .reload
+        default:
+            return .cancel
+        }
+    }
+
+    private static func presentAbandonDocumentAlert(documentDisplayName: String) -> AbandonDocumentDecision {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "保存对“\(documentDisplayName)”的修改吗？"
@@ -864,11 +948,11 @@ final class WorkspaceModel: ObservableObject {
 
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            return await save()
+            return .save
         case .alertSecondButtonReturn:
-            return true
+            return .discard
         default:
-            return false
+            return .cancel
         }
     }
 
