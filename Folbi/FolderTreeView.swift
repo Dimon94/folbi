@@ -74,6 +74,8 @@ struct FolderTreeView: NSViewRepresentable {
         weak var outlineView: NSOutlineView?
         private var roots: [FileNode] = []
         private var lastRevision = -1
+        private var lastSelectedURL: URL?
+        private var hasSynchronizedSelection = false
         private var isSynchronizingSelection = false
         private var usesBrandSkin = false
         private var selectionTask: Task<Void, Never>?
@@ -84,7 +86,8 @@ struct FolderTreeView: NSViewRepresentable {
 
         func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {
             let rootsChanged = roots != self.roots
-            if rootsChanged || revision != lastRevision || usesBrandSkin != self.usesBrandSkin {
+            let treeChanged = rootsChanged || revision != lastRevision || usesBrandSkin != self.usesBrandSkin
+            if treeChanged {
                 self.roots = roots
                 lastRevision = revision
                 self.usesBrandSkin = usesBrandSkin
@@ -95,7 +98,9 @@ struct FolderTreeView: NSViewRepresentable {
                 }
                 isSynchronizingSelection = false
             }
-            synchronizeSelection(to: selectedURL)
+            if treeChanged || !hasSynchronizedSelection || selectedURL != lastSelectedURL || !outlineViewMatchesSelection(selectedURL) {
+                synchronizeSelection(to: selectedURL)
+            }
         }
 
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -232,8 +237,25 @@ struct FolderTreeView: NSViewRepresentable {
             }
         }
 
+        private func outlineViewMatchesSelection(_ url: URL?) -> Bool {
+            guard let outlineView else { return true }
+            guard let url else {
+                return outlineView.selectedRowIndexes.isEmpty
+            }
+            let selectedRow = outlineView.selectedRow
+            guard selectedRow >= 0, outlineView.selectedRowIndexes.count == 1 else {
+                return false
+            }
+            return (outlineView.item(atRow: selectedRow) as? FileNode)?.url == url
+        }
+
         private func synchronizeSelection(to url: URL?) {
+            lastSelectedURL = url
+            hasSynchronizedSelection = true
             guard let outlineView else { return }
+            if outlineViewMatchesSelection(url) {
+                return
+            }
             let row = (0..<outlineView.numberOfRows).first { row in
                 (outlineView.item(atRow: row) as? FileNode)?.url == url
             }
