@@ -31,9 +31,22 @@ enum ImageOpenPolicy {
 
     static func inspect(_ url: URL) -> Inspection {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, options),
-              let type = CGImageSourceGetType(source)
-        else {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else {
+            return .notImage
+        }
+        return inspect(source)
+    }
+
+    static func inspect(_ data: Data) -> Inspection {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options) else {
+            return .notImage
+        }
+        return inspect(source)
+    }
+
+    private static func inspect(_ source: CGImageSource) -> Inspection {
+        guard let type = CGImageSourceGetType(source) else {
             return .notImage
         }
         let typeIdentifier = type as String
@@ -89,7 +102,15 @@ enum ImageOpenPolicy {
     }
 
     static func evaluate(_ url: URL) -> Decision {
-        switch inspect(url) {
+        decision(from: inspect(url))
+    }
+
+    static func evaluate(_ data: Data) -> Decision {
+        decision(from: inspect(data))
+    }
+
+    private static func decision(from inspection: Inspection) -> Decision {
+        switch inspection {
         case .displayable:
             return .displayable
         case .exceedsPixelLimit:
