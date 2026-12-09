@@ -312,10 +312,7 @@ struct FolderTreeView: NSViewRepresentable {
             let previousURL = model.treeSelectionURL
             let targetURL = node.url
             model.treeSelectionURL = targetURL
-            if node.isDirectory {
-                model.dismissUnsupportedSelectionNotice()
-                return
-            }
+            guard !node.isDirectory else { return }
             selectionTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let opened = await self.model.openFile(at: targetURL)

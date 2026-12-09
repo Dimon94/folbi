@@ -5,6 +5,7 @@ enum WorkspaceContent: Equatable {
     case document(URL)
     case image(URL)
     case readOnlyPreview(URL, FilePreviewFormat)
+    case unsupportedFile(URL, reason: String)
 
     init(fileURL: URL) {
         switch ImageOpenPolicy.evaluate(fileURL) {
@@ -21,7 +22,7 @@ enum WorkspaceContent: Equatable {
 
     var url: URL {
         switch self {
-        case .document(let url), .image(let url), .readOnlyPreview(let url, _):
+        case .document(let url), .image(let url), .readOnlyPreview(let url, _), .unsupportedFile(let url, _):
             return url
         }
     }
