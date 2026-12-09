@@ -33,6 +33,24 @@ struct GitProcessResult {
 struct GitRepositoryReader {
     typealias Executor = ([String]) throws -> GitProcessResult
 
+    private static let isolatedConfigArguments = [
+        "-c", "log.showSignature=false",
+        "-c", "gpg.program=false",
+        "-c", "core.sshCommand=false",
+        "-c", "protocol.ext.allow=never",
+        "-c", "core.fsmonitor=false",
+        "-c", "diff.external=",
+        "-c", "core.pager=cat",
+        "-c", "core.hooksPath=/dev/null",
+    ]
+
+    private static let isolatedEnvironmentOverrides = [
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_OPTIONAL_LOCKS": "0",
+    ]
+
     private let executor: Executor
 
     init() {
@@ -74,7 +92,7 @@ struct GitRepositoryReader {
         try validateHash(hash)
         let result = try execute([
             "-C", repository.path,
-            "diff-tree", "-r", "-M", "--no-commit-id", "--root", "--name-status", "-z", hash,
+            "diff-tree", "--no-ext-diff", "--no-textconv", "-r", "-M", "--no-commit-id", "--root", "--name-status", "-z", hash,
         ])
         return try GitOutputParser.changedFiles(stdout: result.stdout, exitCode: result.exitCode)
     }
@@ -85,7 +103,7 @@ struct GitRepositoryReader {
         var arguments = [
             "--literal-pathspecs",
             "-C", repository.path,
-            "diff-tree", "-r", "--no-commit-id", "--root", "-p", hash,
+            "diff-tree", "--no-ext-diff", "--no-textconv", "-r", "--no-commit-id", "--root", "-p", hash,
         ]
         if let path {
             try validateArgument(path)
@@ -97,7 +115,7 @@ struct GitRepositoryReader {
 
     private func execute(_ arguments: [String]) throws -> GitProcessResult {
         do {
-            return try executor(arguments)
+            return try executor(Self.isolatedConfigArguments + arguments)
         } catch let error as GitError {
             throw error
         } catch {
@@ -122,6 +140,9 @@ struct GitRepositoryReader {
         let stdout = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = arguments
+        process.environment = ProcessInfo.processInfo.environment.merging(
+            isolatedEnvironmentOverrides
+        ) { _, forced in forced }
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
         try process.run()
