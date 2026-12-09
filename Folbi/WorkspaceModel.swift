@@ -79,6 +79,15 @@ struct FileFingerprint: Equatable, Sendable {
     }
 }
 
+struct UnsupportedSelectionNotice: Equatable, Sendable {
+    let url: URL
+    let reason: String
+
+    var fileName: String {
+        url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+    }
+}
+
 struct DirectoryEntrySnapshot: Equatable, Sendable {
     let url: URL
     let isDirectory: Bool
@@ -219,6 +228,7 @@ final class WorkspaceModel: ObservableObject {
         }
     }
     @Published private(set) var currentContent: WorkspaceContent?
+    @Published private(set) var unsupportedSelectionNotice: UnsupportedSelectionNotice?
     @Published private(set) var documentRevision = 0
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
@@ -272,6 +282,7 @@ final class WorkspaceModel: ObservableObject {
     private let directoryScanner: DirectoryScannerActor
     private let abandonDocumentPrompt: @MainActor (String) -> AbandonDocumentDecision
     private let externalConflictPrompt: @MainActor () -> ExternalConflictDecision
+    private let errorPresenter: (@MainActor (Error, String) -> Void)?
     private let watcher = FSEventsWatcher()
 
     init(
@@ -282,7 +293,8 @@ final class WorkspaceModel: ObservableObject {
             try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
         },
         abandonDocumentPrompt: (@MainActor (String) -> AbandonDocumentDecision)? = nil,
-        externalConflictPrompt: (@MainActor () -> ExternalConflictDecision)? = nil
+        externalConflictPrompt: (@MainActor () -> ExternalConflictDecision)? = nil,
+        errorPresenter: (@MainActor (Error, String) -> Void)? = nil
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
@@ -292,6 +304,7 @@ final class WorkspaceModel: ObservableObject {
         )
         self.abandonDocumentPrompt = abandonDocumentPrompt ?? Self.presentAbandonDocumentAlert
         self.externalConflictPrompt = externalConflictPrompt ?? Self.presentExternalConflictAlert
+        self.errorPresenter = errorPresenter
         recentFolders = recentFoldersStore.load()
     }
 
@@ -322,7 +335,7 @@ final class WorkspaceModel: ObservableObject {
         guard await confirmCanAbandonCurrentDocument() else { return false }
         guard Self.isExistingDirectory(url) else {
             if presentsError {
-                presentError(FolbiError.notRegularFile, title: "无法打开文件夹")
+                presentError(FolbiError.invalidRootFolder(url), title: "无法打开文件夹")
             }
             return false
         }
@@ -386,6 +399,9 @@ final class WorkspaceModel: ObservableObject {
         if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
             treeSelectionURL = nil
         }
+        if unsupportedSelectionNotice?.url.pathComponents.starts(with: rootComponents) == true {
+            unsupportedSelectionNotice = nil
+        }
         var remainingRoots = roots
         remainingRoots.remove(at: rootIndex)
         replaceRoots(with: remainingRoots)
@@ -433,23 +449,22 @@ final class WorkspaceModel: ObservableObject {
         recentFoldersStore.save(recentFolders)
     }
 
-    /// IN: 最近文件夹列表中的路径（File 菜单「打开最近」点选入口，spec #38 §5/§6）。
-    /// OUT: 路径有效时走 openRootFolder 统一链路（含未保存修改确认）；
-    ///      失效时弹「无法打开文件夹」、移除该条并持久化，当前工作区不变，同一条不弹第二次。
-    /// PARAM: presentsError 为 false 时只抑制失效弹框，供测试与静默场景使用。
-    /// NOTE: 先判失效再进入打开链路，失效条目不触发未保存修改确认；
-    ///      确认停留期间路径失效的，openRootFolder 弹框后在此补做移除。
     func openRecentFolder(at path: String, presentsError: Bool = true) async {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         guard Self.isExistingDirectory(url) else {
             if presentsError {
-                presentError(FolbiError.notRegularFile, title: "无法打开文件夹")
+                presentError(FolbiError.invalidRootFolder(url), title: "无法打开文件夹")
             }
             recentFolders.remove(url)
             recentFoldersStore.save(recentFolders)
             return
         }
-        let opened = await openRootFolder(url, presentsError: presentsError)
+        let opened: Bool
+        if roots.isEmpty {
+            opened = await openRootFolder(url, presentsError: presentsError)
+        } else {
+            opened = addRootFolder(url, presentsError: presentsError)
+        }
         guard !opened, !Self.isExistingDirectory(url) else { return }
         recentFolders.remove(url)
         recentFoldersStore.save(recentFolders)
@@ -495,6 +510,8 @@ final class WorkspaceModel: ObservableObject {
         case .image, .readOnlyPreview:
             if currentContent == content {
                 cancelPendingLoad()
+                unsupportedSelectionNotice = nil
+                treeSelectionURL = content.url
                 return true
             }
             guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -509,6 +526,8 @@ final class WorkspaceModel: ObservableObject {
         let standardizedURL = url.standardizedFileURL
         if standardizedURL == documentURL {
             cancelPendingLoad()
+            unsupportedSelectionNotice = nil
+            treeSelectionURL = standardizedURL
             return true
         }
         guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -516,13 +535,18 @@ final class WorkspaceModel: ObservableObject {
         do {
             let applied = try await loadDocument(at: standardizedURL)
             guard applied else { return false }
+            unsupportedSelectionNotice = nil
             treeSelectionURL = standardizedURL
             return true
         } catch is CancellationError {
             return false
         } catch {
-            presentError(error, title: "无法打开文件")
-            return false
+            unsupportedSelectionNotice = UnsupportedSelectionNotice(
+                url: standardizedURL,
+                reason: error.localizedDescription
+            )
+            treeSelectionURL = standardizedURL
+            return true
         }
     }
 
@@ -737,7 +761,19 @@ final class WorkspaceModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    func openInDefaultApp(_ url: URL) {
+        NSWorkspace.shared.open(url)
+    }
+
+    func dismissUnsupportedSelectionNotice() {
+        unsupportedSelectionNotice = nil
+    }
+
     func presentError(_ error: Error, title: String) {
+        if let errorPresenter {
+            errorPresenter(error, title)
+            return
+        }
         let alert = NSAlert(error: error)
         alert.messageText = title
         alert.runModal()
@@ -887,6 +923,7 @@ final class WorkspaceModel: ObservableObject {
             if loadGeneration == generation {
                 pendingLoadTask = nil
             }
+            guard !Task.isCancelled, loadGeneration == generation else { return false }
             throw error
         }
         if loadGeneration == generation {
@@ -909,6 +946,7 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = loaded.text
         currentContent = .document(url)
+        unsupportedSelectionNotice = nil
         fingerprint = loaded.fingerprint
         isDirty = false
         hasExternalConflict = false
@@ -924,6 +962,7 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = ""
         currentContent = content
+        unsupportedSelectionNotice = nil
         fingerprint = nil
         isDirty = false
         hasExternalConflict = false
