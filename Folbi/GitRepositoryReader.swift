@@ -161,10 +161,20 @@ struct GitRepositoryReader: @unchecked Sendable {
 
     /// 从目录向上识别仓库。执行或解析失败时 fail closed，返回 nil。
     func repositoryTopLevel(of directory: URL) -> URL? {
+        repositoryTopLevel(of: directory, cancellation: nil)
+    }
+
+    func repositoryTopLevelAsync(of directory: URL) async -> URL? {
+        (try? await Self.runOffMainActor { cancellation in
+            self.repositoryTopLevel(of: directory, cancellation: cancellation)
+        }) ?? nil
+    }
+
+    private func repositoryTopLevel(of directory: URL, cancellation: ProcessCancellation?) -> URL? {
         guard let result = try? execute([
             "-C", directory.path,
             "rev-parse", "--show-toplevel",
-        ], maxBytes: Self.maximumTopLevelBytes),
+        ], maxBytes: Self.maximumTopLevelBytes, cancellation: cancellation),
               !result.isTruncated
         else {
             return nil
