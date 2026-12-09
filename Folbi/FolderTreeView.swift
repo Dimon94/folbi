@@ -37,6 +37,7 @@ struct FolderTreeView: NSViewRepresentable {
         outlineView.target = context.coordinator
         outlineView.doubleAction = #selector(Coordinator.handleDoubleClick)
         outlineView.contextMenuProvider = context.coordinator.contextMenu(for:)
+        outlineView.emptyAreaContextMenuProvider = context.coordinator.emptyAreaContextMenu
         outlineView.backgroundColor = appearanceMode.usesBrandSkin
             ? NSColor(BrandPalette.layeredSurface)
             : .controlBackgroundColor
@@ -193,6 +194,22 @@ struct FolderTreeView: NSViewRepresentable {
             return menu
         }
 
+        func emptyAreaContextMenu() -> NSMenu {
+            let menu = NSMenu()
+            let item = NSMenuItem(
+                title: "添加文件夹到侧边栏…",
+                action: #selector(addRootFolder(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            menu.addItem(item)
+            return menu
+        }
+
+        @MainActor @objc private func addRootFolder(_ sender: NSMenuItem) {
+            model.chooseFolderToAdd()
+        }
+
         @MainActor @objc private func removeRootFolder(_ sender: NSMenuItem) {
             if let node = sender.representedObject as? FileNode {
                 let url = node.url
@@ -280,13 +297,16 @@ struct FolderTreeView: NSViewRepresentable {
 
 private final class ContextOutlineView: NSOutlineView {
     var contextMenuProvider: ((FileNode) -> NSMenu)?
+    var emptyAreaContextMenuProvider: (() -> NSMenu)?
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         let clickedRow = row(at: point)
-        guard clickedRow >= 0, let node = item(atRow: clickedRow) as? FileNode else { return nil }
-        selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
-        return contextMenuProvider?(node)
+        if clickedRow >= 0, let node = item(atRow: clickedRow) as? FileNode {
+            selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
+            return contextMenuProvider?(node)
+        }
+        return emptyAreaContextMenuProvider?()
     }
 }
 

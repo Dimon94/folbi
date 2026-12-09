@@ -36,6 +36,12 @@ enum FolbiError: Error, Equatable, LocalizedError {
     }
 }
 
+enum MultiRootOpenChoice: Equatable {
+    case replaceAll
+    case addToSidebar
+    case cancel
+}
+
 enum DocumentIO {
     static let maximumDocumentBytes = 5 * 1_024 * 1_024
 
@@ -247,6 +253,8 @@ final class WorkspaceModel: ObservableObject {
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
+    private let errorPresenter: @MainActor (Error, String) -> Void
+    private let multiRootOpenConfirmer: @MainActor (URL, Int) -> MultiRootOpenChoice
     private let watcher = FSEventsWatcher()
 
     init(
@@ -255,7 +263,9 @@ final class WorkspaceModel: ObservableObject {
         directoryScanDelay: Duration? = nil,
         directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
             try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
-        }
+        },
+        errorPresenter: @escaping @MainActor (Error, String) -> Void = WorkspaceModel.defaultPresentError,
+        multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
@@ -263,14 +273,31 @@ final class WorkspaceModel: ObservableObject {
             testDelay: directoryScanDelay,
             readEntries: directoryEntryReader
         )
+        self.errorPresenter = errorPresenter
+        self.multiRootOpenConfirmer = multiRootOpenConfirmer
         recentFolders = recentFoldersStore.load()
     }
 
     func chooseFolder() {
         guard let url = chooseDirectory(title: "选择根文件夹", prompt: "打开") else { return }
         Task {
-            await openRootFolder(url)
+            await openInteractiveFolder(url)
         }
+    }
+
+    @discardableResult
+    func openInteractiveFolder(_ url: URL, presentsError: Bool = true) async -> Bool {
+        if roots.count > 1 {
+            switch multiRootOpenConfirmer(url, roots.count) {
+            case .replaceAll:
+                return await openRootFolder(url, presentsError: presentsError)
+            case .addToSidebar:
+                return addRootFolder(url, presentsError: presentsError)
+            case .cancel:
+                return false
+            }
+        }
+        return await openRootFolder(url, presentsError: presentsError)
     }
 
     private func chooseDirectory(title: String, prompt: String) -> URL? {
@@ -293,7 +320,7 @@ final class WorkspaceModel: ObservableObject {
         guard await confirmCanAbandonCurrentDocument() else { return false }
         guard Self.isExistingDirectory(url) else {
             if presentsError {
-                presentError(FolbiError.notRegularFile, title: "无法打开文件夹")
+                presentError(FolbiError.invalidRootFolder(url), title: "无法打开文件夹")
             }
             return false
         }
@@ -414,13 +441,13 @@ final class WorkspaceModel: ObservableObject {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         guard Self.isExistingDirectory(url) else {
             if presentsError {
-                presentError(FolbiError.notRegularFile, title: "无法打开文件夹")
+                presentError(FolbiError.invalidRootFolder(url), title: "无法打开文件夹")
             }
             recentFolders.remove(url)
             recentFoldersStore.save(recentFolders)
             return
         }
-        let opened = await openRootFolder(url, presentsError: presentsError)
+        let opened = await openInteractiveFolder(url, presentsError: presentsError)
         guard !opened, !Self.isExistingDirectory(url) else { return }
         recentFolders.remove(url)
         recentFoldersStore.save(recentFolders)
@@ -654,9 +681,33 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func presentError(_ error: Error, title: String) {
+        errorPresenter(error, title)
+    }
+
+    private static func defaultPresentError(_ error: Error, title: String) {
         let alert = NSAlert(error: error)
         alert.messageText = title
         alert.runModal()
+    }
+
+    private static func defaultConfirmMultiRootOpen(url: URL, currentRootCount: Int) -> MultiRootOpenChoice {
+        let folderName = url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "当前侧边栏已打开 \(currentRootCount) 个根文件夹"
+        alert.informativeText = "要替换为“\(folderName)”，还是将其添加到侧边栏？"
+        alert.addButton(withTitle: "替换全部")
+        alert.addButton(withTitle: "添加到侧边栏")
+        alert.addButton(withTitle: "取消")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return .replaceAll
+        case .alertSecondButtonReturn:
+            return .addToSidebar
+        default:
+            return .cancel
+        }
     }
 
     /// 失效判定（spec #38 §6）：路径不存在或不再是目录，不区分删除/移动/无权限。

@@ -315,6 +315,116 @@ final class MultiRootScenarioTests: XCTestCase {
         }
     }
 
+    func testEmptyAreaContextMenuOffersAddFolderToSidebar() throws {
+        let fixture = try makeFixture()
+        let model = fixture.makeModel()
+        let coordinator = FolderTreeView.Coordinator(model: model)
+
+        let menu = coordinator.emptyAreaContextMenu()
+        let item = try XCTUnwrap(menu.item(withTitle: "添加文件夹到侧边栏…"))
+
+        XCTAssertEqual(menu.items.count, 1)
+        XCTAssertTrue(item.target === coordinator)
+        XCTAssertNotNil(item.action)
+    }
+
+    func testInteractiveOpenWithSingleRootSkipsConfirmation() async throws {
+        let fixture = try makeFixture()
+        let a = try fixture.folder("A")
+        let b = try fixture.folder("B")
+        var confirmCount = 0
+        let model = fixture.makeModel(multiRootOpenConfirmer: { _, _ in
+            confirmCount += 1
+            return .cancel
+        })
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
+
+        let openedB = await model.openInteractiveFolder(b, presentsError: false)
+
+        XCTAssertTrue(openedB)
+        XCTAssertEqual(confirmCount, 0)
+        XCTAssertEqual(model.roots.map(\.url), [b])
+    }
+
+    func testInteractiveOpenWithMultipleRootsRoutesReplaceAddAndCancel() async throws {
+        let fixture = try makeFixture()
+        let a = try fixture.folder("A")
+        let b = try fixture.folder("B")
+        let c = try fixture.folder("C")
+        let d = try fixture.folder("D")
+        let document = try fixture.file("a.md", in: a)
+        var nextChoice: MultiRootOpenChoice = .cancel
+        var prompts: [(URL, Int)] = []
+        let model = fixture.makeModel(multiRootOpenConfirmer: { url, count in
+            prompts.append((url, count))
+            return nextChoice
+        })
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
+        XCTAssertTrue(model.addRootFolder(b, presentsError: false))
+        let openedDoc = await model.openFile(at: document)
+        XCTAssertTrue(openedDoc)
+        model.text = "未保存"
+        XCTAssertTrue(model.isDirty)
+
+        nextChoice = .cancel
+        let cancelled = await model.openInteractiveFolder(c, presentsError: false)
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(prompts.count, 1)
+        XCTAssertEqual(prompts[0].0, c)
+        XCTAssertEqual(prompts[0].1, 2)
+        XCTAssertEqual(model.roots.map(\.url), [a, b])
+        XCTAssertEqual(model.documentURL, document)
+        XCTAssertEqual(model.text, "未保存")
+        XCTAssertTrue(model.isDirty)
+
+        nextChoice = .addToSidebar
+        let added = await model.openInteractiveFolder(c, presentsError: false)
+        XCTAssertTrue(added)
+        XCTAssertEqual(prompts.count, 2)
+        XCTAssertEqual(prompts[1].0, c)
+        XCTAssertEqual(prompts[1].1, 2)
+        XCTAssertEqual(model.roots.map(\.url), [a, b, c])
+        XCTAssertEqual(model.documentURL, document)
+        XCTAssertEqual(model.text, "未保存")
+        XCTAssertTrue(model.isDirty)
+
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+
+        nextChoice = .replaceAll
+        let replaced = await model.openInteractiveFolder(d, presentsError: false)
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(prompts.count, 3)
+        XCTAssertEqual(prompts[2].0, d)
+        XCTAssertEqual(prompts[2].1, 3)
+        XCTAssertEqual(model.roots.map(\.url), [d])
+        XCTAssertNil(model.documentURL)
+    }
+
+    func testOpenRootFolderPresentsInvalidRootFolderForMissingOrFile() async throws {
+        let fixture = try makeFixture()
+        let a = try fixture.folder("A")
+        let file = try fixture.file("file.txt", in: a)
+        let missing = fixture.directory.appendingPathComponent("Missing", isDirectory: true)
+        var presented: [(FolbiError?, String)] = []
+        let model = fixture.makeModel(errorPresenter: { error, title in
+            presented.append((error as? FolbiError, title))
+        })
+
+        let openedMissing = await model.openRootFolder(missing, presentsError: true)
+        let openedFile = await model.openRootFolder(file, presentsError: true)
+
+        XCTAssertFalse(openedMissing)
+        XCTAssertFalse(openedFile)
+        XCTAssertEqual(presented.count, 2)
+        XCTAssertEqual(presented[0].0, .invalidRootFolder(missing))
+        XCTAssertEqual(presented[0].1, "无法打开文件夹")
+        XCTAssertEqual(presented[1].0, .invalidRootFolder(file))
+        XCTAssertEqual(presented[1].1, "无法打开文件夹")
+    }
+
     private func makeFixture() throws -> Fixture {
         let directory = try GitTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         let suiteName = "MultiRootScenarioTests.\(UUID().uuidString)"
@@ -331,8 +441,24 @@ final class MultiRootScenarioTests: XCTestCase {
         let store: RecentFoldersStore
 
         @MainActor
-        func makeModel() -> WorkspaceModel {
-            WorkspaceModel(recentFoldersStore: store)
+        func makeModel(
+            errorPresenter: (@MainActor (Error, String) -> Void)? = nil,
+            multiRootOpenConfirmer: (@MainActor (URL, Int) -> MultiRootOpenChoice)? = nil
+        ) -> WorkspaceModel {
+            switch (errorPresenter, multiRootOpenConfirmer) {
+            case let (presenter?, confirmer?):
+                return WorkspaceModel(
+                    recentFoldersStore: store,
+                    errorPresenter: presenter,
+                    multiRootOpenConfirmer: confirmer
+                )
+            case let (presenter?, nil):
+                return WorkspaceModel(recentFoldersStore: store, errorPresenter: presenter)
+            case let (nil, confirmer?):
+                return WorkspaceModel(recentFoldersStore: store, multiRootOpenConfirmer: confirmer)
+            case (nil, nil):
+                return WorkspaceModel(recentFoldersStore: store)
+            }
         }
 
         func folder(_ path: String) throws -> URL {
