@@ -227,7 +227,8 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
         try GitTestSupport.commitText("two\n", path: "note.txt", subject: "second", in: repository)
 
-        let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
+        let createdModel = await GitHistoryModel(rootFolderURL: repository)
+        let model = try XCTUnwrap(createdModel)
         model.enterHistory()
         await model.waitForPendingTasks()
         let binding = GitHistoryView.commitSelectionBinding(model: model)
@@ -258,7 +259,8 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
         try GitTestSupport.commitText("two\n", path: "other.txt", subject: "second", in: repository)
 
-        let model = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
+        let createdModel = await GitHistoryModel(rootFolderURL: repository)
+        let model = try XCTUnwrap(createdModel)
         model.enterHistory()
         await model.waitForPendingTasks()
         model.selectCommit(try XCTUnwrap(model.commits.first { $0.subject == "second" }))
@@ -276,5 +278,50 @@ final class GitHistoryViewSelectionTests: XCTestCase {
         binding.wrappedValue = nil
         XCTAssertNil(model.selectedFile)
         XCTAssertNil(model.patchResult)
+    }
+
+    func testHistoryViewShowsLoadingStateDuringActiveLoadAndClearsOnCompletion() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
+
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let reader = GitRepositoryReader(boundedExecutor: { arguments, maxBytes, timeout in
+            if arguments.contains("log") {
+                started.continuation.yield()
+                for await _ in release.stream {
+                    break
+                }
+            }
+            return try await GitRepositoryReader.run(arguments, maxBytes: maxBytes, timeout: timeout)
+        })
+
+        let model = try XCTUnwrap(GitHistoryModel(repositoryURL: repository, reader: reader))
+        let hostingView = NSHostingView(rootView: GitHistoryView(model: model))
+        hostingView.frame = NSRect(x: 0, y: 0, width: 900, height: 500)
+
+        model.enterHistory()
+        for await _ in started.stream {
+            break
+        }
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(model.isLoadingCommits)
+        XCTAssertTrue(containsProgressIndicator(in: hostingView))
+
+        release.continuation.yield()
+        release.continuation.finish()
+        await model.waitForPendingTasks()
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(model.isLoadingCommits)
+        XCTAssertEqual(model.commits.map(\.subject), ["first"])
+        XCTAssertFalse(containsProgressIndicator(in: hostingView))
+    }
+
+    private func containsProgressIndicator(in view: NSView) -> Bool {
+        if view is NSProgressIndicator {
+            return true
+        }
+        return view.subviews.contains { containsProgressIndicator(in: $0) }
     }
 }

@@ -54,7 +54,10 @@ enum GitOutputParser {
         return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
     }
 
-    static func commits(stdout: Data, exitCode: Int32) throws -> [GitCommit] {
+    static func commits(stdout: Data, exitCode: Int32, hasUnbornHead: Bool = false) throws -> [GitCommit] {
+        if exitCode == 128 && hasUnbornHead && stdout.isEmpty {
+            return []
+        }
         try requireSuccess(exitCode)
         if stdout.isEmpty { return [] }
 

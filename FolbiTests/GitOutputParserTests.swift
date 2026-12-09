@@ -73,6 +73,18 @@ final class GitOutputParserTests: XCTestCase {
         }
     }
 
+    func testCommitsTreatsExit128WithUnbornHeadAsEmptyList() throws {
+        XCTAssertEqual(
+            try GitOutputParser.commits(stdout: Data(), exitCode: 128, hasUnbornHead: true),
+            []
+        )
+        XCTAssertThrowsError(
+            try GitOutputParser.commits(stdout: Data(), exitCode: 128)
+        ) { error in
+            XCTAssertEqual(error as? GitError, .notRepository)
+        }
+    }
+
     func testRepositoryAndPatchRejectMalformedUTF8() throws {
         let invalidUTF8 = Data([0xFF])
 
