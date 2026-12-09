@@ -62,28 +62,18 @@ enum EditorThemes {
     }
 
     private static var folbiTheme: EditorTheme {
-        let primaryText = NSColor(BrandPalette.primaryText)
-        let secondaryText = NSColor(BrandPalette.secondaryText)
-        let primaryAction = NSColor(BrandPalette.primaryAction)
-        let syntaxGreen = color(0x1F7A42)
         let syntaxOrange = color(0xA95300)
-        return EditorTheme(
-            text: EditorTheme.Attribute(color: primaryText),
-            insertionPoint: primaryText,
-            invisibles: EditorTheme.Attribute(color: secondaryText),
+        return make(
             background: NSColor(BrandPalette.surface),
-            lineHighlight: NSColor(BrandPalette.layeredSurface),
-            selection: NSColor(BrandPalette.selection),
-            keywords: EditorTheme.Attribute(color: primaryAction, bold: true),
-            commands: EditorTheme.Attribute(color: primaryAction),
-            types: EditorTheme.Attribute(color: syntaxGreen),
-            attributes: EditorTheme.Attribute(color: syntaxGreen),
-            variables: EditorTheme.Attribute(color: primaryText),
-            values: EditorTheme.Attribute(color: syntaxOrange),
-            numbers: EditorTheme.Attribute(color: syntaxOrange),
-            strings: EditorTheme.Attribute(color: syntaxOrange),
-            characters: EditorTheme.Attribute(color: syntaxOrange),
-            comments: EditorTheme.Attribute(color: secondaryText, italic: true)
+            text: NSColor(BrandPalette.primaryText),
+            keyword: NSColor(BrandPalette.primaryAction),
+            type: color(0x1F7A42),
+            value: syntaxOrange,
+            number: syntaxOrange,
+            string: syntaxOrange,
+            comment: NSColor(BrandPalette.secondaryText),
+            line: NSColor(BrandPalette.layeredSurface),
+            selection: NSColor(BrandPalette.selection)
         )
     }
 
@@ -99,24 +89,50 @@ enum EditorThemes {
         line: Int,
         selection: Int
     ) -> EditorTheme {
-        let textAttribute = EditorTheme.Attribute(color: color(text))
+        make(
+            background: color(background),
+            text: color(text),
+            keyword: color(keyword),
+            type: color(type),
+            value: color(value),
+            number: color(number),
+            string: color(string),
+            comment: color(comment),
+            line: color(line),
+            selection: color(selection)
+        )
+    }
+
+    private static func make(
+        background: NSColor,
+        text: NSColor,
+        keyword: NSColor,
+        type: NSColor,
+        value: NSColor,
+        number: NSColor,
+        string: NSColor,
+        comment: NSColor,
+        line: NSColor,
+        selection: NSColor
+    ) -> EditorTheme {
+        let textAttribute = EditorTheme.Attribute(color: text)
         return EditorTheme(
             text: textAttribute,
-            insertionPoint: color(text),
-            invisibles: EditorTheme.Attribute(color: color(comment)),
-            background: color(background),
-            lineHighlight: color(line),
-            selection: color(selection),
-            keywords: EditorTheme.Attribute(color: color(keyword), bold: true),
-            commands: EditorTheme.Attribute(color: color(keyword)),
-            types: EditorTheme.Attribute(color: color(type)),
-            attributes: EditorTheme.Attribute(color: color(type)),
-            variables: EditorTheme.Attribute(color: color(text)),
-            values: EditorTheme.Attribute(color: color(value)),
-            numbers: EditorTheme.Attribute(color: color(number)),
-            strings: EditorTheme.Attribute(color: color(string)),
-            characters: EditorTheme.Attribute(color: color(string)),
-            comments: EditorTheme.Attribute(color: color(comment), italic: true)
+            insertionPoint: text,
+            invisibles: EditorTheme.Attribute(color: comment),
+            background: background,
+            lineHighlight: line,
+            selection: selection,
+            keywords: EditorTheme.Attribute(color: keyword, bold: true),
+            commands: EditorTheme.Attribute(color: keyword),
+            types: EditorTheme.Attribute(color: type),
+            attributes: EditorTheme.Attribute(color: type),
+            variables: EditorTheme.Attribute(color: text),
+            values: EditorTheme.Attribute(color: value),
+            numbers: EditorTheme.Attribute(color: number),
+            strings: EditorTheme.Attribute(color: string),
+            characters: EditorTheme.Attribute(color: string),
+            comments: EditorTheme.Attribute(color: comment, italic: true)
         )
     }
 
