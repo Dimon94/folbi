@@ -231,7 +231,7 @@ struct GitHistoryView: View {
             columnHeader("提交历史")
 
             if let commitsError = model.commitsError {
-                inlineError(commitsError)
+                inlineError(commitsError, retry: model.retryCommits)
             }
 
             if model.commits.isEmpty && model.isLoadingCommits {
@@ -254,7 +254,7 @@ struct GitHistoryView: View {
                         }
                         .padding(.vertical, 6)
                         .listRowInsets(EdgeInsets())
-                    } else if model.hasMoreCommits {
+                    } else if model.hasMoreCommits && model.commitsError == nil {
                         LoadMoreAnchor {
                             model.loadNextPage()
                         }
@@ -323,7 +323,7 @@ struct GitHistoryView: View {
             columnHeader("已更改文件（\(model.changedFiles.count)）")
 
             if let changedFilesError = model.changedFilesError {
-                inlineError(changedFilesError)
+                inlineError(changedFilesError, retry: model.retryChangedFiles)
             }
 
             if model.selectedCommit == nil {
@@ -437,7 +437,14 @@ struct GitHistoryView: View {
                 HistoryColumnPlaceholder(message: "选中文件后显示", systemImage: "doc.text")
             }
         } else if model.isLoadingPatch {
-            loadingPlaceholder("正在加载差异…")
+            if let text = model.retainedPatchText {
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                InlineDiffView(patchText: text).equatable()
+            } else {
+                loadingPlaceholder("正在加载差异…")
+            }
         } else {
             switch model.patchResult {
             case .content(let text):
@@ -447,7 +454,7 @@ struct GitHistoryView: View {
             case .binary:
                 HistoryColumnPlaceholder(message: "二进制文件，无文本差异", systemImage: "doc.zipper")
             case .failure(let error, let retainedContent):
-                inlineError(error)
+                inlineError(error, retry: model.retryPatch)
                 if let retainedContent {
                     InlineDiffView(patchText: retainedContent)
                         .equatable()
@@ -544,7 +551,7 @@ struct GitHistoryView: View {
     // MARK: - 内联错误
 
     /// 栏顶内联错误横幅：图标加一行说明，底部以分隔线与正文分区。
-    private func inlineError(_ error: GitError) -> some View {
+    private func inlineError(_ error: GitError, retry: @escaping () -> Void) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -553,6 +560,8 @@ struct GitHistoryView: View {
                 Text(error.localizedDescription)
                     .font(.caption)
                     .foregroundStyle(surfaceTheme.secondaryText)
+                Spacer()
+                Button("重试", action: retry)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)

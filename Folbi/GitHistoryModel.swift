@@ -191,11 +191,7 @@ final class GitHistoryModel: ObservableObject {
             return
         }
 
-        let retainedContent: String? = switch patchResult {
-        case .content(let text): text
-        case .failure(_, let text): text
-        default: nil
-        }
+        let retainedContent = retainedPatchText
 
         let generation = patchGeneration
         let repositoryURL = self.repositoryURL
@@ -225,6 +221,29 @@ final class GitHistoryModel: ObservableObject {
                 self.isLoadingPatch = false
                 self.patchResult = .failure(self.gitError(error), retainedContent: retainedContent)
             }
+        }
+    }
+
+    func retryCommits() {
+        commitsError = nil
+        loadNextPage()
+    }
+
+    func retryChangedFiles() {
+        guard let selectedCommit else { return }
+        changedFilesError = nil
+        selectCommit(selectedCommit)
+    }
+
+    func retryPatch() {
+        guard let selectedFile else { return }
+        selectFile(selectedFile)
+    }
+
+    var retainedPatchText: String? {
+        switch patchResult {
+        case .content(let text), .failure(_, let text?): text
+        default: nil
         }
     }
 

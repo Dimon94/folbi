@@ -242,7 +242,21 @@ struct GitRepositoryReader: @unchecked Sendable {
             "--skip=\(skip)",
         ], maxBytes: Self.maximumCommitsBytes, cancellation: cancellation)
         guard !result.isTruncated else { throw GitError.exceedsLimit }
-        return try GitOutputParser.commits(stdout: result.stdout, exitCode: result.exitCode)
+        let hasUnbornHead: Bool
+        if result.exitCode == 128, result.stdout.isEmpty {
+            let head = try execute([
+                "-C", repository.path,
+                "rev-parse", "--verify", "--quiet", "HEAD",
+            ], maxBytes: Self.maximumTopLevelBytes, cancellation: cancellation)
+            hasUnbornHead = head.exitCode == 1 && !head.isTruncated
+        } else {
+            hasUnbornHead = false
+        }
+        return try GitOutputParser.commits(
+            stdout: result.stdout,
+            exitCode: result.exitCode,
+            hasUnbornHead: hasUnbornHead
+        )
     }
 
     private func changedFiles(

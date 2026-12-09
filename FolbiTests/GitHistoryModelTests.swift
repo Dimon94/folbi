@@ -500,6 +500,52 @@ final class GitHistoryModelTests: XCTestCase {
         }
     }
 
+    func testRetryActionsRecoverFromTimeoutAndPreserveRetainedDiff() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        try Data("a\n".utf8).write(to: repository.appendingPathComponent("a.txt"))
+        try Data("b\n".utf8).write(to: repository.appendingPathComponent("b.txt"))
+        try GitTestSupport.commitAll(subject: "root", in: repository)
+
+        let lock = NSLock()
+        var shouldTimeoutPatch = false
+        let reader = GitRepositoryReader(boundedExecutor: { arguments, maxBytes, timeout in
+            if arguments.contains("-p"), arguments.last == "b.txt", lock.withLock({ shouldTimeoutPatch }) {
+                return GitProcessResult(stdout: Data(), exitCode: 15, isTruncated: false, timedOut: true)
+            }
+            return try GitRepositoryReader.run(arguments, maxBytes: maxBytes, timeout: timeout)
+        })
+
+        let history = try XCTUnwrap(GitHistoryModel(repositoryURL: repository, reader: reader))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+        history.selectCommit(try XCTUnwrap(history.commits.first))
+        await history.waitForPendingTasks()
+
+        let fileA = try XCTUnwrap(history.changedFiles.first { $0.path == "a.txt" })
+        let fileB = try XCTUnwrap(history.changedFiles.first { $0.path == "b.txt" })
+
+        history.selectFile(fileA)
+        await history.waitForPendingTasks()
+        guard case .content(let retainedText) = history.patchResult else {
+            return XCTFail("a.txt 应加载成功")
+        }
+
+        lock.withLock { shouldTimeoutPatch = true }
+        history.selectFile(fileB)
+        await history.waitForPendingTasks()
+        XCTAssertEqual(history.patchResult, .failure(.timedOut, retainedContent: retainedText))
+        XCTAssertFalse(history.isLoadingPatch)
+
+        lock.withLock { shouldTimeoutPatch = false }
+        history.retryPatch()
+        await history.waitForPendingTasks()
+        guard case .content(let recoveredText) = history.patchResult else {
+            return XCTFail("重试后 b.txt 应加载成功")
+        }
+        XCTAssertTrue(recoveredText.contains("b.txt"))
+    }
+
     private func commit(subject: String, in commits: [GitCommit]) throws -> GitCommit {
         try XCTUnwrap(commits.first { $0.subject == subject })
     }

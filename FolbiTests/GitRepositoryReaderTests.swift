@@ -328,6 +328,18 @@ final class GitRepositoryReaderTests: XCTestCase {
         return repository
     }
 
+    func testReaderReturnsEmptyCommitsForNewlyInitializedRepository() async throws {
+        let repository = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: repository) }
+        try runGit(["init", "-q"], in: repository)
+
+        let reader = GitRepositoryReader()
+        let topLevel = await reader.repositoryTopLevelAsync(of: repository)
+        XCTAssertEqual(topLevel, repository.standardizedFileURL)
+        let commits = try await reader.commitsAsync(in: repository, skip: 0, maxCount: 50)
+        XCTAssertEqual(commits, [])
+    }
+
     private func runGit(_ arguments: [String], in directory: URL, date: String? = nil) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
