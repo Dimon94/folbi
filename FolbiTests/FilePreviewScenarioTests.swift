@@ -8,8 +8,7 @@ import XCTest
 @MainActor
 final class FilePreviewScenarioTests: XCTestCase {
     func testFileTreeDisplaysPDFAndExcelAndSavesTextBeforeSwitching() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "FilePreviewScenarioTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

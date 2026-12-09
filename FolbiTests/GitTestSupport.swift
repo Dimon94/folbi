@@ -6,18 +6,11 @@ import XCTest
 enum GitTestSupport {
     /// 建临时目录并 `git init`，配置固定测试身份。
     static func makeRepository() throws -> URL {
-        let repository = try makeTemporaryDirectory()
+        let repository = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         try runGit(["init", "-q"], in: repository)
         try runGit(["config", "user.name", "Folbi Tests"], in: repository)
         try runGit(["config", "user.email", "folbi@example.com"], in: repository)
         return repository
-    }
-
-    static func makeTemporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        return url
     }
 
     static func commitText(_ text: String, path: String, subject: String, in repository: URL) throws {

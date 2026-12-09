@@ -316,7 +316,7 @@ final class MultiRootScenarioTests: XCTestCase {
     }
 
     private func makeFixture() throws -> Fixture {
-        let directory = try GitTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        let directory = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         let suiteName = "MultiRootScenarioTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         addTeardownBlock {

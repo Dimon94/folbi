@@ -6,7 +6,7 @@ import XCTest
 
 final class FolbiCoreTests: XCTestCase {
     func testDirectoryLoadIncludesDotFilesAndSortsFoldersFirst() throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
 
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Sources"), withIntermediateDirectories: false)
@@ -20,7 +20,7 @@ final class FolbiCoreTests: XCTestCase {
     }
 
     func testDocumentReadRejectsFileLargerThanLimit() throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("large.txt")
         try Data(repeating: 0x61, count: 17).write(to: file)
@@ -37,8 +37,8 @@ final class FolbiCoreTests: XCTestCase {
     }
 
     func testCreateFileRejectsDanglingSymlinkWithoutCreatingTargetOutsideRoot() throws {
-        let workspaceRoot = try makeTemporaryDirectory()
-        let outsideDirectory = try makeTemporaryDirectory()
+        let workspaceRoot = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let outsideDirectory = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: workspaceRoot)
             try? FileManager.default.removeItem(at: outsideDirectory)
@@ -55,8 +55,8 @@ final class FolbiCoreTests: XCTestCase {
     }
 
     func testCreateDirectoryRejectsDanglingSymlinkWithoutCreatingTargetOutsideRoot() throws {
-        let workspaceRoot = try makeTemporaryDirectory()
-        let outsideDirectory = try makeTemporaryDirectory()
+        let workspaceRoot = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let outsideDirectory = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: workspaceRoot)
             try? FileManager.default.removeItem(at: outsideDirectory)
@@ -73,7 +73,7 @@ final class FolbiCoreTests: XCTestCase {
     }
 
     func testCreateItemCreatesRegularFileAndDirectoryInsideParent() throws {
-        let workspaceRoot = try makeTemporaryDirectory()
+        let workspaceRoot = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: workspaceRoot) }
 
         let fileURL = try WorkspaceModel.createItem(named: "new.md", in: workspaceRoot, isDirectory: false)
@@ -92,7 +92,7 @@ final class FolbiCoreTests: XCTestCase {
 
     @MainActor
     func testExternalDocumentEditDoesNotReloadAnUnchangedFileTree() async throws {
-        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "FolbiCoreTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -122,7 +122,7 @@ final class FolbiCoreTests: XCTestCase {
 
     @MainActor
     func testAutomaticSaveKeepsBothEditsWhenDiskChangesBeforeTheWatcherReportsIt() async throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("notes.md")
         try "# Original\n".write(to: file, atomically: true, encoding: .utf8)
@@ -146,7 +146,7 @@ final class FolbiCoreTests: XCTestCase {
 
     @MainActor
     func testEditorSavesCommittedInputWithoutSavingMarkedText() async throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("notes.md")
         let original = "# 笔记\n"
@@ -183,7 +183,7 @@ final class FolbiCoreTests: XCTestCase {
 
     @MainActor
     func testRapidDocumentSwitchingCancelsStaleLoad() async throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let fileA = root.appendingPathComponent("a.md")
         let fileB = root.appendingPathComponent("b.md")
@@ -204,7 +204,7 @@ final class FolbiCoreTests: XCTestCase {
 
     @MainActor
     func testEditsDuringInFlightWriteRemainDirtyAndTriggerFollowUpAutosave() async throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("notes.md")
         try "initial".write(to: file, atomically: true, encoding: .utf8)
@@ -232,7 +232,7 @@ final class FolbiCoreTests: XCTestCase {
 
     @MainActor
     func testExternalConflictDuringAutosavePreservesDiskAndLocalEdits() async throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("notes.md")
         try "initial".write(to: file, atomically: true, encoding: .utf8)
@@ -257,7 +257,7 @@ final class FolbiCoreTests: XCTestCase {
 
     @MainActor
     func testApplicationShouldTerminateFlushesPendingSaveWithTerminateLater() async throws {
-        let root = try makeTemporaryDirectory()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("notes.md")
         try "initial".write(to: file, atomically: true, encoding: .utf8)
@@ -291,7 +291,7 @@ final class FolbiCoreTests: XCTestCase {
 
     @MainActor
     func testMainThreadBlockingBenchmarkFor5MiBDocument() async throws {
-        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "FolbiCoreTests.Benchmark.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -364,11 +364,5 @@ final class FolbiCoreTests: XCTestCase {
             if let editor = findEditor(in: subview) { return editor }
         }
         return nil
-    }
-
-    private func makeTemporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
-        return url
     }
 }
