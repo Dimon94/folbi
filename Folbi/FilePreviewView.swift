@@ -7,7 +7,7 @@ struct FilePreviewView: View {
     let url: URL
     let format: FilePreviewFormat
     var revision: Int = 0
-    var brandSkinEnabled: Bool = false
+    @Environment(\.surfaceTheme) private var surfaceTheme
     var onReload: (() -> Void)? = nil
 
     @State private var content: Content = .loading
@@ -18,7 +18,7 @@ struct FilePreviewView: View {
         let effectiveRevision = revision + localReloadCount
         view(for: content)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(brandSkinEnabled ? BrandPalette.surface : Color(nsColor: .windowBackgroundColor))
+            .background(surfaceTheme.primarySurface)
             .task(id: TaskKey(path: url.path, format: format, revision: effectiveRevision)) {
                 let targetPath = url.path
                 let isReloadingReadySameFile: Bool
@@ -55,11 +55,11 @@ struct FilePreviewView: View {
                     .controlSize(.regular)
                 Text("正在载入预览…")
                     .font(.callout)
-                    .foregroundStyle(brandSkinEnabled ? BrandPalette.secondaryText : Color.secondary)
+                    .foregroundStyle(surfaceTheme.secondaryText)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .pdf(let document):
-            PDFDocumentView(document: document)
+            PDFDocumentView(document: document, backgroundColor: Self.pdfBackgroundColor(surfaceTheme: surfaceTheme))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .office(let previewURL, let previewRevision):
             QuickLookPreviewView(url: previewURL, revision: previewRevision)
@@ -68,22 +68,22 @@ struct FilePreviewView: View {
             fallbackView(
                 systemImage: "lock",
                 title: "此 PDF 已加密，无法直接预览",
-                message: "请使用默认应用输入密码查看，或重新载入。",
-                showsOpenInDefaultApp: true
+                message: "请在 Finder 中打开文件，或重新载入。",
+                showsFinderAction: true
             )
         case .missingFile:
             fallbackView(
                 systemImage: "doc.questionmark",
                 title: "文件已不存在",
                 message: "“\(url.lastPathComponent)”可能已被移动或删除。",
-                showsOpenInDefaultApp: false
+                showsFinderAction: false
             )
         case .unreadableFile(let reason):
             fallbackView(
                 systemImage: "exclamationmark.triangle",
                 title: "无法预览“\(url.lastPathComponent)”",
                 message: reason,
-                showsOpenInDefaultApp: true
+                showsFinderAction: true
             )
         }
     }
@@ -92,28 +92,28 @@ struct FilePreviewView: View {
         systemImage: String,
         title: String,
         message: String,
-        showsOpenInDefaultApp: Bool
+        showsFinderAction: Bool
     ) -> some View {
         VStack(spacing: 0) {
             Image(systemName: systemImage)
                 .font(.system(size: 42, weight: .light))
-                .foregroundStyle(brandSkinEnabled ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .accessibilityHidden(true)
                 .padding(.bottom, 16)
             Text(title)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(brandSkinEnabled ? BrandPalette.primaryText : Color.primary)
+                .foregroundStyle(surfaceTheme.primaryText)
                 .multilineTextAlignment(.center)
                 .padding(.bottom, 6)
             Text(message)
                 .font(.body)
-                .foregroundStyle(brandSkinEnabled ? BrandPalette.secondaryText : Color.secondary)
+                .foregroundStyle(surfaceTheme.secondaryText)
                 .multilineTextAlignment(.center)
                 .padding(.bottom, 20)
             HStack(spacing: 10) {
-                if showsOpenInDefaultApp {
-                    Button("用默认应用打开") {
-                        NSWorkspace.shared.open(url)
+                if showsFinderAction {
+                    Button("在 Finder 中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -125,6 +125,10 @@ struct FilePreviewView: View {
         }
         .frame(maxWidth: 420)
         .padding(32)
+    }
+
+    static func pdfBackgroundColor(surfaceTheme: SurfaceTheme) -> NSColor {
+        surfaceTheme.isBrandSkin ? NSColor(surfaceTheme.primarySurface) : .underPageBackgroundColor
     }
 
     private func triggerReload() {
@@ -171,8 +175,8 @@ struct FilePreviewView: View {
             return .missingFile
         }
         let resolvedURL = url.resolvingSymlinksInPath()
-        guard let values = try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey, .fileSizeKey]),
-              values.isRegularFile == true else {
+        guard let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isReadableKey, .fileSizeKey]),
+              values.isSymbolicLink != true, values.isRegularFile == true else {
             return .unreadableFile("该路径不是可预览的普通文件。")
         }
         guard values.isReadable == true, fileManager.isReadableFile(atPath: resolvedURL.path) else {
@@ -223,15 +227,18 @@ struct FilePreviewView: View {
 
 private struct PDFDocumentView: NSViewRepresentable {
     let document: PDFDocument
+    let backgroundColor: NSColor
 
     func makeNSView(context: Context) -> PDFView {
         let preview = PDFView()
         preview.autoScales = true
         preview.document = document
+        preview.backgroundColor = backgroundColor
         return preview
     }
 
     func updateNSView(_ view: PDFView, context: Context) {
+        view.backgroundColor = backgroundColor
         if view.document !== document {
             view.document = document
         }
@@ -241,6 +248,7 @@ private struct PDFDocumentView: NSViewRepresentable {
 private struct QuickLookPreviewView: NSViewRepresentable {
     let url: URL
     let revision: Int
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -248,7 +256,7 @@ private struct QuickLookPreviewView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         guard let preview = QLPreviewView(frame: .zero, style: .normal) else {
-            return NSView()
+            return NSHostingView(rootView: FilePreviewUnavailableView(url: url, surfaceTheme: surfaceTheme))
         }
         preview.autostarts = true
         preview.previewItem = url as NSURL
@@ -258,6 +266,10 @@ private struct QuickLookPreviewView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NSView, context: Context) {
+        if let fallback = view as? NSHostingView<FilePreviewUnavailableView> {
+            fallback.rootView = FilePreviewUnavailableView(url: url, surfaceTheme: surfaceTheme)
+            return
+        }
         guard let preview = view as? QLPreviewView else { return }
         let urlChanged = context.coordinator.lastURL != url
         let revisionChanged = context.coordinator.lastRevision != revision
@@ -278,5 +290,23 @@ private struct QuickLookPreviewView: NSViewRepresentable {
     final class Coordinator {
         var lastURL: URL?
         var lastRevision: Int?
+    }
+}
+
+struct FilePreviewUnavailableView: View {
+    let url: URL
+    let surfaceTheme: SurfaceTheme
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("无法预览“\(url.lastPathComponent)”")
+                .foregroundStyle(surfaceTheme.primaryText)
+            Button("在 Finder 中显示") {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+            .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surfaceTheme.primarySurface)
     }
 }
