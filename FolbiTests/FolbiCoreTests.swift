@@ -36,6 +36,60 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertNoThrow(try DocumentIO.validateNewItemName("notes.md"))
     }
 
+    func testCreateFileRejectsDanglingSymlinkWithoutCreatingTargetOutsideRoot() throws {
+        let workspaceRoot = try makeTemporaryDirectory()
+        let outsideDirectory = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: workspaceRoot)
+            try? FileManager.default.removeItem(at: outsideDirectory)
+        }
+
+        let outsideTarget = outsideDirectory.appendingPathComponent("escaped.txt")
+        let danglingLink = workspaceRoot.appendingPathComponent("notes.md")
+        try FileManager.default.createSymbolicLink(at: danglingLink, withDestinationURL: outsideTarget)
+
+        XCTAssertThrowsError(try WorkspaceModel.createItem(named: "notes.md", in: workspaceRoot, isDirectory: false)) { error in
+            XCTAssertEqual(error as? FolbiError, .itemAlreadyExists)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outsideTarget.path))
+    }
+
+    func testCreateDirectoryRejectsDanglingSymlinkWithoutCreatingTargetOutsideRoot() throws {
+        let workspaceRoot = try makeTemporaryDirectory()
+        let outsideDirectory = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: workspaceRoot)
+            try? FileManager.default.removeItem(at: outsideDirectory)
+        }
+
+        let outsideTarget = outsideDirectory.appendingPathComponent("escaped-dir")
+        let danglingLink = workspaceRoot.appendingPathComponent("docs")
+        try FileManager.default.createSymbolicLink(at: danglingLink, withDestinationURL: outsideTarget)
+
+        XCTAssertThrowsError(try WorkspaceModel.createItem(named: "docs", in: workspaceRoot, isDirectory: true)) { error in
+            XCTAssertEqual(error as? FolbiError, .itemAlreadyExists)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outsideTarget.path))
+    }
+
+    func testCreateItemCreatesRegularFileAndDirectoryInsideParent() throws {
+        let workspaceRoot = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: workspaceRoot) }
+
+        let fileURL = try WorkspaceModel.createItem(named: "new.md", in: workspaceRoot, isDirectory: false)
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory))
+        XCTAssertFalse(isDirectory.boolValue)
+
+        XCTAssertThrowsError(try WorkspaceModel.createItem(named: "new.md", in: workspaceRoot, isDirectory: false)) { error in
+            XCTAssertEqual(error as? FolbiError, .itemAlreadyExists)
+        }
+
+        let directoryURL = try WorkspaceModel.createItem(named: "subdir", in: workspaceRoot, isDirectory: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directoryURL.path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+    }
+
     @MainActor
     func testExternalDocumentEditDoesNotReloadAnUnchangedFileTree() async throws {
         let root = try makeTemporaryDirectory().resolvingSymlinksInPath()

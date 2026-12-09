@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import CoreServices
+import Darwin
 import Foundation
 
 enum FolbiError: Error, Equatable, LocalizedError {
@@ -499,19 +500,8 @@ final class WorkspaceModel: ObservableObject {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         do {
-            try DocumentIO.validateNewItemName(nameField.stringValue)
             let parentURL = try directoryForNewItem(from: selectedURL, rootURL: root.url)
-            let newURL = parentURL.appendingPathComponent(nameField.stringValue, isDirectory: isDirectory)
-            guard !FileManager.default.fileExists(atPath: newURL.path) else {
-                throw FolbiError.itemAlreadyExists
-            }
-            if isDirectory {
-                try FileManager.default.createDirectory(at: newURL, withIntermediateDirectories: false)
-            } else {
-                guard FileManager.default.createFile(atPath: newURL.path, contents: Data()) else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-            }
+            let newURL = try Self.createItem(named: nameField.stringValue, in: parentURL, isDirectory: isDirectory)
 
             root.loadedNode(at: parentURL)?.invalidateChildren()
             treeRevision += 1
@@ -523,6 +513,46 @@ final class WorkspaceModel: ObservableObject {
         } catch {
             presentError(error, title: isDirectory ? "无法新建文件夹" : "无法新建文件")
         }
+    }
+
+    nonisolated static func createItem(named name: String, in parentURL: URL, isDirectory: Bool) throws -> URL {
+        try DocumentIO.validateNewItemName(name)
+        let newURL = parentURL.appendingPathComponent(name, isDirectory: isDirectory)
+        var info = stat()
+        if lstat(newURL.path, &info) == 0 {
+            throw FolbiError.itemAlreadyExists
+        }
+        let lstatError = errno
+        if lstatError != ENOENT {
+            throw posixError(lstatError)
+        }
+        if isDirectory {
+            do {
+                try FileManager.default.createDirectory(at: newURL, withIntermediateDirectories: false)
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                throw FolbiError.itemAlreadyExists
+            } catch let error as POSIXError where error.code == .EEXIST {
+                throw FolbiError.itemAlreadyExists
+            }
+        } else {
+            let fd = open(newURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644)
+            guard fd >= 0 else {
+                let errorCode = errno
+                if errorCode == EEXIST || errorCode == ELOOP {
+                    throw FolbiError.itemAlreadyExists
+                }
+                throw posixError(errorCode)
+            }
+            _ = close(fd)
+        }
+        return newURL
+    }
+
+    private nonisolated static func posixError(_ code: Int32) -> Error {
+        if let posixCode = POSIXErrorCode(rawValue: code) {
+            return POSIXError(posixCode)
+        }
+        return CocoaError(.fileWriteUnknown)
     }
 
     func copyAbsolutePath(_ url: URL) {
