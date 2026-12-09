@@ -85,15 +85,6 @@ struct FileFingerprint: Equatable, Sendable {
     }
 }
 
-struct UnsupportedSelectionNotice: Equatable, Sendable {
-    let url: URL
-    let reason: String
-
-    var fileName: String {
-        url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent
-    }
-}
-
 final class FileNode: NSObject {
     let url: URL
     let isDirectory: Bool
@@ -233,8 +224,8 @@ final class WorkspaceModel: ObservableObject {
         }
     }
     @Published private(set) var currentContent: WorkspaceContent?
-    @Published private(set) var unsupportedSelectionNotice: UnsupportedSelectionNotice?
     @Published private(set) var documentRevision = 0
+    @Published private(set) var previewRevision = 0
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
     @Published private(set) var automaticSaveError: String?
@@ -266,6 +257,11 @@ final class WorkspaceModel: ObservableObject {
         documentURL != nil && hasUnresolvedDocumentChanges
     }
 
+    var previewURL: URL? {
+        guard case .readOnlyPreview(let url, _) = currentContent else { return nil }
+        return url
+    }
+
     var documentDisplayName: String {
         documentURL?.lastPathComponent ?? "未选择文件"
     }
@@ -292,6 +288,7 @@ final class WorkspaceModel: ObservableObject {
 
     private var savedText = ""
     private var fingerprint: FileFingerprint?
+    private var previewFingerprint: FileFingerprint?
     private var pendingAutomaticSave: Task<Void, Never>?
     private var inFlightWriteTask: Task<Void, Never>?
     private var pendingLoadTask: Task<DocumentLoadResult, Error>?
@@ -456,9 +453,6 @@ final class WorkspaceModel: ObservableObject {
         guard let rootIndex = roots.firstIndex(where: { $0.url == rootURL }) else { return false }
         if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
             treeSelectionURL = nil
-        }
-        if unsupportedSelectionNotice?.url.pathComponents.starts(with: rootComponents) == true {
-            unsupportedSelectionNotice = nil
         }
         var remainingRoots = roots
         remainingRoots.remove(at: rootIndex)
@@ -733,17 +727,16 @@ final class WorkspaceModel: ObservableObject {
         do {
             try validateOpenableFile(at: standardizedURL)
         } catch {
-            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+            return await showUnsupportedFile(standardizedURL, error: error, presentsError: presentsError)
         }
 
         let content = WorkspaceContent(fileURL: standardizedURL)
         switch content {
         case .document(let url):
             return await openValidatedDocument(at: url, presentsError: presentsError)
-        case .image, .readOnlyPreview:
+        case .image, .unsupportedFile:
             if currentContent == content {
                 cancelPendingLoad()
-                unsupportedSelectionNotice = nil
                 treeSelectionURL = content.url
                 return true
             }
@@ -751,7 +744,26 @@ final class WorkspaceModel: ObservableObject {
             resetContent(to: content)
             treeSelectionURL = content.url
             return true
+        case .readOnlyPreview(let previewURL, _):
+            if currentContent == content {
+                cancelPendingLoad()
+                treeSelectionURL = content.url
+                reloadActivePreview()
+                return true
+            }
+            guard await confirmCanAbandonCurrentDocument() else { return false }
+            resetContent(to: content)
+            previewFingerprint = try? FileFingerprint(url: previewURL)
+            previewRevision += 1
+            treeSelectionURL = content.url
+            return true
         }
+    }
+
+    func reloadActivePreview() {
+        guard case .readOnlyPreview(let url, _) = currentContent else { return }
+        previewFingerprint = try? FileFingerprint(url: url)
+        previewRevision += 1
     }
 
     @discardableResult
@@ -760,7 +772,7 @@ final class WorkspaceModel: ObservableObject {
         do {
             try validateOpenableFile(at: standardizedURL)
         } catch {
-            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+            return await showUnsupportedFile(standardizedURL, error: error, presentsError: presentsError)
         }
         return await openValidatedDocument(at: standardizedURL, presentsError: presentsError)
     }
@@ -768,7 +780,6 @@ final class WorkspaceModel: ObservableObject {
     private func openValidatedDocument(at standardizedURL: URL, presentsError: Bool) async -> Bool {
         if standardizedURL == documentURL {
             cancelPendingLoad()
-            unsupportedSelectionNotice = nil
             treeSelectionURL = standardizedURL
             return true
         }
@@ -777,19 +788,22 @@ final class WorkspaceModel: ObservableObject {
         do {
             let applied = try await loadDocument(at: standardizedURL)
             guard applied else { return false }
-            unsupportedSelectionNotice = nil
             treeSelectionURL = standardizedURL
             return true
         } catch is CancellationError {
             return false
         } catch {
-            return showUnsupportedSelection(standardizedURL, error: error, presentsError: presentsError)
+            guard presentsError else { return false }
+            resetContent(to: .unsupportedFile(standardizedURL, reason: error.localizedDescription))
+            treeSelectionURL = standardizedURL
+            return true
         }
     }
 
-    private func showUnsupportedSelection(_ url: URL, error: any Error, presentsError: Bool) -> Bool {
+    private func showUnsupportedFile(_ url: URL, error: any Error, presentsError: Bool) async -> Bool {
         guard presentsError else { return false }
-        unsupportedSelectionNotice = UnsupportedSelectionNotice(url: url, reason: error.localizedDescription)
+        guard await confirmCanAbandonCurrentDocument() else { return false }
+        resetContent(to: .unsupportedFile(url, reason: error.localizedDescription))
         treeSelectionURL = url
         return true
     }
@@ -1052,11 +1066,6 @@ final class WorkspaceModel: ObservableObject {
             treeSelectionURL = remappedSelection
         }
 
-        if let notice = unsupportedSelectionNotice,
-           Self.url(notice.url, isSameOrDescendantOf: sourceURL) {
-            dismissUnsupportedSelectionNotice()
-        }
-
         if let existingContent = currentContent,
            let remappedContentURL = Self.remappedURL(existingContent.url, from: sourceURL, to: destinationURL) {
             let updatedContent = WorkspaceContent(fileURL: remappedContentURL)
@@ -1064,19 +1073,27 @@ final class WorkspaceModel: ObservableObject {
             case (.document, .document(let newDocumentURL)):
                 currentContent = .document(newDocumentURL)
                 fingerprint = try? FileFingerprint(url: newDocumentURL)
-            case (.document, .image), (.document, .readOnlyPreview):
+            case (.document, .image), (.document, .readOnlyPreview), (.document, .unsupportedFile):
                 resetContent(to: updatedContent)
-            case (.image, .image), (.image, .readOnlyPreview),
-                 (.readOnlyPreview, .image), (.readOnlyPreview, .readOnlyPreview):
+            case (.image, .image), (.image, .readOnlyPreview), (.image, .unsupportedFile),
+                 (.readOnlyPreview, .image), (.readOnlyPreview, .readOnlyPreview), (.readOnlyPreview, .unsupportedFile),
+                 (.unsupportedFile, .image), (.unsupportedFile, .readOnlyPreview), (.unsupportedFile, .unsupportedFile):
                 currentContent = updatedContent
+                if case .readOnlyPreview(let previewURL, _) = updatedContent {
+                    previewFingerprint = try? FileFingerprint(url: previewURL)
+                } else {
+                    previewFingerprint = nil
+                }
             case (.image, .document(let newDocumentURL)),
-                 (.readOnlyPreview, .document(let newDocumentURL)):
+                 (.readOnlyPreview, .document(let newDocumentURL)),
+                 (.unsupportedFile, .document(let newDocumentURL)):
                 do {
                     _ = try await loadDocument(at: newDocumentURL)
                 } catch {
-                    resetContent()
                     if presentsError {
-                        presentError(error, title: "无法打开文件")
+                        resetContent(to: .unsupportedFile(newDocumentURL, reason: error.localizedDescription))
+                    } else {
+                        resetContent()
                     }
                 }
             }
@@ -1130,10 +1147,6 @@ final class WorkspaceModel: ObservableObject {
         let parentURL = targetURL.deletingLastPathComponent().standardizedFileURL
         if affectsCurrentContent {
             resetContent()
-        }
-        if let notice = unsupportedSelectionNotice,
-           Self.url(notice.url, isSameOrDescendantOf: targetURL) {
-            dismissUnsupportedSelectionNotice()
         }
         if let selectedURL = treeSelectionURL, Self.url(selectedURL, isSameOrDescendantOf: targetURL) {
             treeSelectionURL = parentURL
@@ -1226,10 +1239,6 @@ final class WorkspaceModel: ObservableObject {
 
     func openInDefaultApp(_ url: URL) {
         NSWorkspace.shared.open(url)
-    }
-
-    func dismissUnsupportedSelectionNotice() {
-        unsupportedSelectionNotice = nil
     }
 
     func presentError(_ error: Error, title: String) {
@@ -1432,7 +1441,6 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = loaded.text
         currentContent = .document(url)
-        unsupportedSelectionNotice = nil
         fingerprint = loaded.fingerprint
         isDirty = false
         hasExternalConflict = false
@@ -1448,8 +1456,8 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         savedText = ""
         currentContent = content
-        unsupportedSelectionNotice = nil
         fingerprint = nil
+        previewFingerprint = nil
         isDirty = false
         hasExternalConflict = false
         automaticSaveError = nil
@@ -1476,8 +1484,22 @@ final class WorkspaceModel: ObservableObject {
             Task { [weak self] in
                 await self?.reconcileExternalDocumentChange(at: documentURL)
             }
+        } else if let previewURL {
+            Task { [weak self] in
+                await self?.reconcileExternalPreviewChange(at: previewURL)
+            }
         }
         enqueueFileSystemRefresh(changes, watchedURLs: watchedURLs)
+    }
+
+    private func reconcileExternalPreviewChange(at url: URL) async {
+        guard previewURL == url else { return }
+        let currentFingerprint = try? await documentIO.fingerprint(at: url)
+        guard previewURL == url else { return }
+        if currentFingerprint != previewFingerprint {
+            previewFingerprint = currentFingerprint
+            previewRevision += 1
+        }
     }
 
     func waitForTreeRefreshIdle() async {
