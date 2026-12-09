@@ -91,6 +91,19 @@ struct ContentView: View {
                 } else if case .readOnlyPreview(let url, let format) = model.currentContent {
                     FilePreviewView(url: url, format: format)
                         .id(url)
+                } else if case .unsupportedFile(let url, let reason) = model.currentContent {
+                    UnsupportedFileView(
+                        url: url,
+                        reason: reason,
+                        brandSkinEnabled: appearanceMode.usesBrandSkin,
+                        onOpenInDefaultApp: {
+                            NSWorkspace.shared.open(url)
+                        },
+                        onRevealInFinder: {
+                            model.revealInFinder(url)
+                        }
+                    )
+                    .id(url)
                 } else {
                     EmptyEditor(model: model)
                         .id(model.roots.isEmpty)
@@ -167,8 +180,11 @@ struct ContentView: View {
         }
         .onChange(of: model.currentContent) { content in
             previewingDocumentURL = nil
-            if case .readOnlyPreview = content {
+            switch content {
+            case .readOnlyPreview, .unsupportedFile:
                 historyModel = nil
+            case .document, .image, .none:
+                break
             }
         }
         .onChange(of: model.gitHistory.map { ObjectIdentifier($0) }) { _ in
@@ -225,6 +241,47 @@ private struct EmptySidebar: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 420)
+    }
+}
+
+struct UnsupportedFileView: View {
+    let url: URL
+    let reason: String
+    let brandSkinEnabled: Bool
+    let onOpenInDefaultApp: () -> Void
+    let onRevealInFinder: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: "doc")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(brandSkinEnabled ? BrandPalette.secondaryText : Color.secondary)
+                .accessibilityHidden(true)
+                .padding(.bottom, 14)
+
+            Text(url.lastPathComponent)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(brandSkinEnabled ? BrandPalette.primaryText : Color.primary)
+                .multilineTextAlignment(.center)
+                .padding(.bottom, 6)
+
+            Text(reason)
+                .font(.body)
+                .foregroundStyle(brandSkinEnabled ? BrandPalette.secondaryText : Color.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+                .padding(.bottom, 20)
+
+            HStack(spacing: 10) {
+                Button("用默认应用打开", action: onOpenInDefaultApp)
+                    .buttonStyle(.borderedProminent)
+                Button("在 Finder 中显示", action: onRevealInFinder)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(brandSkinEnabled ? BrandPalette.surface : Color.clear)
     }
 }
 

@@ -463,7 +463,7 @@ final class WorkspaceModel: ObservableObject {
         switch content {
         case .document(let url):
             return await openDocument(at: url)
-        case .image, .readOnlyPreview:
+        case .image, .readOnlyPreview, .unsupportedFile:
             if currentContent == content {
                 cancelPendingLoad()
                 return true
@@ -492,8 +492,9 @@ final class WorkspaceModel: ObservableObject {
         } catch is CancellationError {
             return false
         } catch {
-            presentError(error, title: "无法打开文件")
-            return false
+            resetContent(to: .unsupportedFile(standardizedURL, reason: error.localizedDescription))
+            treeSelectionURL = standardizedURL
+            return true
         }
     }
 
@@ -803,6 +804,7 @@ final class WorkspaceModel: ObservableObject {
             if loadGeneration == generation {
                 pendingLoadTask = nil
             }
+            guard !Task.isCancelled, loadGeneration == generation else { return false }
             throw error
         }
         if loadGeneration == generation {

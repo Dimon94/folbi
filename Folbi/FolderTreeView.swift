@@ -285,7 +285,6 @@ private final class ContextOutlineView: NSOutlineView {
         let point = convert(event.locationInWindow, from: nil)
         let clickedRow = row(at: point)
         guard clickedRow >= 0, let node = item(atRow: clickedRow) as? FileNode else { return nil }
-        selectRowIndexes(IndexSet(integer: clickedRow), byExtendingSelection: false)
         return contextMenuProvider?(node)
     }
 }
