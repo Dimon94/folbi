@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // COORD: repo://Folbi/InlineDiffView.swift
@@ -35,8 +36,7 @@ enum InlineDiffParser {
     ///      hunk 头无法解析时行号为 nil。
     /// TEST: repo://FolbiTests/GitHistoryViewTests.swift
     static func rows(from patchText: String) -> [InlineDiffRow] {
-        var lines = patchText.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.last?.isEmpty == true { lines.removeLast() }
+        let lines = splitLines(from: patchText)
 
         var rows: [InlineDiffRow] = []
         rows.reserveCapacity(lines.count)
@@ -99,6 +99,34 @@ enum InlineDiffParser {
         return rows
     }
 
+    static func hunkText(forRowID rowID: Int, in patchText: String) -> String? {
+        guard rowID >= 0 else { return nil }
+        let lines = splitLines(from: patchText)
+        guard let firstHunkIndex = lines.firstIndex(where: { $0.hasPrefix("@@") }) else {
+            return nil
+        }
+        let targetIndex = firstHunkIndex + rowID
+        guard targetIndex < lines.count else { return nil }
+
+        var hunkStart = targetIndex
+        while hunkStart > firstHunkIndex && !lines[hunkStart].hasPrefix("@@") {
+            hunkStart -= 1
+        }
+
+        var hunkEnd = targetIndex + 1
+        while hunkEnd < lines.count && !lines[hunkEnd].hasPrefix("@@") {
+            hunkEnd += 1
+        }
+
+        return lines[hunkStart..<hunkEnd].joined(separator: "\n")
+    }
+
+    private static func splitLines(from patchText: String) -> [Substring] {
+        var lines = patchText.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        return lines
+    }
+
     /// 从 hunk 头解析两侧起始行号：「@@ -旧起点[,行数] +新起点[,行数] @@」，行数可省略。
     /// 无法解析返回双 nil，该 hunk 的行 gutter 留空。
     private static func hunkStartLines(of header: Substring) -> (old: Int?, new: Int?) {
@@ -131,7 +159,7 @@ struct InlineDiffView: View, Equatable {
                 ScrollView([.horizontal, .vertical]) {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(rows) { row in
-                            InlineDiffRowView(row: row, minWidth: proxy.size.width)
+                            InlineDiffRowView(row: row, patchText: patchText, minWidth: proxy.size.width)
                         }
                     }
                     .frame(minWidth: proxy.size.width, alignment: .leading)
@@ -143,20 +171,26 @@ struct InlineDiffView: View, Equatable {
 
 private struct InlineDiffRowView: View {
     let row: InlineDiffRow
+    let patchText: String
     let minWidth: CGFloat
     @Environment(\.appearanceMode) private var appearanceMode
 
     var body: some View {
         switch row {
-        case .hunkHeader(_, let text):
+        case .hunkHeader(let id, let text):
             Text(text)
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .textSelection(.enabled)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .leading)
                 .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
+                .contentShape(Rectangle())
+                .contextMenu {
+                    rowCopyMenu(rowID: id, lineText: text)
+                }
         case .noNewlineMarker:
             Text("行尾无换行符")
                 .font(.caption)
@@ -164,7 +198,7 @@ private struct InlineDiffRowView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .leading)
-        case .line(_, let kind, let oldLine, let newLine, let text):
+        case .line(let id, let kind, let oldLine, let newLine, let text):
             HStack(spacing: 0) {
                 gutter(oldLine, kind: kind)
                 gutter(newLine, kind: kind)
@@ -177,14 +211,39 @@ private struct InlineDiffRowView: View {
                 Text(text.isEmpty ? " " : text)
                     .font(.system(size: 13, design: .monospaced))
                     .lineLimit(1)
+                    .textSelection(.enabled)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
                     .frame(maxHeight: .infinity, alignment: .leading)
                     .background(contentBackground(for: kind))
             }
             .frame(minWidth: minWidth, alignment: .leading)
+            .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
+            .contextMenu {
+                rowCopyMenu(rowID: id, lineText: text)
+            }
         }
+    }
+
+    @ViewBuilder
+    private func rowCopyMenu(rowID: Int, lineText: String) -> some View {
+        Button("复制当前行") {
+            copyToPasteboard(lineText)
+        }
+        Button("复制当前 Hunk") {
+            copyToPasteboard(InlineDiffParser.hunkText(forRowID: rowID, in: patchText) ?? lineText)
+        }
+        Divider()
+        Button("复制完整补丁") {
+            copyToPasteboard(patchText)
+        }
+    }
+
+    private func copyToPasteboard(_ string: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(string, forType: .string)
     }
 
     /// 行号 gutter 固定宽：五位数以内行号完整显示（超出时缩小一档而非截断），各行 gutter 垂直对齐。

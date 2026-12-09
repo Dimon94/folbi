@@ -211,6 +211,84 @@ final class GitHistoryViewTests: XCTestCase {
         ))
     }
 
+    func testHunkTextExtractsEnclosingHunkAcrossMultipleHunks() {
+        let patch = patchText([
+            "diff --git a/f.txt b/f.txt",
+            "index 1111111..2222222 100644",
+            "--- a/f.txt",
+            "+++ b/f.txt",
+            "@@ -1,3 +1,3 @@",
+            " 上下文",
+            "-旧行",
+            "+新行",
+            "@@ -10,2 +10,2 @@",
+            "-旧尾",
+            "\\ No newline at end of file",
+            "+新尾",
+        ])
+
+        let expectedFirstHunk = [
+            "@@ -1,3 +1,3 @@",
+            " 上下文",
+            "-旧行",
+            "+新行",
+        ].joined(separator: "\n")
+        let expectedSecondHunk = [
+            "@@ -10,2 +10,2 @@",
+            "-旧尾",
+            "\\ No newline at end of file",
+            "+新尾",
+        ].joined(separator: "\n")
+
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 0, in: patch), expectedFirstHunk)
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 2, in: patch), expectedFirstHunk)
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 4, in: patch), expectedSecondHunk)
+        XCTAssertEqual(InlineDiffParser.hunkText(forRowID: 7, in: patch), expectedSecondHunk)
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: -1, in: patch))
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: 8, in: patch))
+    }
+
+    func testHunkTextReturnsNilWhenPatchHasNoHunks() {
+        let renamePatch = [
+            "diff --git a/旧名.txt b/新名.txt",
+            "similarity index 100%",
+            "rename from 旧名.txt",
+            "rename to 新名.txt",
+        ].joined(separator: "\n")
+
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: 0, in: renamePatch))
+        XCTAssertNil(InlineDiffParser.hunkText(forRowID: 0, in: ""))
+    }
+
+    func testCommitAuthorLineAndTooltipFormatFullMetadata() {
+        let hash = String(repeating: "a", count: 40)
+        let commitWithEmail = GitCommit(
+            hash: hash,
+            authorName: "Dimon",
+            authorEmail: "dimon@folbi.app",
+            authorDate: Date(timeIntervalSince1970: 1_700_000_000),
+            subject: "优化历史视图差异栏滚动性能并修复超长主题截断问题"
+        )
+        let commitWithoutEmail = GitCommit(
+            hash: hash,
+            authorName: "Dimon",
+            authorEmail: "",
+            authorDate: Date(timeIntervalSince1970: 1_700_000_000),
+            subject: "无邮箱提交"
+        )
+
+        XCTAssertEqual(GitHistoryView.commitAuthorLine(for: commitWithEmail), "Dimon <dimon@folbi.app>")
+        XCTAssertEqual(
+            GitHistoryView.commitTooltip(for: commitWithEmail),
+            "优化历史视图差异栏滚动性能并修复超长主题截断问题\nDimon <dimon@folbi.app>\n\(hash)"
+        )
+        XCTAssertEqual(GitHistoryView.commitAuthorLine(for: commitWithoutEmail), "Dimon")
+        XCTAssertEqual(
+            GitHistoryView.commitTooltip(for: commitWithoutEmail),
+            "无邮箱提交\nDimon\n\(hash)"
+        )
+    }
+
     private func patchText(_ lines: [String]) -> String {
         lines.joined(separator: "\n") + "\n"
     }
