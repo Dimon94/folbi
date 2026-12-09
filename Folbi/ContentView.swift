@@ -30,7 +30,7 @@ struct ContentView: View {
         self.focusWindow = focusWindow
     }
 
-    @State private var detailMode = DetailViewModeState()
+    @State private var detailMode: DetailViewMode = .content
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
 
@@ -40,6 +40,36 @@ struct ContentView: View {
 
     private var isShowingHistory: Bool {
         detailMode.isShowingHistory
+    }
+
+    private var availableSegments: [DetailViewSegment] {
+        DetailViewSegment.available(
+            content: model.currentContent,
+            hasGitHistory: model.gitHistory != nil
+        )
+    }
+
+    private var detailSegmentBinding: Binding<DetailViewSegment> {
+        Binding(
+            get: {
+                detailMode.activeSegment(
+                    content: model.currentContent,
+                    hasGitHistory: model.gitHistory != nil
+                )
+            },
+            set: { segment in
+                detailMode.select(
+                    segment: segment,
+                    content: model.currentContent,
+                    gitHistory: model.gitHistory,
+                    resignFirstResponder: { resignEditorFocus() }
+                )
+            }
+        )
+    }
+
+    private var modeSwitcherHelpText: String {
+        availableSegments.contains(.markdownPreview) ? "切换视图模式（预览：⌘⇧V）" : "切换视图模式"
     }
 
     private var surfaceTheme: SurfaceTheme {
@@ -58,7 +88,7 @@ struct ContentView: View {
                 } else {
                     VStack(spacing: 0) {
                         FolderTreeView(model: model) {
-                            detailMode.exitHistory()
+                            detailMode = .content
                         }
                             .accessibilityLabel("文件树")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -175,65 +205,56 @@ struct ContentView: View {
                 .help("打开、添加或切换最近文件夹")
             }
 
-            if !isShowingHistory {
-                if model.documentURL != nil {
-                    ToolbarItem(placement: .automatic) {
-                        Button {
-                            Task {
-                                _ = await model.save()
-                            }
-                        } label: {
-                            Label("保存", systemImage: "square.and.arrow.down")
-                        }
-                        .disabled(!model.canSave)
-                        .help("保存当前文件（⌘S）")
-                    }
-
-                    if !appearanceMode.usesBrandSkin {
-                        ToolbarItem(placement: .automatic) {
-                            Picker("主题", selection: $model.selectedTheme) {
-                                ForEach(EditorThemeName.allCases) { theme in
-                                    Text(theme.rawValue).tag(theme)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .help("编辑器主题")
-                        }
-                    }
-                }
-
-                if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
-                    ToolbarItem(placement: .automatic) {
-                        Button {
-                            togglePreview()
-                        } label: {
-                            Label(isPreviewing ? "编辑" : "预览",
-                                  systemImage: isPreviewing ? "pencil" : "eye")
-                        }
-                        .help("切换预览（⌘⇧V）")
-                    }
-                }
-            }
-
-            if isShowingHistory || model.gitHistory != nil {
+            if model.documentURL != nil && detailMode.showsDocumentToolbarItems {
                 ToolbarItem(placement: .automatic) {
                     Button {
-                        toggleHistory()
+                        Task {
+                            _ = await model.save()
+                        }
                     } label: {
-                        Label(isShowingHistory ? "退出历史" : "历史",
-                              systemImage: isShowingHistory ? "arrow.uturn.backward" : "clock")
+                        Label("保存", systemImage: "square.and.arrow.down")
                     }
-                    // spec #42 §1 裁定入口不配快捷键；help 不再暗示不存在的 ⌘⇧H。
-                    .help(isShowingHistory ? "退出历史视图" : "切换到历史视图")
-                    .accessibilityAddTraits(isShowingHistory ? [.isSelected] : [])
+                    .disabled(!model.canSave)
+                    .help("保存当前文件（⌘S）")
+                }
+
+                if !appearanceMode.usesBrandSkin {
+                    ToolbarItem(placement: .automatic) {
+                        Picker("主题", selection: $model.selectedTheme) {
+                            ForEach(EditorThemeName.allCases) { theme in
+                                Text(theme.rawValue).tag(theme)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .help("编辑器主题")
+                    }
+                }
+            }
+
+            if availableSegments.count > 1 {
+                ToolbarItem(placement: .automatic) {
+                    Picker("视图模式", selection: detailSegmentBinding) {
+                        ForEach(availableSegments) { segment in
+                            Text(segment.title(documentURL: model.documentURL))
+                                .tag(segment)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel("视图模式")
+                    .help(modeSwitcherHelpText)
                 }
             }
         }
-        .onChange(of: model.currentContent) { content in
-            detailMode.handleContentChange(content)
+        .onChange(of: model.currentContent) { _ in
+            detailMode = .content
         }
         .onChange(of: model.gitHistory.map { ObjectIdentifier($0) }) { _ in
-            detailMode.handleGitHistoryChange(model.gitHistory)
+            if case .gitHistory(let currentHistory) = detailMode,
+               model.gitHistory.map(ObjectIdentifier.init) != ObjectIdentifier(currentHistory) {
+                detailMode = .content
+            }
         }
         .onAppear {
             Task {
@@ -241,7 +262,10 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .toggleMarkdownPreview)) { _ in
-            togglePreview()
+            detailMode.toggleMarkdownPreview(
+                content: model.currentContent,
+                resignFirstResponder: { resignEditorFocus() }
+            )
         }
         .onReceive(historyToggle) { _ in
             toggleHistory()
@@ -258,22 +282,17 @@ struct ContentView: View {
         Self.resignEditorFocus(in: focusWindow())
     }
 
-    /// 编辑/预览双向切换：工具栏按钮与 View 菜单通知共用同一入口。
-    @MainActor
-    private func togglePreview() {
-        if detailMode.togglePreview(documentURL: model.documentURL) {
-            // 编辑器保持挂载但不可见，先交出键盘焦点，避免按键落入不可见编辑器。
-            resignEditorFocus()
-        }
-    }
-
-    /// 编辑/历史双向切换：工具栏按钮。
     @MainActor
     private func toggleHistory() {
-        if let gitHistory = detailMode.toggleHistory(gitHistory: model.gitHistory) {
-            // 进入历史视图时刷新一次：重置浏览状态并拉取第一页。
-            resignEditorFocus()
-            gitHistory.enterHistory()
+        if detailMode.isShowingHistory {
+            detailMode = .content
+        } else {
+            detailMode.select(
+                segment: .gitHistory,
+                content: model.currentContent,
+                gitHistory: model.gitHistory,
+                resignFirstResponder: { resignEditorFocus() }
+            )
         }
     }
 }
