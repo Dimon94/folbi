@@ -116,7 +116,9 @@ struct ContentView: View {
             if model.documentURL != nil {
                 ToolbarItem(placement: .automatic) {
                     Button {
-                        _ = model.save()
+                        Task {
+                            _ = await model.save()
+                        }
                     } label: {
                         Label("保存", systemImage: "square.and.arrow.down")
                     }
@@ -173,7 +175,9 @@ struct ContentView: View {
             historyModel = nil
         }
         .onAppear {
-            model.restoreRootFoldersAtLaunch()
+            Task {
+                await model.restoreRootFoldersAtLaunch()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .toggleMarkdownPreview)) { _ in
             togglePreview()

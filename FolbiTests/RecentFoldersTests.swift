@@ -114,7 +114,7 @@ final class RecentFoldersStoreTests: XCTestCase {
 
 @MainActor
 final class WorkspaceModelRecentFoldersTests: XCTestCase {
-    func testSuccessfulOpenRecordsFolderButFailedOpenDoesNot() throws {
+    func testSuccessfulOpenRecordsFolderButFailedOpenDoesNot() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("file.txt")
@@ -122,14 +122,16 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         let store = makeStore()
         let model = WorkspaceModel(recentFoldersStore: store)
 
-        XCTAssertTrue(model.openRootFolder(root, presentsError: false))
-        XCTAssertFalse(model.openRootFolder(file, presentsError: false))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedFile = await model.openRootFolder(file, presentsError: false)
+        XCTAssertFalse(openedFile)
 
         XCTAssertEqual(model.recentFolders.paths, [root.standardizedFileURL.resolvingSymlinksInPath().path])
         XCTAssertEqual(store.load(), model.recentFolders)
     }
 
-    func testOpenRecentFolderWithValidPathOpensFolderAndMovesItToFront() throws {
+    func testOpenRecentFolderWithValidPathOpensFolderAndMovesItToFront() async throws {
         let first = try makeTemporaryDirectory()
         let second = try makeTemporaryDirectory()
         defer {
@@ -138,13 +140,13 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         }
         let model = makeModel(paths: [first.path, second.path])
 
-        model.openRecentFolder(at: second.path, presentsError: false)
+        await model.openRecentFolder(at: second.path, presentsError: false)
 
         XCTAssertEqual(model.roots.map(\.url), [second.standardizedFileURL])
         XCTAssertEqual(model.recentFolders.paths.first, second.standardizedFileURL.resolvingSymlinksInPath().path)
     }
 
-    func testOpenRecentFolderWithInvalidPathRemovesEntryAndKeepsWorkspace() throws {
+    func testOpenRecentFolderWithInvalidPathRemovesEntryAndKeepsWorkspace() async throws {
         let current = try makeTemporaryDirectory()
         let surviving = try makeTemporaryDirectory()
         defer {
@@ -157,10 +159,11 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         try Data().write(to: regularFile)
         let store = makeStore(paths: [missing.path, regularFile.path, surviving.path])
         let model = WorkspaceModel(recentFoldersStore: store)
-        XCTAssertTrue(model.openRootFolder(current, presentsError: false))
+        let openedCurrent = await model.openRootFolder(current, presentsError: false)
+        XCTAssertTrue(openedCurrent)
 
-        model.openRecentFolder(at: missing.path, presentsError: false)
-        model.openRecentFolder(at: regularFile.path, presentsError: false)
+        await model.openRecentFolder(at: missing.path, presentsError: false)
+        await model.openRecentFolder(at: regularFile.path, presentsError: false)
 
         XCTAssertEqual(model.roots.map(\.url), [current.standardizedFileURL])
         XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [current.path, surviving.path]).paths)
@@ -179,7 +182,7 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         XCTAssertEqual(store.load(), RecentFolderList())
     }
 
-    func testLaunchRestorationPrefersStoredRootWithoutReorderingRecentFolders() throws {
+    func testLaunchRestorationPrefersStoredRootWithoutReorderingRecentFolders() async throws {
         let first = try makeTemporaryDirectory()
         let second = try makeTemporaryDirectory()
         defer {
@@ -190,35 +193,35 @@ final class WorkspaceModelRecentFoldersTests: XCTestCase {
         store.saveRootFolderPaths([second.path])
         let model = WorkspaceModel(recentFoldersStore: store)
 
-        model.restoreRootFoldersAtLaunch()
+        await model.restoreRootFoldersAtLaunch()
 
         XCTAssertEqual(model.roots.map(\.url), [second.standardizedFileURL])
         XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [first.path, second.path]).paths)
     }
 
-    func testLaunchRestorationRemovesInvalidFirstFolderWithoutTryingSecond() throws {
+    func testLaunchRestorationRemovesInvalidFirstFolderWithoutTryingSecond() async throws {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let validSecond = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: validSecond) }
         let store = makeStore(paths: [missing.path, validSecond.path])
         let model = WorkspaceModel(recentFoldersStore: store)
 
-        model.restoreRootFoldersAtLaunch()
-        model.restoreRootFoldersAtLaunch()
+        await model.restoreRootFoldersAtLaunch()
+        await model.restoreRootFoldersAtLaunch()
 
         XCTAssertTrue(model.roots.isEmpty)
         XCTAssertEqual(model.recentFolders.paths, RecentFolderList(paths: [validSecond.path]).paths)
         XCTAssertEqual(store.load(), model.recentFolders)
     }
 
-    func testLaunchRestorationWithStoredEmptySetDoesNotReopenRecentFolder() throws {
+    func testLaunchRestorationWithStoredEmptySetDoesNotReopenRecentFolder() async throws {
         let folder = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = makeStore(paths: [folder.path])
         store.saveRootFolderPaths([])
         let model = WorkspaceModel(recentFoldersStore: store)
 
-        model.restoreRootFoldersAtLaunch()
+        await model.restoreRootFoldersAtLaunch()
 
         XCTAssertTrue(model.roots.isEmpty)
         XCTAssertEqual(store.loadRootFolderPaths(), [])

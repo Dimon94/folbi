@@ -4,14 +4,16 @@ import XCTest
 
 @MainActor
 final class MultiRootScenarioTests: XCTestCase {
-    func testS1AddsRootWithoutInterruptingEditing() throws {
+    func testS1AddsRootWithoutInterruptingEditing() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
         let document = try fixture.file("a.md", in: a)
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
-        XCTAssertTrue(model.openFile(at: document))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
+        let openedDoc = await model.openFile(at: document)
+        XCTAssertTrue(openedDoc)
         model.text = "尚未保存"
         XCTAssertTrue(model.isDirty)
 
@@ -27,25 +29,27 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTAssertEqual(model.recentFolders.paths.first, b.path)
     }
 
-    func testS1RestoresBothRootsAfterRelaunch() throws {
+    func testS1RestoresBothRootsAfterRelaunch() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
         XCTAssertTrue(model.addRootFolder(b, presentsError: false))
         let restored = fixture.makeModel()
-        restored.restoreRootFoldersAtLaunch()
+        await restored.restoreRootFoldersAtLaunch()
         XCTAssertEqual(restored.roots.map(\.url), [a, b])
     }
 
-    func testS2RejectsOverlapAndSelectsExistingRootOnDuplicate() throws {
+    func testS2RejectsOverlapAndSelectsExistingRootOnDuplicate() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let subfolder = try fixture.folder("A/sub")
         let file = try fixture.file("file.txt", in: a)
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
         let recentBefore = model.recentFolders
         model.treeSelectionURL = subfolder
 
@@ -59,52 +63,58 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTAssertEqual(model.recentFolders, recentBefore)
     }
 
-    func testS3OpenReplacesRootSetAndRestoresReplacement() throws {
+    func testS3OpenReplacesRootSetAndRestoresReplacement() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
         let c = try fixture.folder("C")
         let document = try fixture.file("a.md", in: a)
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
         XCTAssertTrue(model.addRootFolder(b, presentsError: false), "S3：应能通过添加入口建立 [A, B]")
-        XCTAssertTrue(model.openFile(at: document))
+        let openedDoc = await model.openFile(at: document)
+        XCTAssertTrue(openedDoc)
 
-        XCTAssertTrue(model.openRootFolder(c, presentsError: false))
+        let openedC = await model.openRootFolder(c, presentsError: false)
+        XCTAssertTrue(openedC)
         XCTAssertEqual(model.roots.map(\.url), [c])
         XCTAssertNil(model.documentURL)
         XCTAssertEqual(model.recentFolders.paths.first, c.path)
         let restored = fixture.makeModel()
-        restored.restoreRootFoldersAtLaunch()
+        await restored.restoreRootFoldersAtLaunch()
         XCTAssertEqual(restored.roots.map(\.url), [c])
         XCTAssertEqual(fixture.store.loadRootFolderPaths(), [c.path], "S3：替换后应持久化 [C]")
     }
 
-    func testS4RemovesRootsWithoutDeletingFiles() throws {
+    func testS4RemovesRootsWithoutDeletingFiles() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
         let document = try fixture.file("a.md", in: a)
         let bFile = try fixture.file("b.txt", in: b)
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
         model.addRootFolder(b, presentsError: false)
-        XCTAssertTrue(model.openFile(at: document))
+        let openedDoc = await model.openFile(at: document)
+        XCTAssertTrue(openedDoc)
 
-        guard model.removeRootFolder(b) else {
+        guard await model.removeRootFolder(b) else {
             return XCTFail("S4：应能从侧边栏移除根文件夹 B")
         }
         XCTAssertEqual(model.roots.map(\.url), [a])
         XCTAssertEqual(model.documentURL, document)
         XCTAssertTrue(FileManager.default.fileExists(atPath: bFile.path))
 
-        XCTAssertTrue(model.removeRootFolder(a))
+        let removedA = await model.removeRootFolder(a)
+        XCTAssertTrue(removedA)
         XCTAssertTrue(model.roots.isEmpty)
         XCTAssertNil(model.documentURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: document.path))
     }
 
-    func testS6RestorationDropsMissingRootsAndWritesBackSurvivors() throws {
+    func testS6RestorationDropsMissingRootsAndWritesBackSurvivors() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
@@ -112,40 +122,41 @@ final class MultiRootScenarioTests: XCTestCase {
         fixture.store.saveRootFolderPaths([a.path, missing.path, b.path])
         let model = fixture.makeModel()
 
-        model.restoreRootFoldersAtLaunch()
+        await model.restoreRootFoldersAtLaunch()
 
         XCTAssertEqual(model.roots.map(\.url), [a, b], "S6：恢复时保留有效根及其顺序")
         XCTAssertEqual(fixture.store.loadRootFolderPaths(), [a.path, b.path])
 
         fixture.store.saveRootFolderPaths([missing.path])
         let allMissing = fixture.makeModel()
-        allMissing.restoreRootFoldersAtLaunch()
+        await allMissing.restoreRootFoldersAtLaunch()
 
         XCTAssertTrue(allMissing.roots.isEmpty)
         XCTAssertEqual(fixture.store.loadRootFolderPaths(), [], "S6：全部失效时持久化空组")
     }
 
-    func testS7UpgradesRecentFolderToStoredRootSet() throws {
+    func testS7UpgradesRecentFolderToStoredRootSet() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         fixture.store.save(RecentFolderList(paths: [a.path]))
         XCTAssertNil(fixture.store.loadRootFolderPaths())
         let model = fixture.makeModel()
 
-        model.restoreRootFoldersAtLaunch()
+        await model.restoreRootFoldersAtLaunch()
 
         XCTAssertEqual(model.roots.map(\.url), [a])
         XCTAssertEqual(fixture.store.loadRootFolderPaths(), [a.path], "S7：升级恢复后应持久化 [A]")
     }
 
-    func testS8ResolvesOwningRootAndCopiesItsRelativePath() throws {
+    func testS8ResolvesOwningRootAndCopiesItsRelativePath() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
         let docs = try fixture.folder("B/docs")
         let document = try fixture.file("x.md", in: docs)
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
         model.addRootFolder(b, presentsError: false)
 
         guard let owningRoot = model.root(containing: document) else {
@@ -180,7 +191,8 @@ final class MultiRootScenarioTests: XCTestCase {
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
         let coordinator = FolderTreeView.Coordinator(model: model)
         let outline = NSOutlineView()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("File"))
@@ -225,7 +237,8 @@ final class MultiRootScenarioTests: XCTestCase {
         let oldFile = try fixture.file("old.txt", in: folder)
         _ = try fixture.file("new.txt", in: replacement)
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(root, presentsError: false))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
         let rootNode = try XCTUnwrap(model.roots.first)
         let expandedNode = try XCTUnwrap(try rootNode.loadChildren().first)
         XCTAssertEqual(try expandedNode.loadChildren().map(\.url), [oldFile])
@@ -244,12 +257,13 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTFail("同名目录被替换后，已展开的子树应显示新文件")
     }
 
-    func testS11OutlineDataSourceListsEveryRoot() throws {
+    func testS11OutlineDataSourceListsEveryRoot() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
         XCTAssertTrue(model.addRootFolder(b, presentsError: false))
         let coordinator = FolderTreeView.Coordinator(model: model)
         let outline = NSOutlineView()
@@ -263,13 +277,14 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTAssertEqual(nodes.map(\.url), [a, b])
     }
 
-    func testS11RootOnlyRemoveMenu() throws {
+    func testS11RootOnlyRemoveMenu() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
         let child = try fixture.file("b.txt", in: b)
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
         XCTAssertTrue(model.addRootFolder(b, presentsError: false))
         let coordinator = FolderTreeView.Coordinator(model: model)
         let outline = NSOutlineView()
@@ -284,12 +299,13 @@ final class MultiRootScenarioTests: XCTestCase {
         XCTAssertNil(coordinator.contextMenu(for: childNode).item(withTitle: "从侧边栏移除"))
     }
 
-    func testNewItemInDeletedRootReportsMissingFolder() throws {
+    func testNewItemInDeletedRootReportsMissingFolder() async throws {
         let fixture = try makeFixture()
         let a = try fixture.folder("A")
         let b = try fixture.folder("B")
         let model = fixture.makeModel()
-        XCTAssertTrue(model.openRootFolder(a, presentsError: false))
+        let openedA = await model.openRootFolder(a, presentsError: false)
+        XCTAssertTrue(openedA)
         XCTAssertTrue(model.addRootFolder(b, presentsError: false))
         try FileManager.default.removeItem(at: b)
 

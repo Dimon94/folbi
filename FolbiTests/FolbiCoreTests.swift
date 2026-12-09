@@ -46,10 +46,12 @@ final class FolbiCoreTests: XCTestCase {
         let file = root.appendingPathComponent("notes.md")
         try "# Original\n".write(to: file, atomically: true, encoding: .utf8)
         let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
-        XCTAssertTrue(model.openRootFolder(root, presentsError: false))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
         let node = try XCTUnwrap(model.roots.first)
         XCTAssertEqual(try node.loadChildren().map(\.url), [file])
-        XCTAssertTrue(model.openDocument(at: file))
+        let openedDoc = await model.openDocument(at: file)
+        XCTAssertTrue(openedDoc)
         let treeRevision = model.treeRevision
 
         let reloaded = expectation(description: "监听器重新载入外部修改")
@@ -71,7 +73,8 @@ final class FolbiCoreTests: XCTestCase {
         let file = root.appendingPathComponent("notes.md")
         try "# Original\n".write(to: file, atomically: true, encoding: .utf8)
         let model = WorkspaceModel()
-        XCTAssertTrue(model.openDocument(at: file))
+        let opened = await model.openDocument(at: file)
+        XCTAssertTrue(opened)
 
         let conflict = expectation(description: "自动保存发现外部修改")
         let observation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
@@ -96,7 +99,8 @@ final class FolbiCoreTests: XCTestCase {
         try original.write(to: file, atomically: true, encoding: .utf8)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
-        XCTAssertTrue(model.openDocument(at: file))
+        let opened = await model.openDocument(at: file)
+        XCTAssertTrue(opened)
 
         let window = NSWindow(contentViewController: NSHostingController(rootView: ContentView(model: model)))
         defer { window.orderOut(nil) }
@@ -121,6 +125,182 @@ final class FolbiCoreTests: XCTestCase {
             (try? String(contentsOf: file, encoding: .utf8)) == "# 笔记\n你"
         }, object: nil)
         await fulfillment(of: [committedWrite], timeout: 2)
+    }
+
+    @MainActor
+    func testRapidDocumentSwitchingCancelsStaleLoad() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileA = root.appendingPathComponent("a.md")
+        let fileB = root.appendingPathComponent("b.md")
+        try "content A".write(to: fileA, atomically: true, encoding: .utf8)
+        try "content B".write(to: fileB, atomically: true, encoding: .utf8)
+        let model = WorkspaceModel(documentIODelay: .milliseconds(80))
+
+        let firstOpen = Task { await model.openDocument(at: fileA) }
+        try await Task.sleep(for: .milliseconds(15))
+        let secondOpened = await model.openDocument(at: fileB)
+        let firstOpened = await firstOpen.value
+
+        XCTAssertFalse(firstOpened)
+        XCTAssertTrue(secondOpened)
+        XCTAssertEqual(model.documentURL, fileB.standardizedFileURL)
+        XCTAssertEqual(model.text, "content B")
+    }
+
+    @MainActor
+    func testEditsDuringInFlightWriteRemainDirtyAndTriggerFollowUpAutosave() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("notes.md")
+        try "initial".write(to: file, atomically: true, encoding: .utf8)
+        let model = WorkspaceModel(documentIODelay: .milliseconds(100))
+        let opened = await model.openDocument(at: file)
+        XCTAssertTrue(opened)
+
+        model.text = "v1"
+        let saveTask = Task { await model.save() }
+        try await Task.sleep(for: .milliseconds(20))
+        model.text = "v2"
+        let saved = await saveTask.value
+
+        XCTAssertTrue(saved)
+        XCTAssertEqual(model.text, "v2")
+        XCTAssertTrue(model.isDirty)
+
+        let flushed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !model.isDirty && (try? String(contentsOf: file, encoding: .utf8)) == "v2"
+        }, object: nil)
+        await fulfillment(of: [flushed], timeout: 3)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "v2")
+    }
+
+    @MainActor
+    func testExternalConflictDuringAutosavePreservesDiskAndLocalEdits() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("notes.md")
+        try "initial".write(to: file, atomically: true, encoding: .utf8)
+        let model = WorkspaceModel(documentIODelay: .milliseconds(80))
+        let opened = await model.openDocument(at: file)
+        XCTAssertTrue(opened)
+
+        let conflict = expectation(description: "自动保存写入前检测到外部冲突")
+        let observation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
+            if hasConflict { conflict.fulfill() }
+        }
+        model.text = "local edit"
+        try await Task.sleep(for: .milliseconds(620))
+        try "external edit".write(to: file, atomically: true, encoding: .utf8)
+
+        await fulfillment(of: [conflict], timeout: 2)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "external edit")
+        XCTAssertEqual(model.text, "local edit")
+        XCTAssertTrue(model.isDirty)
+        withExtendedLifetime(observation) {}
+    }
+
+    @MainActor
+    func testApplicationShouldTerminateFlushesPendingSaveWithTerminateLater() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("notes.md")
+        try "initial".write(to: file, atomically: true, encoding: .utf8)
+        let model = WorkspaceModel(documentIODelay: .milliseconds(40))
+        let opened = await model.openDocument(at: file)
+        XCTAssertTrue(opened)
+
+        let delegate = AppDelegate()
+        let cleanReply = delegate.handleTermination(for: model) { _ in
+            XCTFail("clean document should terminate immediately")
+        }
+        XCTAssertEqual(cleanReply, .terminateNow)
+
+        model.text = "pending quit save"
+        let terminated = expectation(description: "退出前异步写盘完成")
+        @MainActor
+        final class TerminationReplyBox {
+            var value: Bool?
+        }
+        let receivedReply = TerminationReplyBox()
+        let dirtyReply = delegate.handleTermination(for: model) { shouldTerminate in
+            receivedReply.value = shouldTerminate
+            terminated.fulfill()
+        }
+        XCTAssertEqual(dirtyReply, .terminateLater)
+        await fulfillment(of: [terminated], timeout: 2)
+        XCTAssertEqual(receivedReply.value, true)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "pending quit save")
+    }
+
+    @MainActor
+    func testMainThreadBlockingBenchmarkFor5MiBDocument() async throws {
+        let root = try makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.Benchmark.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let payload = String(repeating: "a", count: DocumentIO.maximumDocumentBytes - 16)
+        let updatedPayload = String(repeating: "b", count: DocumentIO.maximumDocumentBytes - 16)
+        let file = root.appendingPathComponent("large.txt")
+        try payload.write(to: file, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+
+        let openDispatch = measureMainThreadDispatchWhilePumpingRunLoop {
+            let opened = await model.openDocument(at: file)
+            XCTAssertTrue(opened)
+        }
+        XCTAssertEqual(model.text.utf8.count, payload.utf8.count)
+        XCTAssertLessThan(openDispatch, .milliseconds(50))
+
+        model.text = updatedPayload
+        let saveDispatch = measureMainThreadDispatchWhilePumpingRunLoop {
+            let canAbandon = await model.confirmCanAbandonCurrentDocument()
+            XCTAssertTrue(canAbandon)
+        }
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(try Data(contentsOf: file).count, updatedPayload.utf8.count)
+        XCTAssertLessThan(saveDispatch, .milliseconds(50))
+
+        let reloaded = expectation(description: "5 MiB 外部修改异步重载")
+        let observation = model.$text.dropFirst().sink { text in
+            if text.first == "a" && text.utf8.count == payload.utf8.count {
+                reloaded.fulfill()
+            }
+        }
+        try payload.write(to: file, atomically: false, encoding: .utf8)
+        await fulfillment(of: [reloaded], timeout: 5)
+        XCTAssertEqual(model.text.utf8.count, payload.utf8.count)
+        withExtendedLifetime(observation) {}
+    }
+
+    @MainActor
+    private func measureMainThreadDispatchWhilePumpingRunLoop(
+        operation: @escaping @MainActor () async -> Void
+    ) -> Duration {
+        @MainActor
+        final class CompletionState {
+            var finished = false
+        }
+        let clock = ContinuousClock()
+        let state = CompletionState()
+        let start = clock.now
+        Task { @MainActor in
+            await operation()
+            state.finished = true
+        }
+        let dispatchDuration = start.duration(to: clock.now)
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while !state.finished, clock.now < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002))
+        }
+        XCTAssertTrue(state.finished)
+        return dispatchDuration
     }
 
     @MainActor
