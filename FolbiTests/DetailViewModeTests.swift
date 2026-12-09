@@ -93,7 +93,7 @@ final class DetailViewModeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: repository) }
         try GitTestSupport.commitText("# Hello\n", path: "README.md", subject: "initial", in: repository)
 
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
+        let history = try XCTUnwrap(GitHistoryModel(repositoryURL: repository))
         let content: WorkspaceContent = .document(markdownURL)
         var mode: DetailViewMode = .content
         var resignCount = 0
@@ -170,7 +170,7 @@ final class DetailViewModeTests: XCTestCase {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try GitTestSupport.commitText("# Hello\n", path: "README.md", subject: "initial", in: repository)
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
+        let history = try XCTUnwrap(GitHistoryModel(repositoryURL: repository))
 
         let markdownContent: WorkspaceContent = .document(markdownURL)
         var mode: DetailViewMode = .content
@@ -200,7 +200,7 @@ final class DetailViewModeTests: XCTestCase {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try GitTestSupport.commitText("a\n", path: "a.txt", subject: "initial", in: repository)
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
+        let history = try XCTUnwrap(GitHistoryModel(repositoryURL: repository))
 
         let previewMode: DetailViewMode = .markdownPreview(markdownURL)
         XCTAssertEqual(previewMode.activeSegment(content: .document(swiftURL), hasGitHistory: true), .content)

@@ -36,7 +36,7 @@ final class GitHistoryModelTests: XCTestCase {
         try GitTestSupport.commitText("two\n", path: "note.txt", subject: "second", in: repository)
         try GitTestSupport.commitText("three\n", path: "note.txt", subject: "third", in: repository)
 
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 2))
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 2))
         history.enterHistory()
         await history.waitForPendingTasks()
         XCTAssertEqual(history.commits.map(\.subject), ["third", "second"])
@@ -76,7 +76,7 @@ final class GitHistoryModelTests: XCTestCase {
         try GitTestSupport.runGit(["mv", "old.txt", "renamed.txt"], in: repository)
         try GitTestSupport.commitAll(subject: "changed", in: repository)
 
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository))
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
         history.enterHistory()
         await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "root", in: history.commits))
@@ -132,7 +132,7 @@ final class GitHistoryModelTests: XCTestCase {
         try GitTestSupport.commitText("main\n", path: "main.txt", subject: "main", in: repository)
         try GitTestSupport.runGit(["merge", "-q", "--no-ff", "side", "-m", "merge"], in: repository)
 
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
         await history.waitForPendingTasks()
 
@@ -190,7 +190,7 @@ final class GitHistoryModelTests: XCTestCase {
         try GitTestSupport.commitAll(subject: "probe", in: repository)
         let probeHash = try GitTestSupport.gitOutput(["rev-parse", "HEAD"], in: repository)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let overhead = try reader.patch(of: probeHash, path: "a.txt", in: repository).text.utf8.count - probeData.count
+        let overhead = try await reader.patch(of: probeHash, path: "a.txt", in: repository).text.utf8.count - probeData.count
 
         var exactData = Data(repeating: 0x61, count: limit - overhead - 1)
         exactData.append(0x0A)
@@ -206,7 +206,7 @@ final class GitHistoryModelTests: XCTestCase {
         try oversizedInvalidUTF8.write(to: repository.appendingPathComponent("invalid.txt"))
         try GitTestSupport.commitAll(subject: "invalid", in: repository)
 
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
         await history.waitForPendingTasks()
 
@@ -238,7 +238,7 @@ final class GitHistoryModelTests: XCTestCase {
         let misleadingText = "Binary files a/fake and b/fake\na/fake and b/fake differ\n"
         try GitTestSupport.commitText(misleadingText, path: "text.txt", subject: "text", in: repository)
 
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
         await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "text", in: history.commits))
@@ -264,7 +264,7 @@ final class GitHistoryModelTests: XCTestCase {
         try payload.write(to: repository.appendingPathComponent("sixteen-mib.txt"))
         try GitTestSupport.commitAll(subject: "sixteen-mib", in: repository)
 
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
         await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "sixteen-mib", in: history.commits))
@@ -288,7 +288,7 @@ final class GitHistoryModelTests: XCTestCase {
         try payload.write(to: repository.appendingPathComponent("nine-hundred-kib.txt"))
         try GitTestSupport.commitAll(subject: "nine-hundred-kib", in: repository)
 
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
         history.enterHistory()
         await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "nine-hundred-kib", in: history.commits))
@@ -303,67 +303,67 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertFalse(text.isEmpty)
     }
 
-    func testSubprocessExecutionRunsOffMainActorAndDiscardsStaleFileSelection() async throws {
+    func testActorExecutionRunsOffMainActorAndDiscardsStaleFileSelection() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try Data("first\n".utf8).write(to: repository.appendingPathComponent("first.txt"))
         try Data("second\n".utf8).write(to: repository.appendingPathComponent("second.txt"))
         try GitTestSupport.commitAll(subject: "root", in: repository)
 
-        let firstStarted = DispatchSemaphore(value: 0)
-        let releaseFirst = DispatchSemaphore(value: 0)
-        let lock = NSLock()
-        var ranOffMainThread: [Bool] = []
+        let gate = AsyncPatchGate()
 
-        let reader = GitRepositoryReader(boundedExecutor: { arguments, maxBytes, timeout in
-            let isPatch = arguments.contains("-p")
-            let isLog = arguments.contains("log")
-            let isNameStatus = arguments.contains("--name-status")
-            if isLog || isNameStatus || isPatch {
-                lock.lock()
-                ranOffMainThread.append(!Thread.isMainThread)
-                lock.unlock()
+        let reader = GitRepositoryReader(beforeOperation: { tag in
+            gate.recordOffMainThread(!Thread.isMainThread)
+            if tag == "patch:first.txt" {
+                try await gate.pauseFirstPatch()
             }
-            if isPatch && arguments.last == "first.txt" {
-                firstStarted.signal()
-                _ = releaseFirst.wait(timeout: .now() + 2)
-                return GitProcessResult(stdout: Data("stale first patch\n".utf8), exitCode: 0)
-            }
-            return try GitRepositoryReader.run(arguments, maxBytes: maxBytes, timeout: timeout)
         })
 
-        let history = try XCTUnwrap(GitHistoryModel(rootFolderURL: repository, reader: reader))
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, reader: reader))
         history.enterHistory()
         await history.waitForPendingTasks()
+        XCTAssertFalse(history.isLoadingCommits)
+
         history.selectCommit(try XCTUnwrap(history.commits.first))
         await history.waitForPendingTasks()
+        XCTAssertFalse(history.isLoadingChangedFiles)
 
         let firstFile = try XCTUnwrap(history.changedFiles.first { $0.path == "first.txt" })
         let secondFile = try XCTUnwrap(history.changedFiles.first { $0.path == "second.txt" })
 
         history.selectFile(firstFile)
-        let waitResult = await Task.detached {
-            firstStarted.wait(timeout: .now() + 2)
-        }.value
-        XCTAssertEqual(waitResult, .success)
+        await gate.waitUntilFirstPatchStarted()
+        XCTAssertTrue(history.isLoadingPatch)
 
         history.selectFile(secondFile)
+        gate.releaseFirstPatch()
         await history.waitForPendingTasks()
-        releaseFirst.signal()
-        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(history.isLoadingPatch)
 
         XCTAssertEqual(history.selectedFile, secondFile)
         guard case .content(let text) = history.patchResult else {
             return XCTFail("第二次选择的文件应返回正常 patch")
         }
         XCTAssertTrue(text.contains("second.txt"))
-        XCTAssertFalse(text.contains("stale first patch"))
+        XCTAssertFalse(text.contains("first.txt"))
 
-        lock.lock()
-        let offMainFlags = ranOffMainThread
-        lock.unlock()
+        let offMainFlags = gate.offMainThreadFlags()
         XCTAssertFalse(offMainFlags.isEmpty)
         XCTAssertTrue(offMainFlags.allSatisfy { $0 })
+    }
+
+    func testUnbornHeadRepositoryLoadsEmptyHistoryWithoutError() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+
+        XCTAssertEqual(history.commits, [])
+        XCTAssertNil(history.commitsError)
+        XCTAssertFalse(history.hasMoreCommits)
+        XCTAssertFalse(history.isLoadingCommits)
     }
 
     func testWorkspaceRefreshGitHistoryRunsOffMainActorAndDiscardsStaleRootSwitch() async throws {
@@ -374,23 +374,16 @@ final class GitHistoryModelTests: XCTestCase {
             try? FileManager.default.removeItem(at: repoB)
         }
 
-        let firstStarted = DispatchSemaphore(value: 0)
-        let releaseFirst = DispatchSemaphore(value: 0)
-        let lock = NSLock()
-        var ranOffMainThread: [Bool] = []
+        let gate = AsyncPatchGate()
         let repoAPath = repoA.resolvingSymlinksInPath().path
 
-        let reader = GitRepositoryReader(boundedExecutor: { arguments, maxBytes, timeout in
-            if arguments.contains("rev-parse") {
-                lock.lock()
-                ranOffMainThread.append(!Thread.isMainThread)
-                lock.unlock()
-                if arguments.contains(repoAPath) {
-                    firstStarted.signal()
-                    _ = releaseFirst.wait(timeout: .now() + 2)
+        let reader = GitRepositoryReader(beforeOperation: { tag in
+            if tag.hasPrefix("discover:") {
+                gate.recordOffMainThread(!Thread.isMainThread)
+                if tag.contains(repoAPath) {
+                    try await gate.pauseFirstPatch()
                 }
             }
-            return try GitRepositoryReader.run(arguments, maxBytes: maxBytes, timeout: timeout)
         })
 
         let suiteName = "GitHistoryModelTests.\(UUID().uuidString)"
@@ -402,15 +395,11 @@ final class GitHistoryModelTests: XCTestCase {
         )
 
         XCTAssertTrue(model.addRootFolder(repoA, presentsError: false))
-        let waitResult = await Task.detached {
-            firstStarted.wait(timeout: .now() + 2)
-        }.value
-        XCTAssertEqual(waitResult, .success)
+        await gate.waitUntilFirstPatchStarted()
 
         XCTAssertTrue(model.addRootFolder(repoB, presentsError: false))
+        gate.releaseFirstPatch()
         await model.waitForGitHistoryRefresh()
-        releaseFirst.signal()
-        try await Task.sleep(for: .milliseconds(50))
 
         XCTAssertEqual(
             model.gitHistory?.repositoryURL.resolvingSymlinksInPath(),
@@ -418,9 +407,7 @@ final class GitHistoryModelTests: XCTestCase {
         )
         XCTAssertEqual(model.treeSelectionURL, repoB.resolvingSymlinksInPath())
 
-        lock.lock()
-        let offMainFlags = ranOffMainThread
-        lock.unlock()
+        let offMainFlags = gate.offMainThreadFlags()
         XCTAssertFalse(offMainFlags.isEmpty)
         XCTAssertTrue(offMainFlags.allSatisfy { $0 })
     }
@@ -431,30 +418,20 @@ final class GitHistoryModelTests: XCTestCase {
         try GitTestSupport.commitText("one\n", path: "note.txt", subject: "first", in: repository)
         try GitTestSupport.commitText("two\n", path: "note.txt", subject: "second", in: repository)
 
-        let logStarted = DispatchSemaphore(value: 0)
-        let releaseLog = DispatchSemaphore(value: 0)
-        let filesStarted = DispatchSemaphore(value: 0)
-        let releaseFiles = DispatchSemaphore(value: 0)
-        let patchStarted = DispatchSemaphore(value: 0)
-        let releasePatch = DispatchSemaphore(value: 0)
-        let lock = NSLock()
-        var logInvocationCount = 0
+        let commitsGate = AsyncPatchGate()
+        let filesGate = AsyncPatchGate()
+        let patchGate = AsyncPatchGate()
+        let counter = AsyncInvocationCounter()
 
-        let reader = GitRepositoryReader(boundedExecutor: { arguments, maxBytes, timeout in
-            if arguments.contains("log") {
-                lock.lock()
-                logInvocationCount += 1
-                lock.unlock()
-                logStarted.signal()
-                _ = releaseLog.wait(timeout: .now() + 2)
-            } else if arguments.contains("--name-status") {
-                filesStarted.signal()
-                _ = releaseFiles.wait(timeout: .now() + 2)
-            } else if arguments.contains("-p") {
-                patchStarted.signal()
-                _ = releasePatch.wait(timeout: .now() + 2)
+        let reader = GitRepositoryReader(beforeOperation: { tag in
+            if tag == "commits" {
+                counter.increment()
+                try await commitsGate.pauseFirstPatch()
+            } else if tag == "changedFiles" {
+                try await filesGate.pauseFirstPatch()
+            } else if tag.hasPrefix("patch") {
+                try await patchGate.pauseFirstPatch()
             }
-            return try GitRepositoryReader.run(arguments, maxBytes: maxBytes, timeout: timeout)
         })
 
         let history = try XCTUnwrap(GitHistoryModel(repositoryURL: repository, pageSize: 1, reader: reader))
@@ -465,33 +442,26 @@ final class GitHistoryModelTests: XCTestCase {
         history.enterHistory()
         XCTAssertTrue(history.isLoadingCommits)
         history.loadNextPage()
-        let logWait = await Task.detached { logStarted.wait(timeout: .now() + 2) }.value
-        XCTAssertEqual(logWait, .success)
-        releaseLog.signal()
+        await commitsGate.waitUntilFirstPatchStarted()
+        commitsGate.releaseFirstPatch()
         await history.waitForPendingTasks()
         XCTAssertFalse(history.isLoadingCommits)
         XCTAssertEqual(history.commits.count, 1)
-
-        lock.lock()
-        let logCalls = logInvocationCount
-        lock.unlock()
-        XCTAssertEqual(logCalls, 1)
+        XCTAssertEqual(counter.value, 1)
 
         let commit = try XCTUnwrap(history.commits.first)
         history.selectCommit(commit)
         XCTAssertTrue(history.isLoadingChangedFiles)
-        let filesWait = await Task.detached { filesStarted.wait(timeout: .now() + 2) }.value
-        XCTAssertEqual(filesWait, .success)
-        releaseFiles.signal()
+        await filesGate.waitUntilFirstPatchStarted()
+        filesGate.releaseFirstPatch()
         await history.waitForPendingTasks()
         XCTAssertFalse(history.isLoadingChangedFiles)
         let file = try XCTUnwrap(history.changedFiles.first)
 
         history.selectFile(file)
         XCTAssertTrue(history.isLoadingPatch)
-        let patchWait = await Task.detached { patchStarted.wait(timeout: .now() + 2) }.value
-        XCTAssertEqual(patchWait, .success)
-        releasePatch.signal()
+        await patchGate.waitUntilFirstPatchStarted()
+        patchGate.releaseFirstPatch()
         await history.waitForPendingTasks()
         XCTAssertFalse(history.isLoadingPatch)
         if case .content = history.patchResult {
@@ -507,13 +477,11 @@ final class GitHistoryModelTests: XCTestCase {
         try Data("b\n".utf8).write(to: repository.appendingPathComponent("b.txt"))
         try GitTestSupport.commitAll(subject: "root", in: repository)
 
-        let lock = NSLock()
-        var shouldTimeoutPatch = false
-        let reader = GitRepositoryReader(boundedExecutor: { arguments, maxBytes, timeout in
-            if arguments.contains("-p"), arguments.last == "b.txt", lock.withLock({ shouldTimeoutPatch }) {
-                return GitProcessResult(stdout: Data(), exitCode: 15, isTruncated: false, timedOut: true)
+        let toggle = AsyncTimeoutToggle()
+        let reader = GitRepositoryReader(beforeOperation: { tag in
+            if tag == "patch:b.txt", toggle.isEnabled {
+                throw GitError.timedOut
             }
-            return try GitRepositoryReader.run(arguments, maxBytes: maxBytes, timeout: timeout)
         })
 
         let history = try XCTUnwrap(GitHistoryModel(repositoryURL: repository, reader: reader))
@@ -531,13 +499,13 @@ final class GitHistoryModelTests: XCTestCase {
             return XCTFail("a.txt 应加载成功")
         }
 
-        lock.withLock { shouldTimeoutPatch = true }
+        toggle.setEnabled(true)
         history.selectFile(fileB)
         await history.waitForPendingTasks()
         XCTAssertEqual(history.patchResult, .failure(.timedOut, retainedContent: retainedText))
         XCTAssertFalse(history.isLoadingPatch)
 
-        lock.withLock { shouldTimeoutPatch = false }
+        toggle.setEnabled(false)
         history.retryPatch()
         await history.waitForPendingTasks()
         guard case .content(let recoveredText) = history.patchResult else {
@@ -548,5 +516,109 @@ final class GitHistoryModelTests: XCTestCase {
 
     private func commit(subject: String, in commits: [GitCommit]) throws -> GitCommit {
         try XCTUnwrap(commits.first { $0.subject == subject })
+    }
+}
+
+private final class AsyncPatchGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flags: [Bool] = []
+    private var started = false
+    private var released = false
+    private var startedContinuation: CheckedContinuation<Void, Never>?
+    private var releaseContinuation: CheckedContinuation<Void, Never>?
+
+    func recordOffMainThread(_ isOffMain: Bool) {
+        lock.lock()
+        flags.append(isOffMain)
+        lock.unlock()
+    }
+
+    func offMainThreadFlags() -> [Bool] {
+        lock.lock()
+        defer { lock.unlock() }
+        return flags
+    }
+
+    func waitUntilFirstPatchStarted() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if started {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                startedContinuation = continuation
+                lock.unlock()
+            }
+        }
+    }
+
+    func pauseFirstPatch() async throws {
+        let toResumeStarted: CheckedContinuation<Void, Never>?
+        lock.lock()
+        started = true
+        toResumeStarted = startedContinuation
+        startedContinuation = nil
+        lock.unlock()
+        toResumeStarted?.resume()
+
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if released {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    releaseContinuation = continuation
+                    lock.unlock()
+                }
+            }
+        } onCancel: {
+            releaseFirstPatch()
+        }
+        try Task.checkCancellation()
+    }
+
+    func releaseFirstPatch() {
+        let toResume: CheckedContinuation<Void, Never>?
+        lock.lock()
+        released = true
+        toResume = releaseContinuation
+        releaseContinuation = nil
+        lock.unlock()
+        toResume?.resume()
+    }
+}
+
+private final class AsyncInvocationCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+}
+
+private final class AsyncTimeoutToggle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = false
+
+    var isEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled
+    }
+
+    func setEnabled(_ newValue: Bool) {
+        lock.lock()
+        enabled = newValue
+        lock.unlock()
     }
 }

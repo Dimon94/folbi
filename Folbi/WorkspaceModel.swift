@@ -529,7 +529,7 @@ final class WorkspaceModel: ObservableObject {
         let reader = gitRepositoryReader
 
         gitHistoryTask = Task { [weak self] in
-            let repositoryURL = await reader.repositoryTopLevelAsync(of: rootURL)
+            let repositoryURL = await reader.repositoryTopLevel(of: rootURL)
             guard let self,
                   !Task.isCancelled,
                   self.gitHistoryGeneration == generation,

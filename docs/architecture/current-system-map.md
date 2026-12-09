@@ -8,6 +8,7 @@ Status: active
 - 平台：macOS 13+；Swift 5 语言模式；SwiftUI + AppKit。
 - 编辑器：CodeEditSourceEditor 0.15.2，经 Swift Package Manager 精确锁定。
 - Markdown 渲染库：MarkdownUI 2.4.1，经 Swift Package Manager 精确锁定；传递依赖 NetworkImage、swift-cmark。
+- Git 只读引擎：libgit2 1.9.2（`ibrahimcetin/libgit2`），经 Swift Package Manager 精确锁定（ADR 0006）。
 - 入口：`FolbiApp` 的单窗口 SwiftUI scene；`WindowSurfaceBridge` 把唯一外观选择投影到 AppKit 窗口壳层。
 - 本地运行：`script/build_and_run.sh` 统一执行关闭旧进程、构建和启动；`.codex/environments/environment.toml` 将 Codex `Run` 动作指向该脚本。
 - 持久状态：用户打开的本地文件；外观模式设置存于 UserDefaults（键 `appearanceMode`）；最近文件夹列表以标准化路径数组存于 UserDefaults（键 `recentFolderPaths`）；应用不维护数据库或配置服务。编辑器主题选择只在当前会话生效，启动时使用 Default。
@@ -24,7 +25,7 @@ Status: active
                                       +-> ImagePanel（当前图片，内容源 = 图片文件；品牌皮肤只换承载表面） -> ImageOpenPolicy 判定 -> GIF 走 AnimatedImageView（NSImageView 包装，按帧时长播放）；其余格式走 ImageIO 降采样
                                       +-> FilePreviewView（只读文件预览，内容源 = 选中的文件 URL） -> PDFKit / Quick Look
                                       +-> MarkdownPreviewView（预览模式，内容源 = 编辑缓冲区；品牌皮肤换 Folbi Markdown 主题与承载表面） -> FenceAwareChunker 分块（后台线程） -> 每块一个 MarkdownUI 视图（LazyVStack 懒渲染） -> PreviewImageProvider -> ImagePathResolver（本地）/ MarkdownUI 默认网络加载（http(s)）
-                                      +-> GitHistoryView（历史模式，内容源 = GitHistoryModel） -> GitRepositoryReader -> GitOutputParser -> /usr/bin/git log/diff-tree（只读）
+                                      +-> GitHistoryView（历史模式，内容源 = GitHistoryModel） -> GitRepositoryReader（actor） -> libgit2（进程内只读）
 
 ## 模块
 
@@ -37,9 +38,8 @@ Status: active
 | `RecentFolderList` | 最近文件夹的路径标准化、MRU 去重、10 条上限、移除、清空和菜单条目投影 | 持久读写与根文件夹打开 | `record`、`remove`、`clear`、`paths`、`menuItems` | `RecentFolderListTests` |
 | `RecentFoldersStore` | 分别读写 UserDefaults 的 `recentFolderPaths` 和 `rootFolderPaths`。后者保存有序路径，区分缺少记录（`nil`）和空组（`[]`） | MRU 规则与工作区状态 | `load`、`save`、`loadRootFolderPaths`、`saveRootFolderPaths` | `RecentFoldersStoreTests`、`MultiRootScenarioTests` |
 | `FileNode` | 一个目录的惰性子节点快照与增量快照应用 | 全局选择、磁盘写入 | `loadChildren`、`applyChildrenSnapshot`、`setLoadedChildren`、`loadedDirectoryDescriptor` | `FolbiCoreTests`、`DirectoryScannerTests` |
-| `GitHistoryModel` | 当前 Git 仓库、提交列表分页、选中提交、选中文件与该文件 patch 结果 | 工作区状态、UI、Git 写操作 | `enterHistory`、`loadNextPage`、`selectCommit`、`selectFile` 与可观察状态 | `GitHistoryModelTests` |
-| `GitRepositoryReader` | git CLI 四个只读命令的进程起停与错误映射 | Git 会话状态、UI、Git 写操作 | `repositoryTopLevel`、`commits`、`changedFiles`、`patch` | `GitRepositoryReaderTests` |
-| `GitOutputParser` | stdout Data 与退出码到 Git 领域值的纯函数解析 | 进程起停、Git 会话状态 | 四类机器格式解析函数 | `GitOutputParserTests` |
+| `GitHistoryModel` | 当前 Git 仓库、提交列表分页、选中提交、选中文件、patch 结果与三栏加载态 | 工作区状态、UI、Git 写操作 | 异步 `init?(rootFolderURL:)`、`enterHistory`、`loadNextPage`、`selectCommit`、`selectFile` 与可观察状态 | `GitHistoryModelTests` |
+| `GitRepositoryReader` | 基于 `libgit2` 的进程内只读 Swift `actor`（向上发现、分页 revwalk、根提交感知与重命名检测、1 MiB 回调中止 patch、协同取消与错误映射） | Git 会话状态、UI、Git 写操作 | 异步 `repositoryTopLevel`、`commits`、`changedFiles`、`patch` | `GitRepositoryReaderTests` |
 | `FolderTreeView` | `NSOutlineView` 按顺序把 `roots` 全部投影为顶层项、按定向更新载荷对已挂接节点调用 `reloadItem(_:reloadChildren: true)`（仅根列表或品牌皮肤变更时回退 `reloadData()`）、展开未加载目录时请求异步加载，以及右键菜单（仅根节点有「从侧边栏移除」） | 文件树真相、后台磁盘扫描 | SwiftUI representable | `MultiRootScenarioTests` S10–S11、`DirectoryScannerTests` / 手工交互 |
 | `ContentView` / `EditorPane` | 窗口布局、工具栏、基础品牌表面投影、编辑器绑定（提交已确认正文）、主题选择器可见性、内容选中投影、Markdown 预览和历史模式切换、历史期间保持文档编辑器栈挂载、两类空态角色图与一次性进入动效 | 外观选择、主题偏好、磁盘状态、互斥不变量 | SwiftUI views | `FilePreviewScenarioTests`、`EmptyStateEntrancePolicyTests` + app build / repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
 | `GitHistoryView` | 三栏历史视图布局（HSplitView 可拖分隔线）与选中联动（提交 → 变更文件 → 单文件差异，List 原生选中）、提交列表滚动分页（List 末项 anchor 触发）、品牌皮肤的三栏容器、表头、列表选中态、分隔线与差异 hunk/gutter 表面投影、变更文件状态徽标（新增/修改/删除/重命名）、统一单列内联差异行解析与双 gutter 行号、行级懒渲染（`InlineDiffView`）、合并/二进制/超限/失败内联占位 | Git 会话状态、Git 写操作、外观选择 | `GitHistoryView`、`InlineDiffView` | `GitHistoryViewTests` + app build / 手工交互 |

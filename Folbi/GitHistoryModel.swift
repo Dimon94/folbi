@@ -52,9 +52,9 @@ final class GitHistoryModel: ObservableObject {
         self.reader = reader
     }
 
-    convenience init?(rootFolderURL: URL, pageSize: Int = 100, reader: GitRepositoryReader = GitRepositoryReader()) {
+    convenience init?(rootFolderURL: URL, pageSize: Int = 100, reader: GitRepositoryReader = GitRepositoryReader()) async {
         guard pageSize > 0 else { return nil }
-        guard let repositoryURL = reader.repositoryTopLevel(of: rootFolderURL) else { return nil }
+        guard let repositoryURL = await reader.repositoryTopLevel(of: rootFolderURL) else { return nil }
         self.init(repositoryURL: repositoryURL, pageSize: pageSize, reader: reader)
     }
 
@@ -102,10 +102,9 @@ final class GitHistoryModel: ObservableObject {
         let pageSize = self.pageSize
         let reader = self.reader
         isLoadingCommits = true
-
         commitsTask = Task { [weak self] in
             do {
-                let page = try await reader.commitsAsync(
+                let page = try await reader.commits(
                     in: repositoryURL,
                     skip: skip,
                     maxCount: pageSize
@@ -138,6 +137,7 @@ final class GitHistoryModel: ObservableObject {
         changedFilesTask = nil
         patchTask?.cancel()
         patchTask = nil
+        isLoadingChangedFiles = false
         isLoadingPatch = false
 
         selectedCommit = commit
@@ -154,10 +154,9 @@ final class GitHistoryModel: ObservableObject {
         let repositoryURL = self.repositoryURL
         let reader = self.reader
         isLoadingChangedFiles = true
-
         changedFilesTask = Task { [weak self] in
             do {
-                let files = try await reader.changedFilesAsync(of: commit.hash, in: repositoryURL)
+                let files = try await reader.changedFiles(of: commit.hash, in: repositoryURL)
                 guard let self, !Task.isCancelled, self.changedFilesGeneration == generation else { return }
                 self.changedFilesTask = nil
                 self.isLoadingChangedFiles = false
@@ -183,6 +182,7 @@ final class GitHistoryModel: ObservableObject {
         patchGeneration &+= 1
         patchTask?.cancel()
         patchTask = nil
+        isLoadingPatch = false
 
         selectedFile = file
         guard let file, let commit = selectedCommit else {
@@ -197,10 +197,9 @@ final class GitHistoryModel: ObservableObject {
         let repositoryURL = self.repositoryURL
         let reader = self.reader
         isLoadingPatch = true
-
         patchTask = Task { [weak self] in
             do {
-                let patch = try await reader.patchAsync(of: commit.hash, path: file.path, in: repositoryURL)
+                let patch = try await reader.patch(of: commit.hash, path: file.path, in: repositoryURL)
                 guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchTask = nil
                 self.isLoadingPatch = false
