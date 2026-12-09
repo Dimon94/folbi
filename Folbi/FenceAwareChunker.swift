@@ -19,7 +19,7 @@ enum FenceAwareChunker {
 
         var lineStart = source.startIndex
         while lineStart < source.endIndex {
-            let newline = source[lineStart...].firstIndex(of: "\n")
+            let newline = source[lineStart...].firstIndex(where: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" })
             let lineEnd = newline ?? source.endIndex
             let pieceEnd = newline.map { source.index(after: $0) } ?? source.endIndex
             let line = source[lineStart..<lineEnd]
@@ -34,7 +34,7 @@ enum FenceAwareChunker {
                            rest.dropFirst(runLength).allSatisfy({ $0 == " " || $0 == "\t" }) {
                             openFence = nil
                         }
-                    } else {
+                    } else if marker == "~" || !rest.dropFirst(runLength).contains("`") {
                         openFence = (marker, runLength)
                     }
                 }
