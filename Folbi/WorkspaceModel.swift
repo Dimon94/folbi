@@ -211,18 +211,23 @@ final class WorkspaceModel: ObservableObject {
     private var inFlightWriteTask: Task<Void, Never>?
     private var pendingLoadTask: Task<DocumentLoadResult, Error>?
     private var loadGeneration: UInt64 = 0
+    private var gitDiscoveryTask: Task<Void, Never>?
+    private var gitDiscoveryGeneration: UInt64 = 0
     private var isApplyingDiskContent = false
     private var hasAttemptedLaunchRestoration = false
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
+    private let gitRepositoryReader: GitRepositoryReader
     private let watcher = FSEventsWatcher()
 
     init(
         recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
-        documentIODelay: Duration? = nil
+        documentIODelay: Duration? = nil,
+        gitRepositoryReader: GitRepositoryReader = GitRepositoryReader()
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
+        self.gitRepositoryReader = gitRepositoryReader
         recentFolders = recentFoldersStore.load()
     }
 
@@ -336,7 +341,28 @@ final class WorkspaceModel: ObservableObject {
     private func refreshGitHistory(previousRootURL: URL?) {
         let rootURL = activeRootURL(for: treeSelectionURL)
         guard rootURL != previousRootURL else { return }
-        gitHistory = rootURL.flatMap { GitHistoryModel(rootFolderURL: $0) }
+
+        gitDiscoveryGeneration &+= 1
+        let generation = gitDiscoveryGeneration
+        gitDiscoveryTask?.cancel()
+        gitDiscoveryTask = nil
+        gitHistory?.cancelPendingOperations()
+        gitHistory = nil
+
+        guard let rootURL else { return }
+        let reader = gitRepositoryReader
+        gitDiscoveryTask = Task { [weak self] in
+            let repositoryURL = await reader.repositoryTopLevel(of: rootURL)
+            guard !Task.isCancelled, let self else { return }
+            guard self.gitDiscoveryGeneration == generation,
+                  self.activeRootURL(for: self.treeSelectionURL) == rootURL else {
+                return
+            }
+            self.gitDiscoveryTask = nil
+            self.gitHistory = repositoryURL.map {
+                GitHistoryModel(repositoryURL: $0, reader: reader)
+            }
+        }
     }
 
     private func replaceRoots(with newRoots: [FileNode]) {

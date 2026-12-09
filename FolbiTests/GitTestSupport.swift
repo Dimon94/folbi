@@ -49,6 +49,24 @@ enum GitTestSupport {
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments) 应成功")
     }
 
+    @MainActor
+    static func waitUntil(
+        timeout: Duration = .seconds(5),
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        condition: () -> Bool
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while !condition() {
+            if clock.now >= deadline {
+                XCTFail("Timed out waiting for condition", file: file, line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     private static func gitProcess(_ arguments: [String], in directory: URL) -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")

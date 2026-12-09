@@ -6,7 +6,7 @@ import Foundation
 // POS: Git 机器格式的纯解析层；不启动进程，不读取文件。
 // TEST: repo://FolbiTests/GitOutputParserTests.swift
 
-struct GitCommit: Equatable {
+struct GitCommit: Equatable, Sendable {
     let hash: String
     let authorName: String
     let authorEmail: String
@@ -14,8 +14,8 @@ struct GitCommit: Equatable {
     let subject: String
 }
 
-struct GitFileChange: Equatable {
-    enum Status: Equatable {
+struct GitFileChange: Equatable, Sendable {
+    enum Status: Equatable, Sendable {
         case added
         case modified
         case deleted
@@ -34,7 +34,7 @@ struct GitFileChange: Equatable {
     }
 }
 
-struct GitPatch: Equatable {
+struct GitPatch: Equatable, Sendable {
     let text: String
 }
 
