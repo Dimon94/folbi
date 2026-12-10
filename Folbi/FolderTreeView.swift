@@ -69,6 +69,9 @@ struct FolderTreeView: NSViewRepresentable {
         outlineView.doubleAction = #selector(Coordinator.handleDoubleClick)
         outlineView.contextMenuProvider = context.coordinator.contextMenu(for:)
         outlineView.emptyAreaContextMenuProvider = context.coordinator.emptyAreaContextMenu
+        outlineView.onReclickSelectedNode = { [weak coordinator = context.coordinator] node in
+            coordinator?.handleReclick(on: node)
+        }
         outlineView.onReturnKey = { [weak coordinator = context.coordinator] in
             coordinator?.beginInlineRenameForSelectedItem()
         }
@@ -340,24 +343,31 @@ struct FolderTreeView: NSViewRepresentable {
             }
         }
 
+        func handleReclick(on node: FileNode) {
+            guard !node.isDirectory,
+                  model.previewURL == node.url else { return }
+            selectionTask?.cancel()
+            let targetURL = node.url
+            selectionTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.model.openFile(at: targetURL)
+            }
+        }
+
         @MainActor @objc func handleClick() {
             guard let outlineView else { return }
             let row = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
             guard row >= 0 else { return }
-            if let previousSelectedRow = (outlineView as? ContextOutlineView)?.selectedRowBeforeMouseDown,
-               previousSelectedRow != row {
+            let previousSelectedRow = (outlineView as? ContextOutlineView)?.selectedRowBeforeMouseDown
+            if let previousSelectedRow, previousSelectedRow != row {
                 return
             }
             guard let node = outlineView.item(atRow: row) as? FileNode,
                   !node.isDirectory,
                   node.url == model.currentContent?.url else { return }
             onFileActivated()
-            if model.previewURL == node.url {
-                selectionTask?.cancel()
-                let targetURL = node.url
-                selectionTask = Task { @MainActor [weak self] in
-                    _ = await self?.model.openFile(at: targetURL)
-                }
+            if previousSelectedRow == nil {
+                handleReclick(on: node)
             }
         }
 
@@ -684,6 +694,7 @@ struct FolderTreeView: NSViewRepresentable {
 private final class ContextOutlineView: NSOutlineView {
     var contextMenuProvider: ((FileNode) -> NSMenu)?
     var emptyAreaContextMenuProvider: (() -> NSMenu)?
+    var onReclickSelectedNode: ((FileNode) -> Void)?
     var onReturnKey: (@MainActor () -> Void)?
     var onTrashKey: (@MainActor () -> Void)?
     weak var sidebarUndoManager: UndoManager?
@@ -713,9 +724,18 @@ private final class ContextOutlineView: NSOutlineView {
     private(set) var selectedRowBeforeMouseDown: Int?
 
     override func mouseDown(with event: NSEvent) {
-        selectedRowBeforeMouseDown = selectedRow
+        let point = convert(event.locationInWindow, from: nil)
+        let clickedRow = row(at: point)
+        let previouslySelectedRow = selectedRow
+        selectedRowBeforeMouseDown = previouslySelectedRow
         defer { selectedRowBeforeMouseDown = nil }
         super.mouseDown(with: event)
+        guard event.clickCount == 1,
+              clickedRow >= 0,
+              clickedRow == previouslySelectedRow,
+              selectedRow == clickedRow,
+              let node = item(atRow: clickedRow) as? FileNode else { return }
+        onReclickSelectedNode?(node)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

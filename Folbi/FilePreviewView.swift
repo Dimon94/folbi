@@ -3,6 +3,63 @@ import PDFKit
 import QuickLookUI
 import SwiftUI
 
+struct PreviewShellView: View {
+    let url: URL
+    let format: FilePreviewFormat
+    var revision: Int = 0
+    let onReload: () -> Void
+    @Environment(\.surfaceTheme) private var surfaceTheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            FilePreviewView(
+                url: url,
+                format: format,
+                revision: revision,
+                onReload: onReload
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+                .overlay(surfaceTheme.divider)
+
+            PreviewStatusBar(
+                url: url,
+                onReload: onReload,
+                onOpenExternally: { NSWorkspace.shared.open(url) }
+            )
+        }
+    }
+}
+
+struct PreviewStatusBar: View {
+    let url: URL
+    let onReload: () -> Void
+    let onOpenExternally: () -> Void
+    @Environment(\.surfaceTheme) private var surfaceTheme
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(url.path)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(url.path)
+            Spacer()
+            Button("重新载入", action: onReload)
+                .buttonStyle(.plain)
+                .foregroundStyle(surfaceTheme.secondaryText)
+                .help("重新载入当前预览")
+            Button("用默认应用打开", action: onOpenExternally)
+                .buttonStyle(.plain)
+                .foregroundStyle(surfaceTheme.secondaryText)
+                .help("在默认应用中打开此文件")
+        }
+        .font(.caption)
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+    }
+}
+
 struct FilePreviewView: View {
     let url: URL
     let format: FilePreviewFormat
@@ -13,6 +70,8 @@ struct FilePreviewView: View {
     @State private var content: Content = .loading
     @State private var loadedPath: String?
     @State private var localReloadCount = 0
+    @State private var password = ""
+    @State private var unlockError: String?
 
     var body: some View {
         let effectiveRevision = revision + localReloadCount
@@ -20,6 +79,8 @@ struct FilePreviewView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(surfaceTheme.primarySurface)
             .task(id: TaskKey(path: url.path, format: format, revision: effectiveRevision)) {
+                password = ""
+                unlockError = nil
                 let targetPath = url.path
                 let isReloadingReadySameFile: Bool
                 if loadedPath == targetPath {
@@ -44,6 +105,14 @@ struct FilePreviewView: View {
                     loadedPath = targetPath
                 }
             }
+            .onChange(of: url) { _ in
+                password = ""
+                unlockError = nil
+            }
+            .onDisappear {
+                password = ""
+                unlockError = nil
+            }
     }
 
     @ViewBuilder
@@ -64,12 +133,14 @@ struct FilePreviewView: View {
         case .office(let previewURL, let previewRevision):
             QuickLookPreviewView(url: previewURL, revision: previewRevision)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .lockedPDF:
-            fallbackView(
-                systemImage: "lock",
-                title: "此 PDF 已加密，无法直接预览",
-                message: "请在 Finder 中打开文件，或重新载入。",
-                showsFinderAction: true
+        case .lockedPDF(let document):
+            PDFUnlockCardView(
+                fileName: url.lastPathComponent,
+                password: $password,
+                errorMessage: unlockError,
+                surfaceTheme: surfaceTheme,
+                onUnlock: { attemptUnlock(document) },
+                onOpenExternally: { NSWorkspace.shared.open(url) }
             )
         case .missingFile:
             fallbackView(
@@ -131,6 +202,16 @@ struct FilePreviewView: View {
         surfaceTheme.isBrandSkin ? NSColor(surfaceTheme.primarySurface) : .underPageBackgroundColor
     }
 
+    private func attemptUnlock(_ document: PDFDocument) {
+        if Self.unlockPDF(document, password: password) {
+            password = ""
+            unlockError = nil
+            content = .pdf(document)
+        } else {
+            unlockError = "密码不正确，请重试。"
+        }
+    }
+
     private func triggerReload() {
         if let onReload {
             onReload()
@@ -143,9 +224,13 @@ struct FilePreviewView: View {
         case loading
         case pdf(PDFDocument)
         case office(URL, revision: Int)
-        case lockedPDF
+        case lockedPDF(PDFDocument)
         case missingFile
         case unreadableFile(String)
+    }
+
+    nonisolated static func unlockPDF(_ document: PDFDocument, password: String) -> Bool {
+        document.unlock(withPassword: password) && !document.isLocked
     }
 
     nonisolated static func loadAsync(
@@ -192,7 +277,7 @@ struct FilePreviewView: View {
                 return .unreadableFile("PDF 文件已损坏或格式无效，无法预览。")
             }
             if document.isLocked {
-                return .lockedPDF
+                return .lockedPDF(document)
             }
             return .pdf(document)
         case .office:
@@ -222,6 +307,78 @@ struct FilePreviewView: View {
         let path: String
         let format: FilePreviewFormat
         let revision: Int
+    }
+}
+
+private struct PDFUnlockCardView: View {
+    let fileName: String
+    @Binding var password: String
+    let errorMessage: String?
+    let surfaceTheme: SurfaceTheme
+    let onUnlock: () -> Void
+    let onOpenExternally: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(surfaceTheme.layeredSurface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(surfaceTheme.divider, lineWidth: 1)
+                    )
+                Image(systemName: "lock")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(surfaceTheme.isBrandSkin ? surfaceTheme.accent : surfaceTheme.secondaryText)
+            }
+            .frame(width: 44, height: 44)
+            .accessibilityHidden(true)
+            .padding(.bottom, 16)
+
+            Text("此 PDF 已加密")
+                .font(.headline)
+                .padding(.bottom, 6)
+
+            Text("输入密码以解锁“\(fileName)”")
+                .font(.subheadline)
+                .foregroundStyle(surfaceTheme.secondaryText)
+                .multilineTextAlignment(.center)
+                .padding(.bottom, 20)
+
+            VStack(spacing: 10) {
+                SecureField("输入文档密码", text: $password)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(onUnlock)
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Button(action: onUnlock) {
+                    Text("解锁")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+
+            Button("用默认应用打开", action: onOpenExternally)
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(surfaceTheme.accent)
+                .padding(.top, 16)
+        }
+        .padding(28)
+        .frame(maxWidth: 360)
+        .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : surfaceTheme.layeredSurface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(surfaceTheme.divider, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .padding(24)
     }
 }
 

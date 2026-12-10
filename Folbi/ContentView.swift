@@ -147,7 +147,7 @@ struct ContentView: View {
                     ImagePanel(url: url)
                         .id(url)
                 } else if case .readOnlyPreview(let url, let format) = model.currentContent {
-                    FilePreviewView(
+                    PreviewShellView(
                         url: url,
                         format: format,
                         revision: model.previewRevision,
@@ -184,7 +184,7 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, model.documentURL != nil ? 38 : 24)
+                    .padding(.bottom, (model.documentURL != nil || model.previewURL != nil) ? 38 : 24)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }

@@ -146,6 +146,52 @@ final class FilePreviewScenarioTests: XCTestCase {
         XCTAssertNil(find(PDFView.self, in: content))
     }
 
+    func testEncryptedPDFInlineUnlockSuccessAndFailure() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let encryptedURL = root.appendingPathComponent("contract-locked.pdf")
+        let source = try XCTUnwrap(PDFDocument(url: previewFixtureURL("reference.pdf")))
+        let wrote = source.write(to: encryptedURL, withOptions: [
+            .userPasswordOption: "folbi-pass",
+            .ownerPasswordOption: "folbi-owner"
+        ])
+        XCTAssertTrue(wrote)
+
+        let loadedState = await FilePreviewView.loadAsync(url: encryptedURL, format: .pdf)
+        guard case .lockedPDF(let lockedDocument) = loadedState else {
+            return XCTFail("Expected lockedPDF state for encrypted PDF")
+        }
+        XCTAssertTrue(lockedDocument.isLocked)
+        XCTAssertFalse(FilePreviewView.unlockPDF(lockedDocument, password: "wrong-password"))
+        XCTAssertTrue(lockedDocument.isLocked)
+        XCTAssertTrue(FilePreviewView.unlockPDF(lockedDocument, password: "folbi-pass"))
+        XCTAssertFalse(lockedDocument.isLocked)
+        XCTAssertEqual(lockedDocument.string, "Folbi PDF preview")
+
+        let model = makeModel()
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedPDF = await model.openFile(at: encryptedURL)
+        XCTAssertTrue(openedPDF)
+
+        let window = NSWindow(contentViewController: NSHostingController(rootView: ContentView(model: model)))
+        defer { window.orderOut(nil) }
+        window.setContentSize(NSSize(width: 900, height: 650))
+        window.orderFront(nil)
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        let unlockFieldShown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.find(NSSecureTextField.self, in: content) != nil
+        }, object: nil)
+        await fulfillment(of: [unlockFieldShown], timeout: 3)
+        XCTAssertNil(find(PDFView.self, in: content))
+
+        let revisionBeforeReload = model.previewRevision
+        model.reloadActivePreview()
+        XCTAssertEqual(model.previewRevision, revisionBeforeReload + 1)
+    }
+
     func testOfficePreflightRejectsMissingEmptyAndCorruptFilesAndAcceptsValidHeaders() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
