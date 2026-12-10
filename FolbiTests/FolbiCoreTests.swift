@@ -915,6 +915,226 @@ final class FolbiCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testImmediateExitPathsFlushLiveEditorTextWithin100ms() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.ImmediateFlush.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let file = root.appendingPathComponent("notes.md")
+        let otherFile = root.appendingPathComponent("other.md")
+        let initial = "# Start\n"
+        try initial.write(to: file, atomically: true, encoding: .utf8)
+        try "Other\n".write(to: otherFile, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let opened = await model.openDocument(at: file)
+        XCTAssertTrue(opened)
+
+        let window = NSWindow(contentViewController: NSHostingController(rootView: ContentView(model: model)))
+        defer { window.orderOut(nil) }
+        window.setContentSize(NSSize(width: 800, height: 600))
+        window.orderFront(nil)
+        let contentView = try XCTUnwrap(window.contentView)
+        contentView.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(findEditor(in: contentView))
+        let input = try XCTUnwrap(editor as? NSTextInputClient)
+        let selection = NSRange(location: NSNotFound, length: 0)
+
+        editor.setAccessibilitySelectedTextRange(NSRange(location: initial.utf16.count, length: 0))
+        input.insertText("A", replacementRange: selection)
+        pumpMainRunLoop(for: .milliseconds(30))
+        XCTAssertTrue(model.isDirty)
+        XCTAssertEqual(model.text, initial)
+
+        NotificationCenter.default.post(name: .toggleMarkdownPreview, object: nil)
+        pumpMainRunLoop(for: .milliseconds(30))
+        XCTAssertEqual(model.text, "# Start\nA")
+        NotificationCenter.default.post(name: .toggleMarkdownPreview, object: nil)
+        pumpMainRunLoop(for: .milliseconds(20))
+
+        editor.setAccessibilitySelectedTextRange(NSRange(location: "# Start\nA".utf16.count, length: 0))
+        input.insertText("B", replacementRange: selection)
+        pumpMainRunLoop(for: .milliseconds(30))
+        XCTAssertTrue(model.isDirty)
+        let saved = await model.save()
+        XCTAssertTrue(saved)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.text, "# Start\nAB")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Start\nAB")
+
+        editor.setAccessibilitySelectedTextRange(NSRange(location: "# Start\nAB".utf16.count, length: 0))
+        input.insertText("C", replacementRange: selection)
+        pumpMainRunLoop(for: .milliseconds(30))
+        XCTAssertTrue(model.isDirty)
+        let canAbandon = await model.confirmCanAbandonCurrentDocument()
+        XCTAssertTrue(canAbandon)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.text, "# Start\nABC")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Start\nABC")
+
+        editor.setAccessibilitySelectedTextRange(NSRange(location: "# Start\nABC".utf16.count, length: 0))
+        input.insertText("D", replacementRange: selection)
+        pumpMainRunLoop(for: .milliseconds(30))
+        XCTAssertTrue(model.isDirty)
+        let switched = await model.openFile(at: otherFile)
+        XCTAssertTrue(switched)
+        XCTAssertEqual(model.documentURL, otherFile.standardizedFileURL)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Start\nABCD")
+    }
+
+    @MainActor
+    func testMarkedIMETextDoesNotNotifyEditWhileCommittedTextTriggersAutosave() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.IMEDeferred.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let file = root.appendingPathComponent("notes.md")
+        let original = "# 笔记\n"
+        try original.write(to: file, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let opened = await model.openDocument(at: file)
+        XCTAssertTrue(opened)
+
+        let window = NSWindow(contentViewController: NSHostingController(rootView: ContentView(model: model)))
+        defer { window.orderOut(nil) }
+        window.setContentSize(NSSize(width: 800, height: 600))
+        window.orderFront(nil)
+        let contentView = try XCTUnwrap(window.contentView)
+        contentView.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(findEditor(in: contentView))
+        let input = try XCTUnwrap(editor as? NSTextInputClient)
+        editor.setAccessibilitySelectedTextRange(NSRange(location: original.utf16.count, length: 0))
+        let selection = NSRange(location: NSNotFound, length: 0)
+
+        input.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: selection)
+        pumpMainRunLoop(for: .milliseconds(100))
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.text, original)
+
+        input.insertText("你", replacementRange: selection)
+        pumpMainRunLoop(for: .milliseconds(50))
+        XCTAssertTrue(model.isDirty)
+        XCTAssertEqual(model.text, original)
+
+        let autosaved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !model.isDirty && (try? String(contentsOf: file, encoding: .utf8)) == "# 笔记\n你"
+        }, object: nil)
+        await fulfillment(of: [autosaved], timeout: 2)
+        XCTAssertEqual(model.text, "# 笔记\n你")
+    }
+
+    @MainActor
+    func testDeferredKeystrokeBenchmarkOn5MiBDocumentWith500Rows() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.DeferredBenchmark.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        for index in 0..<500 {
+            let rowFile = root.appendingPathComponent(String(format: "row-%03d.txt", index))
+            try Data().write(to: rowFile)
+        }
+        let payload = String(repeating: "a", count: DocumentIO.maximumDocumentBytes - 1_024)
+        let largeFile = root.appendingPathComponent("large.txt")
+        try payload.write(to: largeFile, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedDoc = await model.openDocument(at: largeFile)
+        XCTAssertTrue(openedDoc)
+
+        let outlineView = NSOutlineView()
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("File"))
+        outlineView.addTableColumn(column)
+        outlineView.outlineTableColumn = column
+        let coordinator = FolderTreeView.Coordinator(model: model)
+        outlineView.dataSource = coordinator
+        outlineView.delegate = coordinator
+        coordinator.outlineView = outlineView
+        coordinator.update(
+            roots: model.roots,
+            revision: model.treeRevision,
+            selectedURL: model.treeSelectionURL,
+            usesBrandSkin: false
+        )
+        XCTAssertGreaterThanOrEqual(outlineView.numberOfRows, 500)
+
+        var liveBuffer = payload
+        var liveTextPullCount = 0
+        var objectWillChangeCount = 0
+        let revision = model.documentRevision
+        let docURL = largeFile.standardizedFileURL
+        model.registerLiveTextProvider({
+            liveTextPullCount += 1
+            return liveBuffer
+        }, forDocumentRevision: revision)
+
+        let changeObservation = model.objectWillChange.sink { _ in
+            objectWillChangeCount += 1
+            coordinator.update(
+                roots: model.roots,
+                revision: model.treeRevision,
+                selectedURL: model.treeSelectionURL,
+                usesBrandSkin: false
+            )
+            _ = EditorThemes.effectiveTheme(
+                selected: model.selectedTheme,
+                appearanceMode: .system,
+                colorScheme: .light
+            )
+        }
+
+        let clock = ContinuousClock()
+        let deferredStart = clock.now
+        for _ in 0..<200 {
+            liveBuffer.append("x")
+            model.noteCommittedEdit(for: docURL, revision: revision)
+        }
+        let deferredDuration = deferredStart.duration(to: clock.now)
+
+        XCTAssertEqual(liveTextPullCount, 0)
+        XCTAssertEqual(objectWillChangeCount, 1)
+
+        model.flushLiveEditorText()
+        XCTAssertEqual(liveTextPullCount, 1)
+        XCTAssertEqual(model.text.utf8.count, payload.utf8.count + 200)
+        withExtendedLifetime(changeObservation) {}
+
+        let legacyModel = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        let legacyOpened = await legacyModel.openDocument(at: largeFile)
+        XCTAssertTrue(legacyOpened)
+        var legacyBuffer = payload
+        let legacyStart = clock.now
+        for _ in 0..<200 {
+            legacyBuffer.append("x")
+            let copied = String(legacyBuffer)
+            if legacyModel.text != copied {
+                legacyModel.text = copied
+            }
+            _ = (0..<outlineView.numberOfRows).first { row in
+                (outlineView.item(atRow: row) as? FileNode)?.url == docURL
+            }
+        }
+        let legacyDuration = legacyStart.duration(to: clock.now)
+
+        XCTAssertLessThan(deferredDuration, legacyDuration)
+    }
+
+    @MainActor
+    private func pumpMainRunLoop(for duration: Duration) {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: duration)
+        while clock.now < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
+    }
+
+    @MainActor
     private func measureMainThreadDispatchWhilePumpingRunLoop(
         operation: @escaping @MainActor () async -> Void
     ) -> Duration {

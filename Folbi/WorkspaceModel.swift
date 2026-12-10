@@ -199,7 +199,7 @@ struct TreeUpdate: Equatable {
 }
 
 @propertyWrapper
-struct UnobservedPublished<Value> {
+struct LiveTextBuffer<Value> {
     private let subject: CurrentValueSubject<Value, Never>
     let projectedValue: AnyPublisher<Value, Never>
 
@@ -212,6 +212,10 @@ struct UnobservedPublished<Value> {
     var wrappedValue: Value {
         get { subject.value }
         nonmutating set { subject.send(newValue) }
+    }
+
+    func update(_ value: Value) {
+        subject.send(value)
     }
 }
 
@@ -249,16 +253,11 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var automaticSaveError: String?
     @Published private(set) var pendingTrashUndo: TrashedItemRecord?
     @Published var selectedTheme = EditorThemeName.default
-    @UnobservedPublished var text = "" {
+    @LiveTextBuffer var text = "" {
         didSet {
             guard !isApplyingDiskContent else { return }
-            let nextDirty = text.utf8.count != savedText.utf8.count || text != savedText
-            if isDirty != nextDirty {
-                isDirty = nextDirty
-            }
-            if !nextDirty, automaticSaveError != nil {
-                automaticSaveError = nil
-            }
+            hasUnflushedLiveEdits = false
+            setDirty(hasUnsavedTextDifference())
             scheduleAutomaticSave()
         }
     }
@@ -307,6 +306,9 @@ final class WorkspaceModel: ObservableObject {
 
     let sidebarUndoManager = UndoManager()
     private var savedText = ""
+    private var liveTextProvider: (@MainActor () -> String?)?
+    private var liveTextProviderRevision: Int?
+    private var hasUnflushedLiveEdits = false
     private var fingerprint: FileFingerprint?
     private var previewFingerprint: FileFingerprint?
     private var pendingAutomaticSave: Task<Void, Never>?
@@ -841,6 +843,35 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    func registerLiveTextProvider(
+        _ provider: @escaping @MainActor () -> String?,
+        forDocumentRevision revision: Int
+    ) {
+        liveTextProvider = provider
+        liveTextProviderRevision = revision
+    }
+
+    func clearLiveTextProvider(forDocumentRevision revision: Int) {
+        guard liveTextProviderRevision == revision else { return }
+        liveTextProvider = nil
+        liveTextProviderRevision = nil
+    }
+
+    func noteCommittedEdit(for url: URL, revision: Int) {
+        guard documentURL == url, documentRevision == revision else { return }
+        hasUnflushedLiveEdits = true
+        setDirty(true)
+        scheduleAutomaticSave()
+    }
+
+    func flushLiveEditorText() {
+        guard liveTextProviderRevision == documentRevision,
+              let liveText = liveTextProvider?() else { return }
+        _text.update(liveText)
+        hasUnflushedLiveEdits = false
+        setDirty(hasUnsavedTextDifference())
+    }
+
     private func showUnsupportedFile(_ url: URL, error: any Error, presentsError: Bool) async -> Bool {
         guard presentsError else { return false }
         guard await confirmCanAbandonCurrentDocument() else { return false }
@@ -875,9 +906,11 @@ final class WorkspaceModel: ObservableObject {
 
     @discardableResult
     func save() async -> Bool {
+        flushLiveEditorText()
         cancelAutomaticSave()
         if let activeWrite = inFlightWriteTask {
             await activeWrite.value
+            flushLiveEditorText()
         }
         guard hasUnresolvedDocumentChanges, let documentURL else { return true }
         if await detectExternalConflict(at: documentURL) {
@@ -896,9 +929,11 @@ final class WorkspaceModel: ObservableObject {
 
     @discardableResult
     func overwriteDiskFromBuffer(presentsError: Bool = true) async -> Bool {
+        flushLiveEditorText()
         cancelAutomaticSave()
         if let activeWrite = inFlightWriteTask {
             await activeWrite.value
+            flushLiveEditorText()
         }
         guard let documentURL else { return false }
         return await writeCurrentDocument(at: documentURL, presentsError: presentsError)
@@ -915,8 +950,10 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func confirmCanAbandonCurrentDocument() async -> Bool {
+        flushLiveEditorText()
         if let activeWrite = inFlightWriteTask {
             await activeWrite.value
+            flushLiveEditorText()
         }
         while isDirty, pendingAutomaticSave != nil {
             let saved = await saveAutomatically()
@@ -1505,6 +1542,19 @@ final class WorkspaceModel: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
+    private func setDirty(_ dirty: Bool) {
+        if isDirty != dirty {
+            isDirty = dirty
+        }
+        if !dirty, automaticSaveError != nil {
+            automaticSaveError = nil
+        }
+    }
+
+    private func hasUnsavedTextDifference() -> Bool {
+        text.utf8.count != savedText.utf8.count || text != savedText
+    }
+
     private func scheduleAutomaticSave() {
         cancelAutomaticSave()
         guard isDirty, !hasExternalConflict else { return }
@@ -1533,6 +1583,7 @@ final class WorkspaceModel: ObservableObject {
         if let activeWrite = inFlightWriteTask {
             await activeWrite.value
         }
+        flushLiveEditorText()
         guard isDirty, let url = documentURL, !hasExternalConflict else { return false }
         let textSnapshot = text
         let expectedFingerprint = fingerprint
@@ -1615,10 +1666,7 @@ final class WorkspaceModel: ObservableObject {
         guard documentURL == url else { return }
         fingerprint = updatedFingerprint
         savedText = textSnapshot
-        let nextDirty = text.utf8.count != savedText.utf8.count || text != savedText
-        if isDirty != nextDirty {
-            isDirty = nextDirty
-        }
+        setDirty(hasUnflushedLiveEdits || hasUnsavedTextDifference())
         hasExternalConflict = false
         automaticSaveError = nil
         if isDirty {
@@ -1667,10 +1715,11 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = true
         text = loaded.text
         isApplyingDiskContent = false
+        hasUnflushedLiveEdits = false
         savedText = loaded.text
         currentContent = .document(url)
         fingerprint = loaded.fingerprint
-        isDirty = false
+        setDirty(false)
         hasExternalConflict = false
         automaticSaveError = nil
         return true
@@ -1682,11 +1731,12 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = true
         text = ""
         isApplyingDiskContent = false
+        hasUnflushedLiveEdits = false
         savedText = ""
         currentContent = content
         fingerprint = nil
         previewFingerprint = nil
-        isDirty = false
+        setDirty(false)
         hasExternalConflict = false
         automaticSaveError = nil
     }

@@ -300,6 +300,7 @@ struct ContentView: View {
 
     @MainActor
     private func resignEditorFocus() {
+        model.flushLiveEditorText()
         Self.resignEditorFocus(in: focusWindow())
     }
 
@@ -639,18 +640,21 @@ private struct EditorPane: View {
     @State private var languageCache = DetectedLanguageCache()
 
     var body: some View {
-        SourceEditor(
+        makeEditor()
+            .accessibilityLabel("\(model.documentDisplayName) 编辑器")
+    }
+
+    private func makeEditor() -> some View {
+        let revision = model.documentRevision
+        let language = languageCache.language(for: documentURL, revision: revision) { model.text }
+        editorInput.configure(model: model, documentRevision: revision)
+        return SourceEditor(
             committedText,
-            language: languageCache.language(
-                for: documentURL,
-                revision: model.documentRevision,
-                text: { model.text }
-            ),
+            language: language,
             configuration: configuration,
             state: $editorState,
             coordinators: [editorInput]
         )
-        .accessibilityLabel("\(model.documentDisplayName) 编辑器")
     }
 
     private var committedText: Binding<String> {
@@ -659,10 +663,7 @@ private struct EditorPane: View {
             DispatchQueue.main.async {
                 guard isEditable, model.documentURL == documentURL, model.documentRevision == revision,
                       let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
-                let text = textView.string
-                if model.text.utf8.count != text.utf8.count || model.text != text {
-                    model.text = text
-                }
+                model.noteCommittedEdit(for: documentURL, revision: revision)
             }
         })
     }
@@ -721,12 +722,54 @@ private final class DetectedLanguageCache {
 
 private final class EditorInput: TextViewCoordinator {
     private(set) weak var controller: TextViewController?
+    private weak var model: WorkspaceModel?
+    private var documentRevision: Int?
+
+    func configure(model: WorkspaceModel, documentRevision: Int) {
+        if self.model === model, self.documentRevision == documentRevision {
+            return
+        }
+        self.model = model
+        self.documentRevision = documentRevision
+        if let controller {
+            registerProvider(for: controller)
+        }
+    }
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller
+        registerProvider(for: controller)
     }
 
     func destroy() {
+        let model = self.model
+        let revision = self.documentRevision
         controller = nil
+        guard let model, let revision else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                model.clearLiveTextProvider(forDocumentRevision: revision)
+            }
+        } else {
+            Task { @MainActor in
+                model.clearLiveTextProvider(forDocumentRevision: revision)
+            }
+        }
+    }
+
+    private func registerProvider(for controller: TextViewController) {
+        guard let model, let revision = documentRevision else { return }
+        let provider: @MainActor () -> String? = { [weak controller] in
+            controller?.textView.string
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                model.registerLiveTextProvider(provider, forDocumentRevision: revision)
+            }
+        } else {
+            Task { @MainActor in
+                model.registerLiveTextProvider(provider, forDocumentRevision: revision)
+            }
+        }
     }
 }
