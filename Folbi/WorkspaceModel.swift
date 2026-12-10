@@ -232,38 +232,37 @@ enum ExternalConflictDecision: Sendable {
 }
 
 @MainActor
-final class WorkspaceModel: ObservableObject {
-    static let shared = WorkspaceModel()
+final class WorkspaceTreeState: ObservableObject {
+    @Published fileprivate(set) var roots: [FileNode] = []
+    @Published fileprivate(set) var treeRevision = 0
+    fileprivate(set) var treeUpdate = TreeUpdate(revision: 0, kind: .fullReload)
+    @Published fileprivate(set) var treeSelectionURL: URL?
+    @Published fileprivate(set) var recentFolders: RecentFolderList
+    @Published fileprivate(set) var gitHistory: GitHistoryModel?
 
-    @Published private(set) var roots: [FileNode] = []
-    @Published private(set) var recentFolders: RecentFolderList
-    @Published private(set) var gitHistory: GitHistoryModel?
-    @Published private(set) var treeRevision = 0
-    @Published private(set) var treeUpdate = TreeUpdate(revision: 0, kind: .fullReload)
-    @Published var treeSelectionURL: URL? {
-        didSet {
-            refreshGitHistory(previousRootURL: activeRootURL(for: oldValue))
-        }
+    fileprivate init(recentFolders: RecentFolderList) {
+        self.recentFolders = recentFolders
     }
-    @Published private(set) var currentContent: WorkspaceContent?
-    @Published private(set) var documentRevision = 0
-    @Published private(set) var previewRevision = 0
-    @Published private(set) var isDirty = false
-    @Published private(set) var hasExternalConflict = false
-    @Published private(set) var automaticSaveError: String?
-    @Published private(set) var pendingTrashUndo: TrashedItemRecord?
-    @Published var selectedTheme = EditorThemeName.default
-    @LiveTextBuffer var text = "" {
-        didSet {
-            guard !isApplyingDiskContent else { return }
-            hasUnflushedLiveEdits = false
-            setDirty(hasUnsavedTextDifference())
-            scheduleAutomaticSave()
-        }
-    }
+}
+
+@MainActor
+final class DocumentStatusState: ObservableObject {
+    @Published fileprivate(set) var currentContent: WorkspaceContent?
+    @Published fileprivate(set) var documentRevision = 0
+    @Published fileprivate(set) var previewRevision = 0
+    @Published fileprivate(set) var isDirty = false
+    @Published fileprivate(set) var hasExternalConflict = false
+    @Published fileprivate(set) var automaticSaveError: String?
+    @Published fileprivate(set) var pendingTrashUndo: TrashedItemRecord?
+    @Published fileprivate(set) var selectedTheme = EditorThemeName.default
 
     var documentURL: URL? {
         guard case .document(let url) = currentContent else { return nil }
+        return url
+    }
+
+    var previewURL: URL? {
+        guard case .readOnlyPreview(let url, _) = currentContent else { return nil }
         return url
     }
 
@@ -275,13 +274,96 @@ final class WorkspaceModel: ObservableObject {
         documentURL != nil && hasUnresolvedDocumentChanges
     }
 
+    var documentDisplayName: String {
+        documentURL?.lastPathComponent ?? "未选择文件"
+    }
+
+    fileprivate init() {}
+}
+
+@MainActor
+final class DocumentBufferState: ObservableObject {
+    @Published fileprivate(set) var text = ""
+
+    fileprivate init() {}
+}
+
+@MainActor
+final class WorkspaceModel {
+    static let shared = WorkspaceModel()
+
+    let tree: WorkspaceTreeState
+    let status: DocumentStatusState
+    let buffer: DocumentBufferState
+
+    var objectWillChange: AnyPublisher<Void, Never> {
+        tree.objectWillChange
+            .merge(with: status.objectWillChange)
+            .eraseToAnyPublisher()
+    }
+
+    var roots: [FileNode] { tree.roots }
+    var recentFolders: RecentFolderList { tree.recentFolders }
+    var gitHistory: GitHistoryModel? { tree.gitHistory }
+    var treeRevision: Int { tree.treeRevision }
+    var treeUpdate: TreeUpdate { tree.treeUpdate }
+    var treeSelectionURL: URL? {
+        get { tree.treeSelectionURL }
+        set {
+            guard tree.treeSelectionURL != newValue else { return }
+            let previousRootURL = activeRootURL(for: tree.treeSelectionURL)
+            tree.treeSelectionURL = newValue
+            refreshGitHistory(previousRootURL: previousRootURL)
+        }
+    }
+    var currentContent: WorkspaceContent? { status.currentContent }
+    var documentRevision: Int { status.documentRevision }
+    var previewRevision: Int { status.previewRevision }
+    var isDirty: Bool { status.isDirty }
+    @LiveTextBuffer private(set) var hasExternalConflict = false {
+        didSet {
+            if status.hasExternalConflict != hasExternalConflict {
+                status.hasExternalConflict = hasExternalConflict
+            }
+        }
+    }
+    var automaticSaveError: String? { status.automaticSaveError }
+    var pendingTrashUndo: TrashedItemRecord? { status.pendingTrashUndo }
+    var selectedTheme: EditorThemeName {
+        get { status.selectedTheme }
+        set {
+            guard status.selectedTheme != newValue else { return }
+            status.selectedTheme = newValue
+        }
+    }
+    @LiveTextBuffer var text = "" {
+        didSet {
+            buffer.text = text
+            guard !isApplyingDiskContent else { return }
+            hasUnflushedLiveEdits = false
+            setDirty(hasUnsavedTextDifference())
+            scheduleAutomaticSave()
+        }
+    }
+
+    var documentURL: URL? {
+        status.documentURL
+    }
+
+    var hasUnresolvedDocumentChanges: Bool {
+        status.hasUnresolvedDocumentChanges
+    }
+
+    var canSave: Bool {
+        status.canSave
+    }
+
     var previewURL: URL? {
-        guard case .readOnlyPreview(let url, _) = currentContent else { return nil }
-        return url
+        status.previewURL
     }
 
     var documentDisplayName: String {
-        documentURL?.lastPathComponent ?? "未选择文件"
+        status.documentDisplayName
     }
 
     var hasActiveWrite: Bool {
@@ -375,7 +457,9 @@ final class WorkspaceModel: ObservableObject {
         self.multiRootOpenConfirmer = multiRootOpenConfirmer
         self.abandonDocumentPrompt = abandonDocumentPrompt ?? Self.presentAbandonDocumentAlert
         self.externalConflictPrompt = externalConflictPrompt ?? Self.presentExternalConflictAlert
-        recentFolders = recentFoldersStore.load()
+        self.tree = WorkspaceTreeState(recentFolders: recentFoldersStore.load())
+        self.status = DocumentStatusState()
+        self.buffer = DocumentBufferState()
     }
 
     func chooseFolder() {
@@ -523,8 +607,10 @@ final class WorkspaceModel: ObservableObject {
         gitHistoryGeneration &+= 1
         gitHistoryTask?.cancel()
         gitHistoryTask = nil
-        gitHistory?.cancelPendingTasks()
-        gitHistory = nil
+        tree.gitHistory?.cancelPendingTasks()
+        if tree.gitHistory != nil {
+            tree.gitHistory = nil
+        }
 
         guard let rootURL else { return }
         let generation = gitHistoryGeneration
@@ -537,8 +623,11 @@ final class WorkspaceModel: ObservableObject {
                   self.gitHistoryGeneration == generation,
                   self.activeRootURL(for: self.treeSelectionURL) == rootURL else { return }
             self.gitHistoryTask = nil
-            self.gitHistory = repositoryURL.flatMap {
+            let nextHistory = repositoryURL.flatMap {
                 GitHistoryModel(repositoryURL: $0, reader: reader)
+            }
+            if self.tree.gitHistory !== nextHistory {
+                self.tree.gitHistory = nextHistory
             }
         }
     }
@@ -547,7 +636,7 @@ final class WorkspaceModel: ObservableObject {
         let previousRootURL = activeRootURL(for: treeSelectionURL)
         rootGeneration &+= 1
         cancelTreeTasks()
-        roots = newRoots
+        tree.roots = newRoots
         let rootURLs = newRoots.map(\.url)
         recentFoldersStore.saveRootFolderPaths(rootURLs.map(\.path))
         refreshGitHistory(previousRootURL: previousRootURL)
@@ -690,8 +779,8 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func publishTreeUpdate(_ kind: TreeUpdate.Kind) {
-        treeRevision += 1
-        let update = TreeUpdate(revision: treeRevision, kind: kind)
+        let nextRevision = tree.treeRevision + 1
+        let update = TreeUpdate(revision: nextRevision, kind: kind)
         switch kind {
         case .fullReload:
             treeUpdateHistory = [update]
@@ -701,12 +790,13 @@ final class WorkspaceModel: ObservableObject {
                 treeUpdateHistory.removeFirst(treeUpdateHistory.count - maxTreeUpdateHistory)
             }
         }
-        treeUpdate = update
+        tree.treeUpdate = update
+        tree.treeRevision = nextRevision
     }
 
     private func recordRecentFolder(_ url: URL) {
-        recentFolders.record(url)
-        recentFoldersStore.save(recentFolders)
+        tree.recentFolders.record(url)
+        recentFoldersStore.save(tree.recentFolders)
     }
 
     func openRecentFolder(at path: String, presentsError: Bool = true) async {
@@ -715,8 +805,8 @@ final class WorkspaceModel: ObservableObject {
             if presentsError {
                 presentError(FolbiError.invalidRootFolder(url), title: "无法打开文件夹")
             }
-            recentFolders.remove(url)
-            recentFoldersStore.save(recentFolders)
+            tree.recentFolders.remove(url)
+            recentFoldersStore.save(tree.recentFolders)
             return
         }
         let opened: Bool
@@ -726,14 +816,14 @@ final class WorkspaceModel: ObservableObject {
             opened = addRootFolder(url, presentsError: presentsError)
         }
         guard !opened, !Self.isExistingDirectory(url) else { return }
-        recentFolders.remove(url)
-        recentFoldersStore.save(recentFolders)
+        tree.recentFolders.remove(url)
+        recentFoldersStore.save(tree.recentFolders)
     }
 
     /// OUT: 清空最近文件夹并立即持久化，不弹确认（spec #38 §5）。
     func clearRecentFolders() {
-        recentFolders.clear()
-        recentFoldersStore.save(recentFolders)
+        tree.recentFolders.clear()
+        recentFoldersStore.save(tree.recentFolders)
     }
 
     func restoreRootFoldersAtLaunch() async {
@@ -760,8 +850,8 @@ final class WorkspaceModel: ObservableObject {
         let url = URL(fileURLWithPath: path, isDirectory: true)
         let opened = await openRootFolder(url, presentsError: false)
         guard !opened else { return }
-        recentFolders.remove(url)
-        recentFoldersStore.save(recentFolders)
+        tree.recentFolders.remove(url)
+        recentFoldersStore.save(tree.recentFolders)
     }
 
     @discardableResult
@@ -797,7 +887,7 @@ final class WorkspaceModel: ObservableObject {
             guard await confirmCanAbandonCurrentDocument() else { return false }
             resetContent(to: content)
             previewFingerprint = try? FileFingerprint(url: previewURL)
-            previewRevision += 1
+            status.previewRevision += 1
             treeSelectionURL = content.url
             return true
         }
@@ -806,7 +896,7 @@ final class WorkspaceModel: ObservableObject {
     func reloadActivePreview() {
         guard case .readOnlyPreview(let url, _) = currentContent else { return }
         previewFingerprint = try? FileFingerprint(url: url)
-        previewRevision += 1
+        status.previewRevision += 1
     }
 
     @discardableResult
@@ -868,6 +958,9 @@ final class WorkspaceModel: ObservableObject {
         guard liveTextProviderRevision == documentRevision,
               let liveText = liveTextProvider?() else { return }
         _text.update(liveText)
+        if buffer.text.utf8.count != liveText.utf8.count || buffer.text != liveText {
+            buffer.text = liveText
+        }
         hasUnflushedLiveEdits = false
         setDirty(hasUnsavedTextDifference())
     }
@@ -1231,7 +1324,9 @@ final class WorkspaceModel: ObservableObject {
     func clearPendingTrashUndo() {
         trashUndoDismissTask?.cancel()
         trashUndoDismissTask = nil
-        pendingTrashUndo = nil
+        if status.pendingTrashUndo != nil {
+            status.pendingTrashUndo = nil
+        }
     }
 
     private struct RenameOutcome {
@@ -1281,19 +1376,19 @@ final class WorkspaceModel: ObservableObject {
             let updatedContent = WorkspaceContent(fileURL: remappedContentURL)
             switch (existingContent, updatedContent) {
             case (.document, .document(let newDocumentURL)):
-                currentContent = .document(newDocumentURL)
+                status.currentContent = .document(newDocumentURL)
                 fingerprint = try? FileFingerprint(url: newDocumentURL)
                 hasExternalConflict = false
-                automaticSaveError = nil
+                setAutomaticSaveError(nil)
                 if isDirty {
                     scheduleAutomaticSave()
                 }
             case (.document, .image), (.document, .readOnlyPreview), (.document, .unsupportedFile):
                 if isDirty {
-                    currentContent = .document(remappedContentURL)
+                    status.currentContent = .document(remappedContentURL)
                     fingerprint = try? FileFingerprint(url: remappedContentURL)
                     hasExternalConflict = false
-                    automaticSaveError = nil
+                    setAutomaticSaveError(nil)
                     scheduleAutomaticSave()
                 } else {
                     resetContent(to: updatedContent)
@@ -1301,7 +1396,7 @@ final class WorkspaceModel: ObservableObject {
             case (.image, .image), (.image, .readOnlyPreview), (.image, .unsupportedFile),
                  (.readOnlyPreview, .image), (.readOnlyPreview, .readOnlyPreview), (.readOnlyPreview, .unsupportedFile),
                  (.unsupportedFile, .image), (.unsupportedFile, .readOnlyPreview), (.unsupportedFile, .unsupportedFile):
-                currentContent = updatedContent
+                status.currentContent = updatedContent
                 if case .readOnlyPreview(let url, _) = updatedContent {
                     previewFingerprint = try? FileFingerprint(url: url)
                 } else {
@@ -1372,7 +1467,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func showTrashUndoBanner(for record: TrashedItemRecord) {
         clearPendingTrashUndo()
-        pendingTrashUndo = record
+        status.pendingTrashUndo = record
         let recordID = record.id
         let duration = trashUndoDuration
         trashUndoDismissTask = Task { [weak self] in
@@ -1543,11 +1638,17 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func setDirty(_ dirty: Bool) {
-        if isDirty != dirty {
-            isDirty = dirty
+        if status.isDirty != dirty {
+            status.isDirty = dirty
         }
-        if !dirty, automaticSaveError != nil {
-            automaticSaveError = nil
+        if !dirty {
+            setAutomaticSaveError(nil)
+        }
+    }
+
+    private func setAutomaticSaveError(_ error: String?) {
+        if status.automaticSaveError != error {
+            status.automaticSaveError = error
         }
     }
 
@@ -1610,7 +1711,7 @@ final class WorkspaceModel: ObservableObject {
                 }
             } catch {
                 if documentURL == url {
-                    automaticSaveError = error.localizedDescription
+                    setAutomaticSaveError(error.localizedDescription)
                 }
                 return false
             }
@@ -1668,7 +1769,7 @@ final class WorkspaceModel: ObservableObject {
         savedText = textSnapshot
         setDirty(hasUnflushedLiveEdits || hasUnsavedTextDifference())
         hasExternalConflict = false
-        automaticSaveError = nil
+        setAutomaticSaveError(nil)
         if isDirty {
             scheduleAutomaticSave()
         }
@@ -1709,19 +1810,19 @@ final class WorkspaceModel: ObservableObject {
             }
         }
         cancelAutomaticSave()
-        if documentURL != url || text != loaded.text {
-            documentRevision += 1
+        if documentURL != url || text.utf8.count != loaded.text.utf8.count || text != loaded.text {
+            status.documentRevision += 1
         }
         isApplyingDiskContent = true
         text = loaded.text
         isApplyingDiskContent = false
         hasUnflushedLiveEdits = false
         savedText = loaded.text
-        currentContent = .document(url)
+        status.currentContent = .document(url)
         fingerprint = loaded.fingerprint
         setDirty(false)
         hasExternalConflict = false
-        automaticSaveError = nil
+        setAutomaticSaveError(nil)
         return true
     }
 
@@ -1733,12 +1834,12 @@ final class WorkspaceModel: ObservableObject {
         isApplyingDiskContent = false
         hasUnflushedLiveEdits = false
         savedText = ""
-        currentContent = content
+        status.currentContent = content
         fingerprint = nil
         previewFingerprint = nil
         setDirty(false)
         hasExternalConflict = false
-        automaticSaveError = nil
+        setAutomaticSaveError(nil)
     }
 
     func directoryForNewItem(from selectedURL: URL, rootURL: URL) throws -> URL {
@@ -1776,7 +1877,7 @@ final class WorkspaceModel: ObservableObject {
         guard previewURL == url else { return }
         if currentFingerprint != previewFingerprint {
             previewFingerprint = currentFingerprint
-            previewRevision += 1
+            status.previewRevision += 1
         }
     }
 

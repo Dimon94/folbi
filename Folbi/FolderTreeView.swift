@@ -45,7 +45,8 @@ enum FileTreeIcon {
 }
 
 struct FolderTreeView: NSViewRepresentable {
-    @ObservedObject var model: WorkspaceModel
+    let model: WorkspaceModel
+    @ObservedObject var tree: WorkspaceTreeState
     var onFileActivated: @MainActor () -> Void = {}
     @Environment(\.appearanceMode) private var appearanceMode
 
@@ -90,9 +91,9 @@ struct FolderTreeView: NSViewRepresentable {
         scrollView.drawsBackground = false
         context.coordinator.outlineView = outlineView
         context.coordinator.update(
-            roots: model.roots,
-            revision: model.treeRevision,
-            selectedURL: model.treeSelectionURL,
+            roots: tree.roots,
+            revision: tree.treeRevision,
+            selectedURL: tree.treeSelectionURL,
             usesBrandSkin: appearanceMode.usesBrandSkin
         )
         return scrollView
@@ -108,9 +109,9 @@ struct FolderTreeView: NSViewRepresentable {
                 : .controlBackgroundColor
         }
         context.coordinator.update(
-            roots: model.roots,
-            revision: model.treeRevision,
-            selectedURL: model.treeSelectionURL,
+            roots: tree.roots,
+            revision: tree.treeRevision,
+            selectedURL: tree.treeSelectionURL,
             usesBrandSkin: appearanceMode.usesBrandSkin
         )
     }
@@ -328,6 +329,8 @@ struct FolderTreeView: NSViewRepresentable {
             selectionTask?.cancel()
             let previousURL = model.treeSelectionURL
             let targetURL = node.url
+            lastSelectedURL = targetURL
+            hasSynchronizedSelection = true
             model.treeSelectionURL = targetURL
             guard !node.isDirectory else { return }
             selectionTask = Task { @MainActor [weak self] in
