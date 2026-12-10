@@ -1,0 +1,89 @@
+name: Stale Branch Audit
+
+on:
+  schedule:
+    - cron: '35 3 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: stale-branch-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  stale-branch-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Audit stale remote branches
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          STALE_DAYS: "30"
+        run: |
+          set -euo pipefail
+          git fetch --prune --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          default_ref="origin/${DEFAULT_BRANCH}"
+          now_ts=$(date -u +%s)
+          stale_cutoff=$((STALE_DAYS * 86400))
+          stale_count=0
+          checked_count=0
+          rows=""
+
+          while IFS=$'\t' read -r ref commit_ts commit_date; do
+            [ -z "$ref" ] && continue
+            case "$ref" in
+              origin|origin/HEAD|"$default_ref"|origin/stitch/*|origin/release/*|origin/release-*|origin/releases/*)
+                continue
+                ;;
+            esac
+
+            checked_count=$((checked_count + 1))
+            age_secs=$((now_ts - commit_ts))
+            age_days=$((age_secs / 86400))
+
+            reasons=()
+            if (( age_secs > stale_cutoff )); then
+              reasons+=("age>${STALE_DAYS}d")
+            fi
+
+            conflict_status="clean"
+            if ! git merge-tree --write-tree --no-messages "$default_ref" "$ref" >/dev/null 2>&1; then
+              conflict_status="conflict"
+              reasons+=("merge-conflict")
+            fi
+
+            ws_status="pass"
+            if ! git diff --check "${default_ref}...${ref}" >/dev/null 2>&1; then
+              ws_status="fail"
+              reasons+=("diff-check-fail")
+            fi
+
+            if (( ${#reasons[@]} > 0 )); then
+              stale_count=$((stale_count + 1))
+              reason_list=$(IFS=', '; echo "${reasons[*]}")
+              rows+=$'\n'"| \`${ref}\` | ${commit_date} | ${age_days}d | ${conflict_status} | ${ws_status} | ${reason_list} |"
+            fi
+          done < <(git for-each-ref --no-merged="$default_ref" --format='%(refname:short)%09%(committerdate:unix)%09%(committerdate:short)' refs/remotes/origin)
+
+          {
+            echo "## Stale Branch Audit"
+            echo ""
+            echo "- Default branch: \`${default_ref}\`"
+            echo "- Threshold: > ${STALE_DAYS} days, \`git merge-tree\` conflict, or \`git diff --check\` failure"
+            echo "- Excluded prefixes: \`origin/stitch/*\`, \`origin/release/*\`, \`origin/release-*\`, \`origin/releases/*\`"
+            echo "- Unmerged candidate branches inspected: ${checked_count}"
+            echo "- Stale or conflicting branches flagged: ${stale_count}"
+            echo ""
+            if (( stale_count == 0 )); then
+              echo "No stale or conflicting non-\`stitch/*\` remote branches detected."
+            else
+              echo "| Branch | Last Commit | Age | Merge Check | Diff Check | Reasons |"
+              echo "| --- | --- | --- | --- | --- | --- |"
+              printf '%s\n' "${rows#$'\n'}"
+            fi
+          } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
