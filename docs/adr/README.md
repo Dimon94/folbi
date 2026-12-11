@@ -1,12 +1,15 @@
 # Architecture Decision Records
 
-本目录保存难回退、有真实取舍或跨模块影响的架构决定。
+仅在以下三条**全部满足**时创建 ADR，缺一即跳过：
+1. 难回退，或涉及跨模块边界、外部合同、许可证与安全合规；
+2. 存在真实被否决的替代方案，且仅读代码与 `git log` 无法还原“为什么不选它”；
+3. 能写清推翻前提（什么条件变化时需要新 ADR supersede）。
 
-普通实现选择由代码、测试和最近的 AGENTS.md 说明。不要为局部变量、普通 helper 或格式调整创建 ADR。
+禁止入 ADR：可机械化的约束（改写 linter/测试/`tools/check-*`）、单票实现规格（字段/格式/命令细节）、复述现有代码状态、可逆局部重构。
 
 ## 命名
 
-使用四位编号和短标题：
+使用四位编号和短标题（严禁重号）：
 
     0001-short-decision-title.md
 
@@ -14,7 +17,7 @@
 
     # 决定标题（不带 ADR 编号前缀）
 
-    Status: proposed | accepted | superseded | rejected
+    Status: proposed | accepted | superseded (by ADR NNNN) | rejected
 
     Related: #issue、其他 ADR 编号、repo:// 证据链接
 
@@ -38,4 +41,4 @@
 
 证据（调研、spike、实测）以 `repo://` 链接内联引用，不单列 Verification 节。
 
-修改 accepted ADR 时，保留历史。新建 ADR 并把旧记录标为 superseded。
+若提案与 accepted ADR 冲突，明确指出冲突、证据和重开决定的理由，不静默覆盖。修改 accepted ADR 时保留历史：新建 ADR 并把旧记录标为 superseded。

@@ -76,6 +76,40 @@ def main() -> None:
         )
         assert any("open P1 entry" in f for f in MOD.check_deferred_hardening(root))
 
+        (root / "docs/agents").mkdir(parents=True)
+        (root / "AGENTS.md").write_text(
+            "<initialization></initialization>\n"
+            "<on_demand_docs>\n- x → repo://docs/agents/routed.md\n</on_demand_docs>\n",
+            encoding="utf-8",
+        )
+        (root / "docs/agents/routed.md").write_text("# Routed\n", encoding="utf-8")
+        (root / "docs/agents/orphan.md").write_text("# Orphan\n", encoding="utf-8")
+        reach = MOD.check_on_demand_reachability(root)
+        assert any("docs/agents/orphan.md: unreachable" in f for f in reach), reach
+        assert not any("routed.md" in f for f in reach), reach
+        (root / "docs/agents/orphan.md").unlink()
+        assert MOD.check_on_demand_reachability(root) == []
+
+        (root / ".gitignore").write_text("# comment\n*.tmp\n", encoding="utf-8")
+        (root / "ci.yml").write_text("# yaml comment\nname: ci\n", encoding="utf-8")
+        comments = MOD.check_comments(root)
+        assert any(".gitignore:1: comment forbidden" in f for f in comments), comments
+        assert any("ci.yml:1: comment forbidden" in f for f in comments), comments
+        (root / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+        (root / "ci.yml").write_text("name: ci\n", encoding="utf-8")
+        assert MOD.check_comments(root) == []
+
+        (root / "docs/adr/0002-old.md").write_text(
+            "# Old\n\nStatus: superseded (by ADR 0001)\n\n## Context\nx\n\n## Decision\ny\n\n## Consequences\nz\n",
+            encoding="utf-8",
+        )
+        assert MOD.check_adrs(root) == []
+        (root / "docs/adr/0003-bad.md").write_text(
+            "# Bad\n\nStatus: draft\n\n## Context\nx\n\n## Decision\ny\n\n## Consequences\nz\n",
+            encoding="utf-8",
+        )
+        assert any("0003-bad.md: missing valid Status" in f for f in MOD.check_adrs(root))
+
     print("ok: template check-governance unit tests passed")
 
 

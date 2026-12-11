@@ -93,7 +93,7 @@
 仅诊断任务按第 7 节交付报告。用户已明确选定含 issue 落账的修复工作流、且授权覆盖本次远程写入时，记录产物归个人 GitHub issue：
 
 - 可复现的缺陷先开 issue 再修；issue 描述写现象、复现命令、环境。无法复现的按第 1 节标 Unknown，挂 `needs-info`。
-- 标签流转按 repo://docs/agents/triage-labels.md：`needs-triage` 进场，评估后转 `ready-for-agent` / `ready-for-human` / `wontfix`。
+- 标签流转按 repo://docs/agents/issue-tracker.md 第 2 节：`needs-triage` 进场，评估后转 `ready-for-agent` / `ready-for-human` / `wontfix`。
 - 修复 PR 描述写 `Closes #<number>`；根因、复现与验证命令写进 issue 的 resolution comment 再关闭。
 - 未来启用 GitHub Actions 后，用 `gh` 回读 workflow run 和 job 日志，禁止凭单个状态码猜结论。
 

@@ -64,8 +64,9 @@ def iter_files(root: Path, *, name: str | None = None, suffix: str | None = None
 
 PRINCIPLE_LINE_RE = re.compile(r"^- (principle-[a-z-]+)：.+$")
 ADR_NAME_RE = re.compile(r"^(\d{4})-[a-z0-9-]+\.md$")
-ADR_STATUS_RE = re.compile(r"^Status:\s*(proposed|accepted|superseded|rejected)\s*$", re.MULTILINE)
+ADR_STATUS_RE = re.compile(r"^Status:\s*(proposed|accepted|superseded(?:\s*\([^)]+\))?|rejected)\s*$", re.MULTILINE)
 PLACEHOLDER_RE = re.compile(r"__[A-Z0-9_]+__")
+ON_DEMAND_BLOCK_RE = re.compile(r"^<on_demand_docs>\s*\n(.*?)\n^</on_demand_docs>", re.MULTILINE | re.DOTALL)
 REPO_RE = re.compile(
     r"repo://([A-Za-z0-9_./-]+?\.(?:md|sh|yml|yaml|json|py|toml))"
     r"(?:\s*第\s*(\d+)\s*节|\s*`?<([a-z_]+)>`?)?"
@@ -283,6 +284,40 @@ def check_bootstrap_consistency(root: Path) -> list[str]:
     return failures
 
 
+def check_on_demand_reachability(root: Path) -> list[str]:
+    agents = root / "AGENTS.md"
+    docs_dir = root / "docs/agents"
+    if not agents.is_file() or not docs_dir.is_dir():
+        return []
+    match = ON_DEMAND_BLOCK_RE.search(agents.read_text(encoding="utf-8"))
+    if not match:
+        return []
+    reachable: set[str] = set()
+    queue: list[str] = [
+        m.group(1)
+        for m in REPO_RE.finditer(match.group(1))
+        if m.group(1).startswith("docs/agents/")
+    ]
+    while queue:
+        rel = queue.pop()
+        if rel in reachable:
+            continue
+        target = root / rel
+        if not target.is_file():
+            continue
+        reachable.add(rel)
+        for m in REPO_RE.finditer(target.read_text(encoding="utf-8")):
+            nxt = m.group(1)
+            if nxt.startswith("docs/agents/") and nxt not in reachable:
+                queue.append(nxt)
+    failures: list[str] = []
+    for doc in sorted(docs_dir.glob("*.md")):
+        rel = doc.relative_to(root).as_posix()
+        if rel not in reachable:
+            failures.append(f"{rel}: unreachable from AGENTS.md <on_demand_docs>; route it or delete dead doc")
+    return failures
+
+
 def check_comments(root: Path) -> list[str]:
     failures: list[str] = []
     for path in iter_files(root, suffix=".py"):
@@ -292,6 +327,15 @@ def check_comments(root: Path) -> list[str]:
                 if row == 1 and col == 0 and tok_str.startswith("#!"):
                     continue
                 failures.append(f"{path.relative_to(root)}:{row}: comment forbidden: {tok_str}")
+    for path in iter_files(root, name=".gitignore"):
+        for row, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            if line.lstrip().startswith("#"):
+                failures.append(f"{path.relative_to(root)}:{row}: comment forbidden: {line}")
+    for ext in (".yml", ".yaml"):
+        for path in iter_files(root, suffix=ext):
+            for row, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                if line.lstrip().startswith("#"):
+                    failures.append(f"{path.relative_to(root)}:{row}: comment forbidden: {line}")
     return failures
 
 
@@ -300,6 +344,7 @@ def run_all(root: Path = ROOT) -> list[str]:
     failures.extend(check_claude_parity(root))
     failures.extend(check_pointers(root))
     failures.extend(check_principle_index(root))
+    failures.extend(check_on_demand_reachability(root))
     failures.extend(check_module_inventory(root))
     failures.extend(check_adrs(root))
     failures.extend(check_deferred_hardening(root))

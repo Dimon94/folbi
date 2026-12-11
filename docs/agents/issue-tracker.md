@@ -14,7 +14,7 @@ https://github.com/Dimon94/folbi
 - **读 issue**：按项目坐标打开对应 issue 页面。
 - **列 issue**：项目 issue 列表按 label 过滤。
 - **评论/关闭/打标**：用 GitHub issue 操作。
-- **triage 标签**：五个 canonical 角色与本仓 label 的映射见 repo://docs/agents/triage-labels.md。
+- **triage 标签**：五个 canonical 角色与本仓 label 的映射见 repo://docs/agents/issue-tracker.md 第 2 节。
 - **PR 关联修复**：PR 描述写 `Closes #<number>`。
 
 ## 当 skill 说 "publish to the issue tracker"
@@ -42,3 +42,15 @@ https://github.com/Dimon94/folbi
 ## 程序化访问
 
 任务范围内的 issue、GitHub Actions workflow run 与 job 日志查询可用 `gh`，不要求远程写入授权。创建或修改仓库、issue、PR、label、评论以及触发或重跑 Actions 都是写动作；Web UI 与 `gh` 同样按 repo://docs/agents/development-workflow.md 第 8 节判断授权。写后必须回读目标确认；不要把命令退出码当成最终事实。
+
+## 2. Triage 标签
+
+初始化时按目标托管平台替换为实际标签名，并在平台确认标签已存在：
+
+| 语义 | 默认标签 |
+| --- | --- |
+| 待分诊 | `needs-triage` |
+| 缺信息待补充 | `needs-info` |
+| 可交由代理执行 | `ready-for-agent` |
+| 需人工决策/处理 | `ready-for-human` |
+| 不处理 | `wontfix` |
