@@ -314,6 +314,10 @@ final class WorkspaceModel: ObservableObject {
     private var pendingLoadTask: Task<DocumentLoadResult, Error>?
     private var trashUndoDismissTask: Task<Void, Never>?
     private var consumedTrashUndoIDs: Set<UUID> = []
+    private var topUndoTrashRecordID: UUID?
+    private var lastRestoredTrashUndoID: UUID?
+    private var undoTrashPresentsErrorOverride: Bool?
+    private var lastTrashRestoreReopenTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
     private var gitHistoryGeneration: UInt64 = 0
     private var gitHistoryTask: Task<Void, Never>?
@@ -373,6 +377,7 @@ final class WorkspaceModel: ObservableObject {
         self.multiRootOpenConfirmer = multiRootOpenConfirmer
         self.abandonDocumentPrompt = abandonDocumentPrompt ?? Self.presentAbandonDocumentAlert
         self.externalConflictPrompt = externalConflictPrompt ?? Self.presentExternalConflictAlert
+        sidebarUndoManager.groupsByEvent = false
         recentFolders = recentFoldersStore.load()
     }
 
@@ -425,7 +430,7 @@ final class WorkspaceModel: ObservableObject {
 
         let root = FileNode(url: url, isDirectory: true)
         clearPendingTrashUndo()
-        sidebarUndoManager.removeAllActions()
+        resetSidebarUndoHistory()
         replaceRoots(with: [root])
         treeSelectionURL = root.url
         resetContent()
@@ -486,7 +491,7 @@ final class WorkspaceModel: ObservableObject {
         if pendingTrashUndo?.rootURL == rootURL {
             clearPendingTrashUndo()
         }
-        sidebarUndoManager.removeAllActions()
+        resetSidebarUndoHistory()
         if treeSelectionURL?.pathComponents.starts(with: rootComponents) == true {
             treeSelectionURL = nil
         }
@@ -1117,6 +1122,82 @@ final class WorkspaceModel: ObservableObject {
         registerUndo: Bool = true
     ) async -> Bool {
         let targetURL = url.standardizedFileURL
+        guard isModifiableItem(at: targetURL), root(containing: targetURL) != nil else { return false }
+
+        let affectsCurrentContent = currentContent.map { Self.url($0.url, isSameOrDescendantOf: targetURL) } ?? false
+        if affectsCurrentContent {
+            cancelAutomaticSave()
+            guard await confirmCanAbandonCurrentDocument() else { return false }
+        }
+
+        return performTrashNow(at: targetURL, presentsError: presentsError, registerUndo: registerUndo)
+    }
+
+    @discardableResult
+    func undoTrash(_ record: TrashedItemRecord? = nil, presentsError: Bool = true) async -> Bool {
+        guard let targetRecord = record ?? pendingTrashUndo else { return false }
+        if topUndoTrashRecordID == targetRecord.id, sidebarUndoManager.canUndo {
+            lastRestoredTrashUndoID = nil
+            lastTrashRestoreReopenTask = nil
+            undoTrashPresentsErrorOverride = presentsError
+            defer { undoTrashPresentsErrorOverride = nil }
+            sidebarUndoManager.undo()
+            guard lastRestoredTrashUndoID == targetRecord.id else {
+                return false
+            }
+            if let reopenTask = lastTrashRestoreReopenTask {
+                await reopenTask.value
+            }
+            return true
+        }
+        guard let restored = restoreTrashedItemNow(targetRecord, presentsError: presentsError) else {
+            return false
+        }
+        await reopenRestoredDocumentIfNeeded(restored)
+        return true
+    }
+
+    func waitForTrashRestoreReopen() async {
+        await lastTrashRestoreReopenTask?.value
+    }
+
+    func clearPendingTrashUndo() {
+        trashUndoDismissTask?.cancel()
+        trashUndoDismissTask = nil
+        pendingTrashUndo = nil
+    }
+
+    private func resetSidebarUndoHistory() {
+        sidebarUndoManager.removeAllActions()
+        consumedTrashUndoIDs.removeAll()
+        topUndoTrashRecordID = nil
+    }
+
+    private func registerSidebarUndo(
+        actionName: String,
+        _ handler: @escaping @MainActor (WorkspaceModel) -> Void
+    ) {
+        let openedGroup = sidebarUndoManager.groupingLevel == 0
+        if openedGroup {
+            sidebarUndoManager.beginUndoGrouping()
+        }
+        sidebarUndoManager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                handler(target)
+            }
+        }
+        sidebarUndoManager.setActionName(actionName)
+        if openedGroup {
+            sidebarUndoManager.endUndoGrouping()
+        }
+    }
+
+    @discardableResult
+    private func performTrashNow(
+        at targetURL: URL,
+        presentsError: Bool,
+        registerUndo: Bool
+    ) -> Bool {
         guard isModifiableItem(at: targetURL), let root = root(containing: targetURL) else { return false }
 
         var isDir: ObjCBool = false
@@ -1126,7 +1207,6 @@ final class WorkspaceModel: ObservableObject {
         let affectsCurrentContent = currentContent.map { Self.url($0.url, isSameOrDescendantOf: targetURL) } ?? false
         if affectsCurrentContent {
             cancelAutomaticSave()
-            guard await confirmCanAbandonCurrentDocument() else { return false }
         }
 
         let capturedDirty = affectsCurrentContent && isDirty
@@ -1159,17 +1239,16 @@ final class WorkspaceModel: ObservableObject {
                 )
                 showTrashUndoBanner(for: record)
                 if registerUndo {
-                    sidebarUndoManager.registerUndo(withTarget: self) { target in
-                        MainActor.assumeIsolated {
-                            guard !target.consumedTrashUndoIDs.contains(record.id) else { return }
-                            if let restored = target.restoreTrashedItemNow(record, presentsError: presentsError) {
-                                Task { @MainActor in
-                                    await target.reopenRestoredDocumentIfNeeded(restored)
-                                }
+                    topUndoTrashRecordID = record.id
+                    registerSidebarUndo(actionName: "移到废纸篓") { target in
+                        guard !target.consumedTrashUndoIDs.contains(record.id) else { return }
+                        let effectivePresentsError = target.undoTrashPresentsErrorOverride ?? presentsError
+                        if let restored = target.restoreTrashedItemNow(record, presentsError: effectivePresentsError) {
+                            target.lastTrashRestoreReopenTask = Task { @MainActor in
+                                await target.reopenRestoredDocumentIfNeeded(restored)
                             }
                         }
                     }
-                    sidebarUndoManager.setActionName("移到废纸篓")
                 }
             }
             return true
@@ -1179,22 +1258,6 @@ final class WorkspaceModel: ObservableObject {
             }
             return false
         }
-    }
-
-    @discardableResult
-    func undoTrash(_ record: TrashedItemRecord? = nil, presentsError: Bool = true) async -> Bool {
-        guard let targetRecord = record ?? pendingTrashUndo else { return false }
-        guard let restored = restoreTrashedItemNow(targetRecord, presentsError: presentsError) else {
-            return false
-        }
-        await reopenRestoredDocumentIfNeeded(restored)
-        return true
-    }
-
-    func clearPendingTrashUndo() {
-        trashUndoDismissTask?.cancel()
-        trashUndoDismissTask = nil
-        pendingTrashUndo = nil
     }
 
     private struct RenameOutcome {
@@ -1280,33 +1343,32 @@ final class WorkspaceModel: ObservableObject {
         refreshParentDirectoryNode(at: parentURL, in: root)
 
         if registerUndo {
+            clearPendingTrashUndo()
+            topUndoTrashRecordID = nil
             let previousName = oldURL.lastPathComponent
-            sidebarUndoManager.registerUndo(withTarget: self) { target in
-                MainActor.assumeIsolated {
-                    if !target.hasActiveWrite {
-                        if let outcome = target.performRenameNow(
-                            from: newURL,
+            registerSidebarUndo(actionName: "重命名") { target in
+                if !target.hasActiveWrite {
+                    if let outcome = target.performRenameNow(
+                        from: newURL,
+                        to: previousName,
+                        presentsError: presentsError,
+                        registerUndo: true
+                    ), let urlToLoad = outcome.documentToLoad {
+                        Task { @MainActor in
+                            await target.loadRenamedDocument(at: urlToLoad, presentsError: presentsError)
+                        }
+                    }
+                } else {
+                    Task { @MainActor in
+                        _ = await target.renameItem(
+                            at: newURL,
                             to: previousName,
                             presentsError: presentsError,
                             registerUndo: true
-                        ), let urlToLoad = outcome.documentToLoad {
-                            Task { @MainActor in
-                                await target.loadRenamedDocument(at: urlToLoad, presentsError: presentsError)
-                            }
-                        }
-                    } else {
-                        Task { @MainActor in
-                            _ = await target.renameItem(
-                                at: newURL,
-                                to: previousName,
-                                presentsError: presentsError,
-                                registerUndo: true
-                            )
-                        }
+                        )
                     }
                 }
             }
-            sidebarUndoManager.setActionName("重命名")
         }
 
         return RenameOutcome(documentToLoad: documentToLoad)
@@ -1351,6 +1413,9 @@ final class WorkspaceModel: ObservableObject {
         if pendingTrashUndo?.id == record.id {
             clearPendingTrashUndo()
         }
+        if topUndoTrashRecordID == record.id {
+            topUndoTrashRecordID = nil
+        }
         guard root(containing: record.originalURL)?.url == record.rootURL,
               consumedTrashUndoIDs.insert(record.id).inserted else { return nil }
 
@@ -1371,6 +1436,29 @@ final class WorkspaceModel: ObservableObject {
             try FileManager.default.moveItem(at: record.trashedURL, to: record.originalURL)
             refreshParentDirectoryNode(at: parentURL, in: root(containing: record.originalURL))
             treeSelectionURL = record.originalURL
+            lastRestoredTrashUndoID = record.id
+            if sidebarUndoManager.isUndoing {
+                registerSidebarUndo(actionName: "移到废纸篓") { target in
+                    let affectsCurrentContent = target.currentContent.map {
+                        Self.url($0.url, isSameOrDescendantOf: record.originalURL)
+                    } ?? false
+                    if affectsCurrentContent && (target.hasUnresolvedDocumentChanges || target.hasActiveWrite) {
+                        Task { @MainActor in
+                            _ = await target.trashItem(
+                                at: record.originalURL,
+                                presentsError: presentsError,
+                                registerUndo: true
+                            )
+                        }
+                    } else {
+                        _ = target.performTrashNow(
+                            at: record.originalURL,
+                            presentsError: presentsError,
+                            registerUndo: true
+                        )
+                    }
+                }
+            }
             return record
         } catch {
             if presentsError {
@@ -1381,9 +1469,12 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func reopenRestoredDocumentIfNeeded(_ record: TrashedItemRecord) async {
-        guard !record.isDirectory, record.restoredDocumentURL == record.originalURL else { return }
-        let opened = await openFile(at: record.originalURL)
-        if opened, record.hadDirtyDocument, let restoredText = record.restoredText, documentURL == record.originalURL {
+        guard let restoredDocumentURL = record.restoredDocumentURL,
+              Self.url(restoredDocumentURL, isSameOrDescendantOf: record.originalURL) else {
+            return
+        }
+        let opened = await openFile(at: restoredDocumentURL)
+        if opened, record.hadDirtyDocument, let restoredText = record.restoredText, documentURL == restoredDocumentURL {
             text = restoredText
         }
     }

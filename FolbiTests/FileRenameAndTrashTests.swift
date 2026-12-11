@@ -142,6 +142,51 @@ final class FileRenameAndTrashTests: XCTestCase {
         XCTAssertFalse(env.model.hasExternalConflict)
     }
 
+    func testUndoTrashFolderReopensDescendantDocumentAndRestoresDirtyBuffer() async throws {
+        let env = try makeEnvironment()
+        defer { env.cleanup() }
+
+        let folder = env.root.appendingPathComponent("Drafts", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("notes.md")
+        try "disk content".write(to: file, atomically: true, encoding: .utf8)
+
+        let openedRoot = await env.model.openRootFolder(env.root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedDoc = await env.model.openFile(at: file)
+        XCTAssertTrue(openedDoc)
+        env.model.text = "unsaved folder edit"
+        XCTAssertTrue(env.model.isDirty)
+
+        let trashed = await env.model.trashItem(at: folder, presentsError: false)
+        XCTAssertTrue(trashed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertNil(env.model.documentURL)
+        let record = try XCTUnwrap(env.model.pendingTrashUndo)
+
+        let restored = await env.model.undoTrash(record, presentsError: false)
+        XCTAssertTrue(restored)
+        XCTAssertNil(env.model.pendingTrashUndo)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(env.model.documentURL, file.standardizedFileURL)
+        XCTAssertEqual(env.model.text, "unsaved folder edit")
+        XCTAssertTrue(env.model.isDirty)
+        XCTAssertFalse(env.model.hasExternalConflict)
+
+        let trashedAgain = await env.model.trashItem(at: folder, presentsError: false)
+        XCTAssertTrue(trashedAgain)
+        XCTAssertNil(env.model.documentURL)
+
+        env.model.sidebarUndoManager.undo()
+        await env.model.waitForTrashRestoreReopen()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(env.model.documentURL, file.standardizedFileURL)
+        XCTAssertEqual(env.model.text, "unsaved folder edit")
+        XCTAssertTrue(env.model.isDirty)
+    }
+
     func testUndoTrashFailsSafelyWhenOriginalPathIsOccupied() async throws {
         let env = try makeEnvironment()
         defer { env.cleanup() }
@@ -279,6 +324,171 @@ final class FileRenameAndTrashTests: XCTestCase {
         XCTAssertEqual(env.model.treeSelectionURL, file.standardizedFileURL)
     }
 
+    func testBannerUndoPopsSidebarUndoStackSoNextUndoRevertsPriorRename() async throws {
+        let env = try makeEnvironment()
+        defer { env.cleanup() }
+
+        let fileA = env.root.appendingPathComponent("a.md")
+        let fileB = env.root.appendingPathComponent("b.md")
+        let fileC = env.root.appendingPathComponent("c.md")
+        try "A".write(to: fileA, atomically: true, encoding: .utf8)
+        try "C".write(to: fileC, atomically: true, encoding: .utf8)
+
+        let openedRoot = await env.model.openRootFolder(env.root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+
+        let renamed = await env.model.renameItem(at: fileA, to: "b.md", presentsError: false)
+        XCTAssertTrue(renamed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileB.path))
+
+        let trashed = await env.model.trashItem(at: fileC, presentsError: false)
+        XCTAssertTrue(trashed)
+        let record = try XCTUnwrap(env.model.pendingTrashUndo)
+
+        let restored = await env.model.undoTrash(record, presentsError: false)
+        XCTAssertTrue(restored)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileC.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileB.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileA.path))
+
+        env.model.sidebarUndoManager.undo()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileA.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileB.path))
+    }
+
+    func testRenameAfterTrashClearsPendingTrashUndoBanner() async throws {
+        let env = try makeEnvironment()
+        defer { env.cleanup() }
+
+        let fileA = env.root.appendingPathComponent("a.md")
+        let fileB = env.root.appendingPathComponent("b.md")
+        let fileC = env.root.appendingPathComponent("c.md")
+        try "A".write(to: fileA, atomically: true, encoding: .utf8)
+        try "C".write(to: fileC, atomically: true, encoding: .utf8)
+
+        let openedRoot = await env.model.openRootFolder(env.root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+
+        let trashed = await env.model.trashItem(at: fileC, presentsError: false)
+        XCTAssertTrue(trashed)
+        XCTAssertNotNil(env.model.pendingTrashUndo)
+
+        let renamed = await env.model.renameItem(at: fileA, to: "b.md", presentsError: false)
+        XCTAssertTrue(renamed)
+        XCTAssertNil(env.model.pendingTrashUndo)
+
+        env.model.sidebarUndoManager.undo()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileA.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileB.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileC.path))
+
+        env.model.sidebarUndoManager.undo()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileC.path))
+    }
+
+    func testSidebarUndoManagerRedoReTrashesItemWithFreshUndoEntry() async throws {
+        let env = try makeEnvironment()
+        defer { env.cleanup() }
+
+        let file = env.root.appendingPathComponent("notes.md")
+        try "hello".write(to: file, atomically: true, encoding: .utf8)
+
+        let openedRoot = await env.model.openRootFolder(env.root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+
+        let trashed = await env.model.trashItem(at: file, presentsError: false)
+        XCTAssertTrue(trashed)
+        let firstRecord = try XCTUnwrap(env.model.pendingTrashUndo)
+
+        env.model.sidebarUndoManager.undo()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(env.model.sidebarUndoManager.canRedo)
+
+        env.model.sidebarUndoManager.redo()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(env.model.sidebarUndoManager.canUndo)
+        let secondRecord = try XCTUnwrap(env.model.pendingTrashUndo)
+        XCTAssertNotEqual(secondRecord.id, firstRecord.id)
+        XCTAssertNotEqual(secondRecord.trashedURL, firstRecord.trashedURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondRecord.trashedURL.path))
+
+        env.model.sidebarUndoManager.undo()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondRecord.trashedURL.path))
+    }
+
+    func testTrashRedoPromptsBeforeDiscardingUnsavedEditsOnRestoredFile() async throws {
+        var promptCount = 0
+        let env = try makeEnvironment(abandonDocumentPrompt: { _ in
+            promptCount += 1
+            return .cancel
+        })
+        defer { env.cleanup() }
+
+        let file = env.root.appendingPathComponent("notes.md")
+        try "initial".write(to: file, atomically: true, encoding: .utf8)
+
+        let openedRoot = await env.model.openRootFolder(env.root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedDoc = await env.model.openFile(at: file)
+        XCTAssertTrue(openedDoc)
+
+        let trashed = await env.model.trashItem(at: file, presentsError: false)
+        XCTAssertTrue(trashed)
+
+        env.model.sidebarUndoManager.undo()
+        await env.model.waitForTrashRestoreReopen()
+        XCTAssertEqual(env.model.documentURL, file.standardizedFileURL)
+
+        env.model.text = "unsaved edit after restore"
+        XCTAssertTrue(env.model.isDirty)
+
+        env.model.sidebarUndoManager.redo()
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(promptCount, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(env.model.documentURL, file.standardizedFileURL)
+        XCTAssertEqual(env.model.text, "unsaved edit after restore")
+        XCTAssertTrue(env.model.isDirty)
+    }
+
+    func testAppDelegateValidatesAndDispatchesSidebarUndoAndRedo() async throws {
+        let env = try makeEnvironment()
+        defer { env.cleanup() }
+
+        let file = env.root.appendingPathComponent("notes.md")
+        try "hello".write(to: file, atomically: true, encoding: .utf8)
+
+        let openedRoot = await env.model.openRootFolder(env.root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+
+        let delegate = AppDelegate()
+        let undoItem = NSMenuItem(title: "Undo", action: #selector(AppDelegate.undo(_:)), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "Redo", action: #selector(AppDelegate.redo(_:)), keyEquivalent: "Z")
+        let unrelatedItem = NSMenuItem(title: "Other", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+
+        XCTAssertFalse(delegate.validateMenuItem(undoItem, for: env.model))
+        XCTAssertFalse(delegate.validateMenuItem(redoItem, for: env.model))
+        XCTAssertFalse(delegate.validateMenuItem(unrelatedItem, for: env.model))
+
+        let trashed = await env.model.trashItem(at: file, presentsError: false)
+        XCTAssertTrue(trashed)
+        XCTAssertTrue(delegate.validateMenuItem(undoItem, for: env.model))
+        XCTAssertEqual(undoItem.title, env.model.sidebarUndoManager.undoMenuItemTitle)
+        XCTAssertFalse(delegate.validateMenuItem(redoItem, for: env.model))
+
+        delegate.performUndo(for: env.model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertFalse(delegate.validateMenuItem(undoItem, for: env.model))
+        XCTAssertTrue(delegate.validateMenuItem(redoItem, for: env.model))
+        XCTAssertEqual(redoItem.title, env.model.sidebarUndoManager.redoMenuItemTitle)
+
+        delegate.performRedo(for: env.model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(delegate.validateMenuItem(undoItem, for: env.model))
+    }
+
     private struct TestEnvironment {
         let baseDirectory: URL
         let root: URL
@@ -292,7 +502,10 @@ final class FileRenameAndTrashTests: XCTestCase {
         }
     }
 
-    private func makeEnvironment(trashUndoDuration: Duration = .seconds(5)) throws -> TestEnvironment {
+    private func makeEnvironment(
+        trashUndoDuration: Duration = .seconds(5),
+        abandonDocumentPrompt: @escaping @MainActor (String) -> AbandonDocumentDecision = { _ in .discard }
+    ) throws -> TestEnvironment {
         let baseDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("FolbiRenameTrashTests-\(UUID().uuidString)", isDirectory: true)
             .resolvingSymlinksInPath()
@@ -311,7 +524,7 @@ final class FileRenameAndTrashTests: XCTestCase {
                 return destination
             },
             trashUndoDuration: trashUndoDuration,
-            abandonDocumentPrompt: { _ in .discard }
+            abandonDocumentPrompt: abandonDocumentPrompt
         )
         return TestEnvironment(
             baseDirectory: baseDirectory,

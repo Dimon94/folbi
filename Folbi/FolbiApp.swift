@@ -47,7 +47,7 @@ struct WindowSurfaceBridge: NSViewRepresentable {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @MainActor
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         handleTermination(for: WorkspaceModel.shared) { shouldTerminate in
@@ -68,6 +68,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reply(shouldTerminate)
         }
         return .terminateLater
+    }
+
+    @MainActor
+    @objc func undo(_ sender: Any?) {
+        performUndo(for: WorkspaceModel.shared)
+    }
+
+    @MainActor
+    @objc func redo(_ sender: Any?) {
+        performRedo(for: WorkspaceModel.shared)
+    }
+
+    @MainActor
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        validateMenuItem(menuItem, for: WorkspaceModel.shared)
+    }
+
+    @MainActor
+    func performUndo(for model: WorkspaceModel) {
+        model.sidebarUndoManager.undo()
+    }
+
+    @MainActor
+    func performRedo(for model: WorkspaceModel) {
+        model.sidebarUndoManager.redo()
+    }
+
+    @MainActor
+    func validateMenuItem(_ menuItem: NSMenuItem, for model: WorkspaceModel) -> Bool {
+        if menuItem.action == #selector(undo(_:)) {
+            menuItem.title = model.sidebarUndoManager.undoMenuItemTitle
+            return model.sidebarUndoManager.canUndo
+        }
+        if menuItem.action == #selector(redo(_:)) {
+            menuItem.title = model.sidebarUndoManager.redoMenuItemTitle
+            return model.sidebarUndoManager.canRedo
+        }
+        return false
     }
 }
 
