@@ -20,6 +20,8 @@
 | 日期 | 条目 | 类别 | 触发场景与影响 | 证据坐标 | 严重度 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-08-28 | 为公开安装包配置 Developer ID 签名与 Apple 公证 | 生产加固 | 用户从 GitHub 下载后，Gatekeeper 会拒绝普通双击启动，需要右键打开或手工放行。 | `security find-identity -v -p codesigning` 返回 0 个身份；`codesign --verify --deep --strict Folbi.app` 返回 `code object is not signed at all`；GitHub Release `v0.1.2` | P2 | Open |
+| 2026-12-11 | 将 Git 历史测试中的异步初始化移出 XCTest 自动闭包 | 深度测试 | `XCTUnwrap(await …)` 导致测试目标编译失败。 | repo://FolbiTests/DetailViewModeStateTests.swift:31、repo://FolbiTests/GitHistoryModelTests.swift:39、repo://FolbiTests/GitHistoryViewTests.swift:461 | P2 | Open |
+| 2026-12-11 | 将 5 MiB 文档测试改为异步等待 | 深度测试 | 同步等待阻塞主 actor，测试任务延迟执行并弹出待保存对话框。 | repo://FolbiTests/FolbiCoreTests.swift 的 `testMainThreadBlockingBenchmarkFor5MiBDocument` 和 `measureMainThreadDispatchWhilePumpingRunLoop` | P2 | Open |
 
 ## 收口记录
 

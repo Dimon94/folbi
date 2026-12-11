@@ -22,6 +22,7 @@ Status: active
       +-> ContentView / FolderTreeView -> WorkspaceModel -> DirectoryScannerActor / FileManager / FSEvents -> 本地文件夹
                                       |
                                       +-> EditorPane -> CodeEditSourceEditor -> CodeEditLanguages
+                                      |              -> PlainTextEditor -> AppKit NSTextView
                                       +-> ImagePanel（当前图片，内容源 = 图片文件；品牌皮肤只换承载表面） -> ImageOpenPolicy 判定 -> GIF 走 AnimatedImageView（NSImageView 包装，按帧时长播放）；其余格式走 ImageIO 降采样
                                       +-> FilePreviewView（只读文件预览，内容源 = 选中的文件 URL） -> PDFKit / Quick Look
                                       +-> MarkdownPreviewView（预览模式，内容源 = 编辑缓冲区；品牌皮肤换 Folbi Markdown 主题与承载表面） -> FenceAwareChunker 分块（后台线程） -> 每块一个 MarkdownUI 视图（LazyVStack 懒渲染） -> PreviewImageProvider -> ImagePathResolver（本地）/ MarkdownUI 默认网络加载（http(s)）
@@ -41,7 +42,8 @@ Status: active
 | `GitHistoryModel` | 当前 Git 仓库、提交列表分页、选中提交、选中文件、patch 结果与三栏加载态 | 工作区状态、UI、Git 写操作 | 异步 `init?(rootFolderURL:)`、`enterHistory`、`loadNextPage`、`selectCommit`、`selectFile` 与可观察状态 | `GitHistoryModelTests` |
 | `GitRepositoryReader` | 基于 `libgit2` 的进程内只读 Swift `actor`（向上发现、分页 revwalk、根提交感知与重命名检测、1 MiB 回调中止 patch、协同取消与错误映射） | Git 会话状态、UI、Git 写操作 | 异步 `repositoryTopLevel`、`commits`、`changedFiles`、`patch` | `GitRepositoryReaderTests` |
 | `FolderTreeView` | `NSOutlineView` 按顺序把 `roots` 全部投影为顶层项、按定向更新载荷对已挂接节点调用 `reloadItem(_:reloadChildren: true)`（仅根列表或品牌皮肤变更时回退 `reloadData()`）、展开未加载目录时请求异步加载，以及右键菜单（仅根节点有「从侧边栏移除」） | 文件树真相、后台磁盘扫描 | SwiftUI representable | `MultiRootScenarioTests` S10–S11、`DirectoryScannerTests` / 手工交互 |
-| `ContentView` / `EditorPane` | 窗口布局、工具栏、基础品牌表面投影、编辑器绑定（提交已确认正文）、主题选择器可见性、内容选中投影、Markdown 预览和历史模式切换、历史期间保持文档编辑器栈挂载、两类空态角色图与一次性进入动效 | 外观选择、主题偏好、磁盘状态、互斥不变量 | SwiftUI views | `FilePreviewScenarioTests`、`EmptyStateEntrancePolicyTests` + app build / repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
+| `ContentView` / `EditorPane` | 窗口布局、工具栏、基础品牌表面投影、按文档修订选择编辑器、提交已确认的正文、主题选择器可见性、内容选中投影、Markdown 预览和历史模式切换、历史期间保持文档编辑器栈挂载、两类空态角色图与一次性进入动效 | 外观选择、主题偏好、磁盘状态、互斥不变量 | SwiftUI views | `FilePreviewScenarioTests`、`EmptyStateEntrancePolicyTests` + app build / repo://docs/qa/2026-08-30-brand-upgrade-smoke.md |
+| `PlainTextEditor` | 长行文档的原生纯文本编辑、软换行和撤销 | 编辑缓冲区真相、磁盘写入 | `PlainTextEditor`、`onEdit` | 真实窗口打开长行 JSON、编辑并切换文件 |
 | `GitHistoryView` | 三栏历史视图布局（HSplitView 可拖分隔线）与选中联动（提交 → 变更文件 → 单文件差异，List 原生选中）、提交列表滚动分页（List 末项 anchor 触发）、品牌皮肤的三栏容器、表头、列表选中态、分隔线与差异 hunk/gutter 表面投影、变更文件状态徽标（新增/修改/删除/重命名）、统一单列内联差异行解析与双 gutter 行号、行级懒渲染（`InlineDiffView`）、合并/二进制/超限/失败内联占位 | Git 会话状态、Git 写操作、外观选择 | `GitHistoryView`、`InlineDiffView` | `GitHistoryViewTests` + app build / 手工交互 |
 | `MarkdownPreviewView` | Markdown 预览的分块懒渲染、「是否可预览」判定与品牌主题投影 | 磁盘状态、编辑缓冲区内容、外观选择 | `MarkdownPreviewView`、`MarkdownPreviewability.isPreviewable` | `MarkdownPreviewabilityTests` + app build / 手工设计 QA |
 | `FenceAwareChunker` | Markdown 源文本按顶层块边界的 fence 感知切分（纯函数） | 磁盘状态、缓冲区状态 | `FenceAwareChunker.split` | `FenceAwareChunkerTests` |
@@ -60,6 +62,7 @@ Status: active
 
 - 文件树不隐藏点文件，只加载已展开目录，并让文件夹排在文件之前。
 - 只编辑普通 UTF-8 文本文件；单文件不超过 5 MiB。
+- 后台加载按 `DocumentEditorKind` 判定长行。超过 `maximumHighlightedLineLength` 个 UTF-16 代码单元的单行会让当前文档修订使用原生纯文本编辑器。两种编辑器都把已确认的正文提交给同一个工作区模型。
 - 不静默丢弃未保存修改，也不静默覆盖外部修改。
 - `WorkspaceModel` 是工作区状态和磁盘写副作用的唯一 owner；UI 与编辑器只是投影。Git 会话状态归 Git 历史模型（ADR 0002，#36），只读且无磁盘副作用。
 - 符号链接目录不按目录递归，避免循环遍历。

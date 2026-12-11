@@ -504,6 +504,10 @@ private struct DocumentStatusBar: View {
                 .truncationMode(.middle)
                 .help(documentURL.path)
             Spacer(minLength: 8)
+            if model.documentEditorKind == .plainText {
+                Text("纯文本（长行）")
+                    .foregroundStyle(surfaceTheme.secondaryText)
+            }
             if model.hasExternalConflict {
                 HStack(spacing: 6) {
                     Label("磁盘内容已变化", systemImage: "exclamationmark.triangle.fill")
@@ -639,44 +643,72 @@ private struct EditorPane: View {
     @State private var languageCache = DetectedLanguageCache()
 
     var body: some View {
-        SourceEditor(
-            committedText,
-            language: languageCache.language(
-                for: documentURL,
-                revision: model.documentRevision,
-                text: { model.text }
-            ),
-            configuration: configuration,
-            state: $editorState,
-            coordinators: [editorInput]
-        )
+        Group {
+            switch model.documentEditorKind {
+            case .source:
+                SourceEditor(
+                    committedText,
+                    language: languageCache.language(
+                        for: documentURL,
+                        revision: model.documentRevision,
+                        text: { model.text }
+                    ),
+                    configuration: configuration,
+                    state: $editorState,
+                    coordinators: [editorInput]
+                )
+            case .plainText:
+                PlainTextEditor(
+                    text: model.text,
+                    font: font,
+                    textColor: theme.text.color,
+                    backgroundColor: theme.background,
+                    insertionPointColor: theme.insertionPoint,
+                    isEditable: isEditable,
+                    onEdit: commitText
+                )
+            }
+        }
         .accessibilityLabel("\(model.documentDisplayName) 编辑器")
     }
 
     private var committedText: Binding<String> {
-        let revision = model.documentRevision
+        let commit = commitText
         return Binding(get: { model.text }, set: { _ in
             DispatchQueue.main.async {
-                guard isEditable, model.documentURL == documentURL, model.documentRevision == revision,
-                      let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
-                let text = textView.string
-                if model.text.utf8.count != text.utf8.count || model.text != text {
-                    model.text = text
-                }
+                guard let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
+                commit(textView.string)
             }
         })
+    }
+
+    private var commitText: (String) -> Void {
+        let revision = model.documentRevision
+        return { text in
+            guard isEditable, model.documentURL == documentURL, model.documentRevision == revision else { return }
+            if model.text.utf8.count != text.utf8.count || model.text != text {
+                model.text = text
+            }
+        }
+    }
+
+    private var theme: EditorTheme {
+        EditorThemes.effectiveTheme(
+            selected: model.selectedTheme,
+            appearanceMode: appearanceMode,
+            colorScheme: colorScheme
+        )
+    }
+
+    private var font: NSFont {
+        .monospacedSystemFont(ofSize: 13, weight: .regular)
     }
 
     private var configuration: SourceEditorConfiguration {
         SourceEditorConfiguration(
             appearance: .init(
-                theme: EditorThemes.effectiveTheme(
-                    selected: model.selectedTheme,
-                    appearanceMode: appearanceMode,
-                    colorScheme: colorScheme
-                ),
-                font: .monospacedSystemFont(ofSize: 13, weight: .regular),
-                // 超长行软换行（issue #48）：false 时内容随最长行横向扩展，溢出 UI 边界。
+                theme: theme,
+                font: font,
                 wrapLines: true
             ),
             behavior: .init(

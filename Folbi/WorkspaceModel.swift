@@ -243,6 +243,7 @@ final class WorkspaceModel: ObservableObject {
     }
     @Published private(set) var currentContent: WorkspaceContent?
     @Published private(set) var documentRevision = 0
+    private(set) var documentEditorKind: DocumentEditorKind = .source
     @Published private(set) var previewRevision = 0
     @Published private(set) var isDirty = false
     @Published private(set) var hasExternalConflict = false
@@ -1752,6 +1753,7 @@ final class WorkspaceModel: ObservableObject {
             }
         }
         cancelAutomaticSave()
+        documentEditorKind = loaded.editorKind
         if documentURL != url || text != loaded.text {
             documentRevision += 1
         }
@@ -2001,6 +2003,7 @@ private final class FSEventsWatcher {
 private struct DocumentLoadResult: Sendable {
     let text: String
     let fingerprint: FileFingerprint
+    let editorKind: DocumentEditorKind
 }
 
 private enum ConditionalWriteResult: Sendable {
@@ -2027,7 +2030,11 @@ private actor DocumentIOActor {
         let loadedFingerprint = try FileFingerprint(url: url)
         let loadedText = try DocumentIO.readUTF8Text(at: url, maximumBytes: maximumBytes)
         try Task.checkCancellation()
-        return DocumentLoadResult(text: loadedText, fingerprint: loadedFingerprint)
+        return DocumentLoadResult(
+            text: loadedText,
+            fingerprint: loadedFingerprint,
+            editorKind: DocumentEditorKind(text: loadedText)
+        )
     }
 
     func write(text: String, to url: URL) async throws -> FileFingerprint {

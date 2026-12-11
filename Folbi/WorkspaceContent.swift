@@ -1,6 +1,31 @@
 import Foundation
 import UniformTypeIdentifiers
 
+enum DocumentEditorKind: Sendable {
+    case source
+    case plainText
+
+    private static let maximumHighlightedLineLength = 8_192
+
+    init(text: String) {
+        self = .source
+        guard text.utf16.count > Self.maximumHighlightedLineLength else { return }
+
+        let contents = text as NSString
+        var start = 0
+        while start < contents.length {
+            var end = 0
+            var contentsEnd = 0
+            contents.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: start, length: 0))
+            if contentsEnd - start > Self.maximumHighlightedLineLength {
+                self = .plainText
+                return
+            }
+            start = end
+        }
+    }
+}
+
 enum WorkspaceContent: Equatable {
     case document(URL)
     case image(URL)
