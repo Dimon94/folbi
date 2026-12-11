@@ -331,10 +331,9 @@ struct GitHistoryView: View {
             } else if model.isLoadingChangedFiles {
                 loadingPlaceholder("正在加载变更文件…")
             } else if model.changedFiles.isEmpty {
-                // diff 执行失败时横幅已承担占位，正文留空；
-                // 空输出即合并提交（#44 模型语义，spec #42 §5）。
                 if model.changedFilesError == nil {
-                    HistoryColumnPlaceholder(message: "合并提交，不展示差异", systemImage: "arrow.triangle.merge")
+                    let placeholder = Self.emptyChangedFilesPlaceholder(for: model.selectedCommit)
+                    HistoryColumnPlaceholder(message: placeholder.message, systemImage: placeholder.systemImage)
                 }
             } else {
                 List(selection: Self.fileSelectionBinding(model: model)) {
@@ -431,11 +430,11 @@ struct GitHistoryView: View {
         if model.selectedCommit == nil {
             HistoryColumnPlaceholder(message: "选中提交后显示", systemImage: "doc.text")
         } else if model.selectedFile == nil {
-            if !model.isLoadingChangedFiles && model.patchResult == .mergeCommit {
-                HistoryColumnPlaceholder(message: "合并提交，不展示差异", systemImage: "arrow.triangle.merge")
-            } else {
-                HistoryColumnPlaceholder(message: "选中文件后显示", systemImage: "doc.text")
-            }
+            let placeholder = Self.unselectedFileDiffPlaceholder(
+                patchResult: model.patchResult,
+                isLoadingChangedFiles: model.isLoadingChangedFiles
+            )
+            HistoryColumnPlaceholder(message: placeholder.message, systemImage: placeholder.systemImage)
         } else if model.isLoadingPatch {
             if let text = model.retainedPatchText {
                 ProgressView()
@@ -447,8 +446,8 @@ struct GitHistoryView: View {
             }
         } else {
             switch model.patchResult {
-            case .content(let text):
-                selectedFileDiff(text)
+            case .content(let text, let isLossyDecoded):
+                selectedFileDiff(text, isLossyDecoded: isLossyDecoded)
             case .exceedsLimit:
                 HistoryColumnPlaceholder(message: "差异超过 1 MiB 上限，无法显示。", systemImage: "exclamationmark.triangle")
             case .binary:
@@ -460,10 +459,10 @@ struct GitHistoryView: View {
                         .equatable()
                 }
             case .mergeCommit:
-                // 防御分支：合并提交无变更文件可选，正常到不了这里。
                 HistoryColumnPlaceholder(message: "合并提交，不展示差异", systemImage: "arrow.triangle.merge")
+            case .emptyCommit:
+                HistoryColumnPlaceholder(message: "此提交无文件变更", systemImage: "doc.text")
             case nil:
-                // 防御分支：选中文件后模型同步给出 patchResult，不会停留于此。
                 HistoryColumnPlaceholder(message: "选中文件后显示", systemImage: "doc.text")
             }
         }
@@ -481,14 +480,39 @@ struct GitHistoryView: View {
         .background(surfaceTheme.primarySurface)
     }
 
-    private func selectedFileDiff(_ patchText: String) -> some View {
+    private func selectedFileDiff(_ patchText: String, isLossyDecoded: Bool) -> some View {
         VStack(spacing: 0) {
             if let file = model.selectedFile {
                 columnHeader(displayPath(of: file), patchText: patchText)
             }
+            if isLossyDecoded {
+                lossyUTF8NoticeBanner
+            }
             InlineDiffView(patchText: patchText)
                 .equatable()
                 .background(surfaceTheme.primarySurface)
+        }
+    }
+
+    private var lossyUTF8NoticeBanner: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(surfaceTheme.secondaryText)
+                    .accessibilityHidden(true)
+                Text(Self.lossyUTF8NoticeMessage)
+                    .font(.caption)
+                    .foregroundStyle(surfaceTheme.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(surfaceTheme.layeredSurface)
+            Divider()
+                .overlay(surfaceTheme.divider)
         }
     }
 
@@ -570,6 +594,28 @@ struct GitHistoryView: View {
             Divider()
                 .overlay(surfaceTheme.divider)
         }
+    }
+
+    static let lossyUTF8NoticeMessage = "检测到非 UTF-8 字节，已按容错模式显示。"
+
+    static func emptyChangedFilesPlaceholder(for commit: GitCommit?) -> (message: String, systemImage: String) {
+        if commit?.isMergeCommit == true {
+            return ("合并提交，不展示差异", "arrow.triangle.merge")
+        }
+        return ("此提交无文件变更", "doc.text")
+    }
+
+    static func unselectedFileDiffPlaceholder(
+        patchResult: GitPatchResult?,
+        isLoadingChangedFiles: Bool
+    ) -> (message: String, systemImage: String) {
+        if !isLoadingChangedFiles && patchResult == .mergeCommit {
+            return ("合并提交，不展示差异", "arrow.triangle.merge")
+        }
+        if !isLoadingChangedFiles && patchResult == .emptyCommit {
+            return ("此提交无文件变更", "doc.text")
+        }
+        return ("选中文件后显示", "doc.text")
     }
 
     static func authorDisplayText(for commit: GitCommit) -> String {

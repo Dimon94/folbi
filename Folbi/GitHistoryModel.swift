@@ -8,10 +8,11 @@ import Foundation
 // TEST: repo://FolbiTests/GitHistoryModelTests.swift
 
 enum GitPatchResult: Equatable {
-    case content(String)
+    case content(String, isLossyDecoded: Bool = false)
     case exceedsLimit
     case binary
     case mergeCommit
+    case emptyCommit
     case failure(GitError, retainedContent: String?)
 }
 
@@ -161,7 +162,7 @@ final class GitHistoryModel: ObservableObject {
                 self.changedFilesTask = nil
                 self.isLoadingChangedFiles = false
                 self.changedFiles = files
-                self.patchResult = files.isEmpty ? .mergeCommit : nil
+                self.patchResult = files.isEmpty ? (commit.isMergeCommit ? .mergeCommit : .emptyCommit) : nil
                 self.changedFilesError = nil
             } catch is CancellationError {
                 if let self, self.changedFilesGeneration == generation {
@@ -199,7 +200,12 @@ final class GitHistoryModel: ObservableObject {
         isLoadingPatch = true
         patchTask = Task { [weak self] in
             do {
-                let patch = try await reader.patch(of: commit.hash, path: file.path, in: repositoryURL)
+                let patch = try await reader.patch(
+                    of: commit.hash,
+                    path: file.path,
+                    previousPath: file.previousPath,
+                    in: repositoryURL
+                )
                 guard let self, !Task.isCancelled, self.patchGeneration == generation else { return }
                 self.patchTask = nil
                 self.isLoadingPatch = false
@@ -241,19 +247,22 @@ final class GitHistoryModel: ObservableObject {
 
     var retainedPatchText: String? {
         switch patchResult {
-        case .content(let text), .failure(_, let text?): text
+        case .content(let text, _), .failure(_, let text?): text
         default: nil
         }
     }
 
     private func classify(_ patch: GitPatch) -> GitPatchResult {
-        if patch.text.utf8.count > Self.maximumPatchBytes {
+        if patch.rawByteCount > Self.maximumPatchBytes {
             return .exceedsLimit
         }
         if Self.containsBinaryMarker(in: patch.text) {
             return .binary
         }
-        return patch.text.isEmpty ? .mergeCommit : .content(patch.text)
+        if patch.text.isEmpty {
+            return selectedCommit?.isMergeCommit == true ? .mergeCommit : .content("")
+        }
+        return .content(patch.text, isLossyDecoded: patch.isLossyDecoded)
     }
 
     private static let binaryLinePrefix = Array("Binary files ".utf8)

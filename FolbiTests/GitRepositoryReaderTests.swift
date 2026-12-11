@@ -349,6 +349,154 @@ final class GitRepositoryReaderTests: XCTestCase {
         }
     }
 
+    func testReaderProducesScopedRenamePatchesForPureAndEditedRenames() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+
+        try Data("pure line\n".utf8).write(to: repository.appendingPathComponent("pure-old.txt"))
+        let originalConfig = [
+            "# Folbi Configuration",
+            "encoding = \"auto\"",
+            "mode = \"strict\"",
+            "read_only = true",
+            "",
+        ].joined(separator: "\n")
+        try Data(originalConfig.utf8).write(to: repository.appendingPathComponent("config-old.txt"))
+        try GitTestSupport.commitAll(subject: "base", in: repository)
+
+        try runGit(["mv", "pure-old.txt", "pure-new.txt"], in: repository)
+        try runGit(["mv", "config-old.txt", "config-new.txt"], in: repository)
+        let updatedConfig = [
+            "# Folbi Configuration",
+            "encoding = \"auto\"",
+            "mode = \"lenient\"",
+            "read_only = true",
+            "",
+        ].joined(separator: "\n")
+        try Data(updatedConfig.utf8).write(to: repository.appendingPathComponent("config-new.txt"))
+        try Data("replacement\n".utf8).write(to: repository.appendingPathComponent("pure-old.txt"))
+        try GitTestSupport.commitAll(subject: "renames", in: repository)
+
+        let reader = GitRepositoryReader()
+        let commits = try await reader.commits(in: repository, skip: 0, maxCount: 2)
+        let renameCommit = try XCTUnwrap(commits.first { $0.subject == "renames" })
+
+        let editedPatch = try await reader.patch(
+            of: renameCommit.hash,
+            path: "config-new.txt",
+            previousPath: "config-old.txt",
+            in: repository
+        )
+        XCTAssertFalse(editedPatch.isLossyDecoded)
+        XCTAssertTrue(editedPatch.text.contains("rename from config-old.txt"))
+        XCTAssertTrue(editedPatch.text.contains("rename to config-new.txt"))
+        XCTAssertTrue(editedPatch.text.contains("-mode = \"strict\""))
+        XCTAssertTrue(editedPatch.text.contains("+mode = \"lenient\""))
+        XCTAssertFalse(editedPatch.text.contains("+# Folbi Configuration"))
+
+        let pureRepo = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: pureRepo) }
+        let pureCommits = try await reader.commits(in: pureRepo, skip: 0, maxCount: 2)
+        let pureRenameCommit = try XCTUnwrap(pureCommits.first { $0.subject == "second" })
+        let purePatch = try await reader.patch(
+            of: pureRenameCommit.hash,
+            path: "renamed.txt",
+            previousPath: "old.txt",
+            in: pureRepo
+        )
+        XCTAssertTrue(purePatch.text.contains("rename from old.txt"))
+        XCTAssertTrue(purePatch.text.contains("rename to renamed.txt"))
+        XCTAssertFalse(purePatch.text.contains("+rename"))
+        XCTAssertFalse(purePatch.text.contains("@@"))
+
+        let unmatchedPatch = try await reader.patch(
+            of: renameCommit.hash,
+            path: "pure-new.txt",
+            previousPath: "pure-old.txt",
+            in: repository
+        )
+        XCTAssertFalse(unmatchedPatch.text.contains("+replacement"))
+    }
+
+    func testReaderRejectsInvalidPreviousPathBeforeExecution() async {
+        let tracker = OperationExecutionTracker()
+        let reader = GitRepositoryReader(beforeOperation: { _ in
+            tracker.markExecuted()
+        })
+        let hash = String(repeating: "a", count: 40)
+        let repository = URL(fileURLWithPath: "/tmp/repository")
+
+        do {
+            _ = try await reader.patch(of: hash, path: "new.txt", previousPath: "", in: repository)
+            XCTFail("Expected GitError.parseFailed")
+        } catch {
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+        do {
+            _ = try await reader.patch(of: hash, path: nil, previousPath: "old.txt", in: repository)
+            XCTFail("Expected GitError.parseFailed")
+        } catch {
+            XCTAssertEqual(error as? GitError, .parseFailed)
+        }
+        XCTAssertFalse(tracker.didExecute)
+    }
+
+    func testReaderRecordsParentCountForRootNormalEmptyAndMergeCommits() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+
+        try GitTestSupport.commitText("root\n", path: "root.txt", subject: "root", in: repository)
+        try runGit(["commit", "--allow-empty", "-q", "-m", "empty"], in: repository)
+
+        let mainBranch = try GitTestSupport.gitOutput(["branch", "--show-current"], in: repository)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        try GitTestSupport.runGit(["switch", "-q", "-c", "side"], in: repository)
+        try GitTestSupport.commitText("side\n", path: "side.txt", subject: "side", in: repository)
+        try GitTestSupport.runGit(["switch", "-q", mainBranch], in: repository)
+        try GitTestSupport.commitText("main\n", path: "main.txt", subject: "main", in: repository)
+        try GitTestSupport.runGit(["merge", "-q", "--no-ff", "side", "-m", "merge"], in: repository)
+
+        let reader = GitRepositoryReader()
+        let commits = try await reader.commits(in: repository, skip: 0, maxCount: 10)
+        let rootCommit = try XCTUnwrap(commits.first { $0.subject == "root" })
+        let emptyCommit = try XCTUnwrap(commits.first { $0.subject == "empty" })
+        let mainCommit = try XCTUnwrap(commits.first { $0.subject == "main" })
+        let mergeCommit = try XCTUnwrap(commits.first { $0.subject == "merge" })
+
+        XCTAssertEqual(rootCommit.parentCount, 0)
+        XCTAssertFalse(rootCommit.isMergeCommit)
+        XCTAssertEqual(emptyCommit.parentCount, 1)
+        XCTAssertFalse(emptyCommit.isMergeCommit)
+        XCTAssertEqual(mainCommit.parentCount, 1)
+        XCTAssertFalse(mainCommit.isMergeCommit)
+        XCTAssertEqual(mergeCommit.parentCount, 2)
+        XCTAssertTrue(mergeCommit.isMergeCommit)
+
+        let emptyFiles = try await reader.changedFiles(of: emptyCommit.hash, in: repository)
+        XCTAssertEqual(emptyFiles, [])
+    }
+
+    func testReaderDecodesSmallNonUTF8PatchWithLossyFallback() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+
+        var gbkData = Data("header=legacy\n".utf8)
+        gbkData.append(contentsOf: [0xC4, 0xE3, 0xBA, 0xC3, 0x0A])
+        try gbkData.write(to: repository.appendingPathComponent("legacy.txt"))
+        try GitTestSupport.commitAll(subject: "legacy", in: repository)
+
+        let reader = GitRepositoryReader()
+        let commits = try await reader.commits(in: repository, skip: 0, maxCount: 1)
+        let commit = try XCTUnwrap(commits.first)
+
+        let patch = try await reader.patch(of: commit.hash, path: "legacy.txt", in: repository)
+        XCTAssertTrue(patch.isLossyDecoded)
+        XCTAssertGreaterThan(patch.rawByteCount, 0)
+        XCTAssertLessThan(patch.rawByteCount, GitRepositoryReader.maximumPatchBytes)
+        XCTAssertTrue(patch.text.contains("+header=legacy"))
+        XCTAssertTrue(patch.text.contains("\u{FFFD}"))
+    }
+
     private func makeRepository() throws -> URL {
         let repository = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         try runGit(["init", "-q"], in: repository)

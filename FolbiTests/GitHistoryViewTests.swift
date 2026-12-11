@@ -442,6 +442,94 @@ final class GitHistoryViewTests: XCTestCase {
         )
     }
 
+    func testRowsParseEditedRenamePatchWithoutFullFileAddition() {
+        let patch = patchText([
+            "diff --git a/old.txt b/renamed.txt",
+            "similarity index 75%",
+            "rename from old.txt",
+            "rename to renamed.txt",
+            "index 1111111..2222222 100644",
+            "--- a/old.txt",
+            "+++ b/renamed.txt",
+            "@@ -1,3 +1,3 @@",
+            " keep-first",
+            "-mode = strict",
+            "+mode = lenient",
+            " keep-last",
+        ])
+
+        XCTAssertEqual(InlineDiffParser.rows(from: patch), [
+            .hunkHeader(id: 0, text: "@@ -1,3 +1,3 @@"),
+            .line(id: 1, kind: .context, oldLine: 1, newLine: 1, text: "keep-first"),
+            .line(id: 2, kind: .deleted, oldLine: 2, newLine: nil, text: "mode = strict"),
+            .line(id: 3, kind: .added, oldLine: nil, newLine: 2, text: "mode = lenient"),
+            .line(id: 4, kind: .context, oldLine: 3, newLine: 3, text: "keep-last"),
+        ])
+    }
+
+    func testPlaceholdersDistinguishEmptyNonMergeCommitFromMergeCommit() {
+        let hash = String(repeating: "b", count: 40)
+        let emptyCommit = GitCommit(
+            hash: hash,
+            authorName: "Dimon",
+            authorEmail: "dimon@folbi.app",
+            authorDate: Date(timeIntervalSince1970: 1_700_000_000),
+            subject: "empty",
+            parentCount: 1
+        )
+        let rootCommit = GitCommit(
+            hash: hash,
+            authorName: "Dimon",
+            authorEmail: "dimon@folbi.app",
+            authorDate: Date(timeIntervalSince1970: 1_700_000_000),
+            subject: "root",
+            parentCount: 0
+        )
+        let mergeCommit = GitCommit(
+            hash: hash,
+            authorName: "Dimon",
+            authorEmail: "dimon@folbi.app",
+            authorDate: Date(timeIntervalSince1970: 1_700_000_000),
+            subject: "merge",
+            parentCount: 2
+        )
+
+        let emptyFilesPlaceholder = GitHistoryView.emptyChangedFilesPlaceholder(for: emptyCommit)
+        XCTAssertEqual(emptyFilesPlaceholder.message, "此提交无文件变更")
+        XCTAssertEqual(emptyFilesPlaceholder.systemImage, "doc.text")
+
+        let rootFilesPlaceholder = GitHistoryView.emptyChangedFilesPlaceholder(for: rootCommit)
+        XCTAssertEqual(rootFilesPlaceholder.message, "此提交无文件变更")
+        XCTAssertEqual(rootFilesPlaceholder.systemImage, "doc.text")
+
+        let mergeFilesPlaceholder = GitHistoryView.emptyChangedFilesPlaceholder(for: mergeCommit)
+        XCTAssertEqual(mergeFilesPlaceholder.message, "合并提交，不展示差异")
+        XCTAssertEqual(mergeFilesPlaceholder.systemImage, "arrow.triangle.merge")
+
+        let emptyDiffPlaceholder = GitHistoryView.unselectedFileDiffPlaceholder(
+            patchResult: .emptyCommit,
+            isLoadingChangedFiles: false
+        )
+        XCTAssertEqual(emptyDiffPlaceholder.message, "此提交无文件变更")
+        XCTAssertEqual(emptyDiffPlaceholder.systemImage, "doc.text")
+
+        let mergeDiffPlaceholder = GitHistoryView.unselectedFileDiffPlaceholder(
+            patchResult: .mergeCommit,
+            isLoadingChangedFiles: false
+        )
+        XCTAssertEqual(mergeDiffPlaceholder.message, "合并提交，不展示差异")
+        XCTAssertEqual(mergeDiffPlaceholder.systemImage, "arrow.triangle.merge")
+
+        let loadingDiffPlaceholder = GitHistoryView.unselectedFileDiffPlaceholder(
+            patchResult: .emptyCommit,
+            isLoadingChangedFiles: true
+        )
+        XCTAssertEqual(loadingDiffPlaceholder.message, "选中文件后显示")
+        XCTAssertEqual(loadingDiffPlaceholder.systemImage, "doc.text")
+
+        XCTAssertEqual(GitHistoryView.lossyUTF8NoticeMessage, "检测到非 UTF-8 字节，已按容错模式显示。")
+    }
+
     private func patchText(_ lines: [String]) -> String {
         lines.joined(separator: "\n") + "\n"
     }

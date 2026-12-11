@@ -103,7 +103,7 @@ final class GitHistoryModelTests: XCTestCase {
         let note = try XCTUnwrap(history.changedFiles.first { $0.path == "note.txt" })
         history.selectFile(note)
         await history.waitForPendingTasks()
-        guard case .content(let text) = history.patchResult else {
+        guard case .content(let text, _) = history.patchResult else {
             return XCTFail("文本文件应返回正常 patch")
         }
         XCTAssertTrue(text.contains("note.txt"))
@@ -159,7 +159,7 @@ final class GitHistoryModelTests: XCTestCase {
         let secondFile = try XCTUnwrap(history.changedFiles.first { $0.path == "second.txt" })
         history.selectFile(rootFile)
         await history.waitForPendingTasks()
-        guard case .content(let retainedText) = history.patchResult else {
+        guard case .content(let retainedText, _) = history.patchResult else {
             return XCTFail("前置 patch 应加载成功")
         }
 
@@ -214,7 +214,7 @@ final class GitHistoryModelTests: XCTestCase {
         await history.waitForPendingTasks()
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "b.txt" }))
         await history.waitForPendingTasks()
-        guard case .content(let exactText) = history.patchResult else {
+        guard case .content(let exactText, _) = history.patchResult else {
             return XCTFail("1 MiB 边界内 patch 应正常返回")
         }
         XCTAssertEqual(exactText.utf8.count, limit)
@@ -246,7 +246,7 @@ final class GitHistoryModelTests: XCTestCase {
         history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "text.txt" }))
         await history.waitForPendingTasks()
 
-        guard case .content(let patchText) = history.patchResult else {
+        guard case .content(let patchText, _) = history.patchResult else {
             return XCTFail("不完整二进制标记行不应被误判为二进制")
         }
         XCTAssertTrue(patchText.contains("+Binary files a/fake and b/fake"))
@@ -297,7 +297,7 @@ final class GitHistoryModelTests: XCTestCase {
 
         history.selectFile(file)
         await history.waitForPendingTasks()
-        guard case .content(let text) = history.patchResult else {
+        guard case .content(let text, _) = history.patchResult else {
             return XCTFail("900 KiB 文本文件应返回正常 patch")
         }
         XCTAssertFalse(text.isEmpty)
@@ -341,7 +341,7 @@ final class GitHistoryModelTests: XCTestCase {
         XCTAssertFalse(history.isLoadingPatch)
 
         XCTAssertEqual(history.selectedFile, secondFile)
-        guard case .content(let text) = history.patchResult else {
+        guard case .content(let text, _) = history.patchResult else {
             return XCTFail("第二次选择的文件应返回正常 patch")
         }
         XCTAssertTrue(text.contains("second.txt"))
@@ -495,7 +495,7 @@ final class GitHistoryModelTests: XCTestCase {
 
         history.selectFile(fileA)
         await history.waitForPendingTasks()
-        guard case .content(let retainedText) = history.patchResult else {
+        guard case .content(let retainedText, _) = history.patchResult else {
             return XCTFail("a.txt 应加载成功")
         }
 
@@ -508,10 +508,134 @@ final class GitHistoryModelTests: XCTestCase {
         toggle.setEnabled(false)
         history.retryPatch()
         await history.waitForPendingTasks()
-        guard case .content(let recoveredText) = history.patchResult else {
+        guard case .content(let recoveredText, _) = history.patchResult else {
             return XCTFail("重试后 b.txt 应加载成功")
         }
         XCTAssertTrue(recoveredText.contains("b.txt"))
+    }
+
+    func testSelectFileLoadsScopedRenamePatchForPureAndEditedRenames() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+
+        try Data("pure\n".utf8).write(to: repository.appendingPathComponent("pure-old.txt"))
+        let baseConfig = [
+            "line1",
+            "line2",
+            "line3",
+            "line4",
+            "",
+        ].joined(separator: "\n")
+        try Data(baseConfig.utf8).write(to: repository.appendingPathComponent("edited-old.txt"))
+        try GitTestSupport.commitAll(subject: "base", in: repository)
+
+        try GitTestSupport.runGit(["mv", "pure-old.txt", "pure-new.txt"], in: repository)
+        try GitTestSupport.runGit(["mv", "edited-old.txt", "edited-new.txt"], in: repository)
+        let editedConfig = [
+            "line1",
+            "line2",
+            "line3-updated",
+            "line4",
+            "",
+        ].joined(separator: "\n")
+        try Data(editedConfig.utf8).write(to: repository.appendingPathComponent("edited-new.txt"))
+        try GitTestSupport.commitAll(subject: "rename", in: repository)
+
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+        history.selectCommit(try commit(subject: "rename", in: history.commits))
+        await history.waitForPendingTasks()
+
+        let editedFile = try XCTUnwrap(history.changedFiles.first { $0.path == "edited-new.txt" })
+        XCTAssertEqual(editedFile.status, .renamed)
+        XCTAssertEqual(editedFile.previousPath, "edited-old.txt")
+
+        history.selectFile(editedFile)
+        await history.waitForPendingTasks()
+        guard case .content(let editedText, let editedLossy) = history.patchResult else {
+            return XCTFail("编辑后的重命名文件应返回正常 patch")
+        }
+        XCTAssertFalse(editedLossy)
+        XCTAssertTrue(editedText.contains("rename from edited-old.txt"))
+        XCTAssertTrue(editedText.contains("rename to edited-new.txt"))
+        XCTAssertTrue(editedText.contains("-line3"))
+        XCTAssertTrue(editedText.contains("+line3-updated"))
+        XCTAssertFalse(editedText.contains("+line1"))
+
+        let pureFile = try XCTUnwrap(history.changedFiles.first { $0.path == "pure-new.txt" })
+        XCTAssertEqual(pureFile.status, .renamed)
+        XCTAssertEqual(pureFile.previousPath, "pure-old.txt")
+
+        history.selectFile(pureFile)
+        await history.waitForPendingTasks()
+        guard case .content(let pureText, let pureLossy) = history.patchResult else {
+            return XCTFail("纯重命名文件应返回内容结果以展示无文本差异占位")
+        }
+        XCTAssertFalse(pureLossy)
+        XCTAssertTrue(pureText.contains("rename from pure-old.txt"))
+        XCTAssertTrue(InlineDiffParser.rows(from: pureText).isEmpty)
+    }
+
+    func testSelectCommitDistinguishesEmptyNonMergeCommitFromMergeCommit() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+
+        try GitTestSupport.commitText("base\n", path: "base.txt", subject: "base", in: repository)
+        try GitTestSupport.runGit(["commit", "--allow-empty", "-q", "-m", "empty"], in: repository)
+
+        let mainBranch = try GitTestSupport.gitOutput(["branch", "--show-current"], in: repository)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        try GitTestSupport.runGit(["switch", "-q", "-c", "side"], in: repository)
+        try GitTestSupport.commitText("side\n", path: "side.txt", subject: "side", in: repository)
+        try GitTestSupport.runGit(["switch", "-q", mainBranch], in: repository)
+        try GitTestSupport.commitText("main\n", path: "main.txt", subject: "main", in: repository)
+        try GitTestSupport.runGit(["merge", "-q", "--no-ff", "side", "-m", "merge"], in: repository)
+
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+
+        let emptyCommit = try commit(subject: "empty", in: history.commits)
+        XCTAssertEqual(emptyCommit.parentCount, 1)
+        XCTAssertFalse(emptyCommit.isMergeCommit)
+        history.selectCommit(emptyCommit)
+        await history.waitForPendingTasks()
+        XCTAssertEqual(history.changedFiles, [])
+        XCTAssertEqual(history.patchResult, .emptyCommit)
+
+        let mergeCommit = try commit(subject: "merge", in: history.commits)
+        XCTAssertEqual(mergeCommit.parentCount, 2)
+        XCTAssertTrue(mergeCommit.isMergeCommit)
+        history.selectCommit(mergeCommit)
+        await history.waitForPendingTasks()
+        XCTAssertEqual(history.changedFiles, [])
+        XCTAssertEqual(history.patchResult, .mergeCommit)
+    }
+
+    func testSelectFileDecodesSmallNonUTF8PatchWithLossyFlag() async throws {
+        let repository = try GitTestSupport.makeRepository()
+        defer { try? FileManager.default.removeItem(at: repository) }
+
+        var payload = Data("encoding=gbk\n".utf8)
+        payload.append(contentsOf: [0xC4, 0xE3, 0xBA, 0xC3, 0x0A])
+        try payload.write(to: repository.appendingPathComponent("gbk.txt"))
+        try GitTestSupport.commitAll(subject: "gbk", in: repository)
+
+        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
+        history.enterHistory()
+        await history.waitForPendingTasks()
+        history.selectCommit(try commit(subject: "gbk", in: history.commits))
+        await history.waitForPendingTasks()
+        history.selectFile(try XCTUnwrap(history.changedFiles.first { $0.path == "gbk.txt" }))
+        await history.waitForPendingTasks()
+
+        guard case .content(let text, let isLossyDecoded) = history.patchResult else {
+            return XCTFail("小于 1 MiB 的非 UTF-8 文本文件应按容错模式返回内容")
+        }
+        XCTAssertTrue(isLossyDecoded)
+        XCTAssertTrue(text.contains("+encoding=gbk"))
+        XCTAssertTrue(text.contains("\u{FFFD}"))
     }
 
     private func commit(subject: String, in commits: [GitCommit]) throws -> GitCommit {

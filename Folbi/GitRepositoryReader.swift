@@ -30,6 +30,25 @@ struct GitCommit: Equatable, Sendable {
     let authorEmail: String
     let authorDate: Date
     let subject: String
+    let parentCount: Int
+
+    var isMergeCommit: Bool { parentCount > 1 }
+
+    init(
+        hash: String,
+        authorName: String,
+        authorEmail: String,
+        authorDate: Date,
+        subject: String,
+        parentCount: Int = 1
+    ) {
+        self.hash = hash
+        self.authorName = authorName
+        self.authorEmail = authorEmail
+        self.authorDate = authorDate
+        self.subject = subject
+        self.parentCount = parentCount
+    }
 }
 
 struct GitFileChange: Equatable, Sendable {
@@ -54,6 +73,14 @@ struct GitFileChange: Equatable, Sendable {
 
 struct GitPatch: Equatable, Sendable {
     let text: String
+    let isLossyDecoded: Bool
+    let rawByteCount: Int
+
+    init(text: String, isLossyDecoded: Bool = false, rawByteCount: Int? = nil) {
+        self.text = text
+        self.isLossyDecoded = isLossyDecoded
+        self.rawByteCount = rawByteCount ?? text.utf8.count
+    }
 }
 
 private enum LibGit2Runtime {
@@ -63,11 +90,15 @@ private enum LibGit2Runtime {
 private final class PatchStreamContext {
     var data = Data()
     let maximumBytes: Int
+    let expectedPath: String?
+    let expectedPreviousPath: String?
     var exceededLimit = false
     var wasCancelled = false
 
-    init(maximumBytes: Int) {
+    init(maximumBytes: Int, expectedPath: String? = nil, expectedPreviousPath: String? = nil) {
         self.maximumBytes = maximumBytes
+        self.expectedPath = expectedPath
+        self.expectedPreviousPath = expectedPreviousPath
     }
 }
 
@@ -198,12 +229,15 @@ actor GitRepositoryReader {
                 subject = ""
             }
 
+            let parentCount = Int(git_commit_parentcount(commit))
+
             commits.append(GitCommit(
                 hash: hash,
                 authorName: authorName,
                 authorEmail: authorEmail,
                 authorDate: authorDate,
-                subject: subject
+                subject: subject,
+                parentCount: parentCount
             ))
         }
 
@@ -308,14 +342,21 @@ actor GitRepositoryReader {
     func patch(
         of hash: String,
         path: String?,
+        previousPath: String? = nil,
         in repository: URL,
         maxBytes: Int? = nil
     ) async throws -> GitPatch {
         try Self.validateHash(hash)
         let limit = maxBytes ?? maximumPatchBytes
         guard limit >= 0 else { throw GitError.parseFailed }
+        if path == nil, previousPath != nil {
+            throw GitError.parseFailed
+        }
         if let path {
             try Self.validatePath(path)
+        }
+        if let previousPath {
+            try Self.validatePath(previousPath)
         }
         try Task.checkCancellation()
         if let beforeOperation {
@@ -332,7 +373,7 @@ actor GitRepositoryReader {
 
         let parentCount = git_commit_parentcount(commit)
         if parentCount > 1 {
-            return GitPatch(text: "")
+            return GitPatch(text: "", isLossyDecoded: false, rawByteCount: 0)
         }
 
         let (oldTree, newTree) = try Self.commitTrees(of: commit, parentCount: parentCount)
@@ -350,11 +391,25 @@ actor GitRepositoryReader {
         var diff: OpaquePointer?
         if let path {
             diffOptions.flags |= UInt32(GIT_DIFF_DISABLE_PATHSPEC_MATCH.rawValue)
-            guard let cPath = strdup(path) else {
-                throw GitError.parseFailed
+            let rawPaths: [String]
+            if let previousPath, previousPath != path {
+                rawPaths = [previousPath, path]
+            } else {
+                rawPaths = [path]
             }
-            defer { free(cPath) }
-            var cPaths: [UnsafeMutablePointer<CChar>?] = [cPath]
+            var cPaths: [UnsafeMutablePointer<CChar>?] = []
+            cPaths.reserveCapacity(rawPaths.count)
+            defer {
+                for pointer in cPaths {
+                    free(pointer)
+                }
+            }
+            for rawPath in rawPaths {
+                guard let duplicated = strdup(rawPath) else {
+                    throw GitError.parseFailed
+                }
+                cPaths.append(duplicated)
+            }
             let diffStatus: Int32 = cPaths.withUnsafeMutableBufferPointer { buffer in
                 diffOptions.pathspec = git_strarray(strings: buffer.baseAddress, count: buffer.count)
                 return git_diff_tree_to_tree(&diff, repo, oldTree, newTree, &diffOptions)
@@ -372,8 +427,24 @@ actor GitRepositoryReader {
         guard let diff else { throw GitError.parseFailed }
         defer { git_diff_free(diff) }
 
-        let context = PatchStreamContext(maximumBytes: limit)
-        let printCallback: git_diff_line_cb = { _, _, linePtr, payload in
+        if previousPath != nil {
+            try Task.checkCancellation()
+            var findOptions = git_diff_find_options()
+            guard git_diff_find_options_init(&findOptions, UInt32(GIT_DIFF_FIND_OPTIONS_VERSION)) == Int32(GIT_OK.rawValue) else {
+                throw GitError.parseFailed
+            }
+            findOptions.flags = UInt32(GIT_DIFF_FIND_RENAMES.rawValue)
+            guard git_diff_find_similar(diff, &findOptions) == Int32(GIT_OK.rawValue) else {
+                throw GitError.parseFailed
+            }
+        }
+
+        let context = PatchStreamContext(
+            maximumBytes: limit,
+            expectedPath: previousPath == nil ? nil : path,
+            expectedPreviousPath: previousPath
+        )
+        let printCallback: git_diff_line_cb = { deltaPtr, _, linePtr, payload in
             guard let linePtr, let payload else {
                 return Int32(GIT_OK.rawValue)
             }
@@ -381,6 +452,17 @@ actor GitRepositoryReader {
             if Task.isCancelled {
                 stream.wasCancelled = true
                 return Int32(GIT_EUSER.rawValue)
+            }
+            if let expectedPath = stream.expectedPath,
+               let expectedPreviousPath = stream.expectedPreviousPath {
+                guard let delta = deltaPtr?.pointee,
+                      let oldPathPtr = delta.old_file.path,
+                      let newPathPtr = delta.new_file.path,
+                      String(cString: oldPathPtr) == expectedPreviousPath,
+                      String(cString: newPathPtr) == expectedPath
+                else {
+                    return Int32(GIT_OK.rawValue)
+                }
             }
 
             let line = linePtr.pointee
@@ -425,10 +507,11 @@ actor GitRepositoryReader {
         guard printStatus == Int32(GIT_OK.rawValue) else {
             throw GitError.parseFailed
         }
-        guard let text = String(data: context.data, encoding: .utf8) else {
-            throw GitError.parseFailed
+        if let text = String(data: context.data, encoding: .utf8) {
+            return GitPatch(text: text, isLossyDecoded: false, rawByteCount: context.data.count)
         }
-        return GitPatch(text: text)
+        let lossyText = String(decoding: context.data, as: UTF8.self)
+        return GitPatch(text: lossyText, isLossyDecoded: true, rawByteCount: context.data.count)
     }
 
     private static func openRepository(at url: URL) throws -> OpaquePointer {
