@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+git diff --cached --check
+bash tools/check-git.sh
+python3 -B tools/check-governance.py
+exec "$root/tools/comment-lint/pre-commit" "$@"
