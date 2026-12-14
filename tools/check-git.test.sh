@@ -22,6 +22,14 @@ if (cd "$TMP_DIR" && bash "$SCRIPT_DIR/check-git.sh" --branch bad-branch >/dev/n
   exit 1
 fi
 
+if (cd "$TMP_DIR" && bash "$SCRIPT_DIR/check-git.sh" --branch gh-readonly-queue/invalid >/dev/null 2>&1); then
+  printf 'FAIL: must reject malformed merge queue ref\n' >&2
+  exit 1
+fi
+
+(cd "$TMP_DIR" && bash "$SCRIPT_DIR/check-git.sh" --branch stitch/sample-task-1 >/dev/null)
+(cd "$TMP_DIR" && bash "$SCRIPT_DIR/check-git.sh" --branch gh-readonly-queue/main/pr-259-743f9a1 >/dev/null)
+
 git -C "$TMP_DIR" checkout -b feat/sample-1 >/dev/null 2>&1
 (cd "$TMP_DIR" && bash "$SCRIPT_DIR/check-git.sh" --check-main-commit >/dev/null)
 
@@ -30,6 +38,11 @@ git -C "$TMP_DIR" add a.txt
 git -C "$TMP_DIR" commit -m "wip: temp" >/dev/null 2>&1
 if (cd "$TMP_DIR" && bash "$SCRIPT_DIR/check-git.sh" --check-wip main..HEAD >/dev/null 2>&1); then
   printf 'FAIL: must reject wip: commits in range\n' >&2
+  exit 1
+fi
+
+if (cd "$TMP_DIR" && bash "$SCRIPT_DIR/check-git.sh" --branch gh-readonly-queue/main/pr-259-743f9a1 --check-wip main..HEAD >/dev/null 2>&1); then
+  printf 'FAIL: must reject wip: commits on merge queue ref\n' >&2
   exit 1
 fi
 
