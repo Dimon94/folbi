@@ -47,7 +47,7 @@ enum FileTreeIcon {
 struct FolderTreeView: NSViewRepresentable {
     @ObservedObject var model: WorkspaceModel
     var onFileActivated: @MainActor () -> Void = {}
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model, onFileActivated: onFileActivated)
@@ -76,9 +76,7 @@ struct FolderTreeView: NSViewRepresentable {
             coordinator?.trashSelection()
         }
         outlineView.sidebarUndoManager = model.sidebarUndoManager
-        outlineView.backgroundColor = appearanceMode.usesBrandSkin
-            ? NSColor(BrandPalette.layeredSurface)
-            : .controlBackgroundColor
+        outlineView.backgroundColor = surfaceTheme.sidebarOutlineBackgroundColor
 
         let scrollView = NSScrollView()
         scrollView.documentView = outlineView
@@ -90,7 +88,7 @@ struct FolderTreeView: NSViewRepresentable {
             roots: model.roots,
             revision: model.treeRevision,
             selectedURL: model.treeSelectionURL,
-            usesBrandSkin: appearanceMode.usesBrandSkin
+            usesBrandSkin: surfaceTheme.isBrandSkin
         )
         return scrollView
     }
@@ -100,15 +98,13 @@ struct FolderTreeView: NSViewRepresentable {
         context.coordinator.onFileActivated = onFileActivated
         if let outlineView = scrollView.documentView as? ContextOutlineView {
             outlineView.sidebarUndoManager = model.sidebarUndoManager
-            outlineView.backgroundColor = appearanceMode.usesBrandSkin
-                ? NSColor(BrandPalette.layeredSurface)
-                : .controlBackgroundColor
+            outlineView.backgroundColor = surfaceTheme.sidebarOutlineBackgroundColor
         }
         context.coordinator.update(
             roots: model.roots,
             revision: model.treeRevision,
             selectedURL: model.treeSelectionURL,
-            usesBrandSkin: appearanceMode.usesBrandSkin
+            usesBrandSkin: surfaceTheme.isBrandSkin
         )
     }
 

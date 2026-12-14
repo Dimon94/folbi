@@ -101,7 +101,7 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(surfaceTheme.isBrandSkin ? surfaceTheme.layeredSurface : Color.clear)
+            .background(surfaceTheme.sidebarSurface)
         } detail: {
             Group {
                 if let documentURL = model.documentURL {
@@ -421,7 +421,7 @@ struct UnsupportedFileView: View {
 
 private struct SidebarFooter: View {
     @ObservedObject var model: WorkspaceModel
-    @Environment(\.appearanceMode) private var appearanceMode
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         Button {
@@ -430,21 +430,21 @@ private struct SidebarFooter: View {
             HStack(spacing: 6) {
                 Image(systemName: "plus")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                    .foregroundStyle(surfaceTheme.primaryText)
                 Text("添加文件夹…")
                     .font(.caption)
-                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                    .foregroundStyle(surfaceTheme.primaryText)
                 Spacer()
                 Text("⌘⇧O")
                     .font(.caption2)
-                    .foregroundStyle(appearanceMode.usesBrandSkin ? BrandPalette.secondaryText : Color.secondary)
+                    .foregroundStyle(surfaceTheme.secondaryText)
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(appearanceMode.usesBrandSkin ? BrandPalette.layeredSurface : Color(nsColor: .controlBackgroundColor))
+        .background(surfaceTheme.layeredSurface)
         .help("添加文件夹到侧边栏（⌘⇧O）")
         .accessibilityLabel("添加文件夹到侧边栏")
     }
@@ -512,12 +512,12 @@ private struct DocumentStatusBar: View {
                 HStack(spacing: 6) {
                     Label("磁盘内容已变化", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    StatusBarActionButton(title: "覆盖磁盘", style: .primary) {
+                    InlineActionButton(title: "覆盖磁盘", style: .primary) {
                         Task {
                             _ = await model.overwriteDiskFromBuffer()
                         }
                     }
-                    StatusBarActionButton(title: "重新载入", style: .secondary) {
+                    InlineActionButton(title: "重新载入", style: .secondary) {
                         Task {
                             _ = await model.reloadFromDisk()
                         }
@@ -542,18 +542,20 @@ private struct DocumentStatusBar: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("自动保存失败")
                                 .font(.headline)
+                                .foregroundStyle(surfaceTheme.primaryText)
                             Text(error)
                                 .font(.callout)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(surfaceTheme.secondaryText)
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("点击“重试保存”或按 ⌘S 手动保存。")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(surfaceTheme.secondaryText)
                         }
                         .padding(12)
                         .frame(width: 280, alignment: .leading)
+                        .background(surfaceTheme.primarySurface)
                     }
-                    StatusBarActionButton(title: "重试保存", style: .primary) {
+                    InlineActionButton(title: "重试保存", style: .primary) {
                         isShowingSaveErrorPopover = false
                         Task {
                             _ = await model.save()
@@ -568,66 +570,13 @@ private struct DocumentStatusBar: View {
         }
         .font(.caption)
         .padding(.horizontal, 10)
-        .frame(height: 26)
+        .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
+        .background(surfaceTheme.layeredSurface)
         .onChange(of: model.automaticSaveError) { error in
             if error == nil {
                 isShowingSaveErrorPopover = false
             }
         }
-    }
-}
-
-private struct StatusBarActionButton: View {
-    enum Style {
-        case primary
-        case secondary
-    }
-
-    let title: String
-    let style: Style
-    let action: () -> Void
-    @Environment(\.surfaceTheme) private var surfaceTheme
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .foregroundStyle(foregroundColor)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(backgroundColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(borderColor, lineWidth: style == .secondary ? 1 : 0)
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var foregroundColor: Color {
-        switch style {
-        case .primary:
-            return surfaceTheme.accent
-        case .secondary:
-            return surfaceTheme.primaryText
-        }
-    }
-
-    private var backgroundColor: Color {
-        switch style {
-        case .primary:
-            return surfaceTheme.accent.opacity(0.14)
-        case .secondary:
-            return surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : surfaceTheme.layeredSurface
-        }
-    }
-
-    private var borderColor: Color {
-        surfaceTheme.divider
     }
 }
 

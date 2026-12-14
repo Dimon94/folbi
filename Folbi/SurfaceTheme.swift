@@ -17,17 +17,33 @@ struct SurfaceTheme: Equatable {
         let thematicBreak: Color
     }
 
+    struct InlineControlTokens: Equatable {
+        let cornerRadius: CGFloat
+        let primaryForeground: Color
+        let primaryBackground: Color
+        let secondaryForeground: Color
+        let secondaryBackground: Color
+        let border: Color
+        let copiedForeground: Color
+    }
+
     let isBrandSkin: Bool
     let windowBackground: Color
     let primarySurface: Color
     let layeredSurface: Color
     let headerSurface: Color
+    let sidebarSurface: Color
     let primaryText: Color
     let secondaryText: Color
     let divider: Color
     let selection: Color
     let accent: Color
+    let inlineControl: InlineControlTokens
     let markdown: MarkdownTokens
+
+    var sidebarOutlineBackgroundColor: NSColor {
+        isBrandSkin ? NSColor(layeredSurface) : .clear
+    }
 
     static func resolve(
         appearanceMode: AppearanceMode,
@@ -41,11 +57,21 @@ struct SurfaceTheme: Equatable {
                 primarySurface: BrandPalette.surface,
                 layeredSurface: BrandPalette.layeredSurface,
                 headerSurface: BrandPalette.layeredSurface,
+                sidebarSurface: BrandPalette.layeredSurface,
                 primaryText: BrandPalette.primaryText,
                 secondaryText: BrandPalette.secondaryText,
                 divider: BrandPalette.divider,
                 selection: BrandPalette.selection,
                 accent: BrandPalette.primaryAction,
+                inlineControl: InlineControlTokens(
+                    cornerRadius: 5,
+                    primaryForeground: BrandPalette.primaryAction,
+                    primaryBackground: BrandPalette.primaryAction.opacity(0.14),
+                    secondaryForeground: BrandPalette.primaryText,
+                    secondaryBackground: BrandPalette.surface,
+                    border: BrandPalette.divider,
+                    copiedForeground: BrandPalette.folderGreen
+                ),
                 markdown: MarkdownTokens(
                     background: BrandPalette.surface,
                     text: BrandPalette.primaryText,
@@ -70,11 +96,21 @@ struct SurfaceTheme: Equatable {
             primarySurface: Color(nsColor: .windowBackgroundColor),
             layeredSurface: Color(nsColor: .controlBackgroundColor),
             headerSurface: Color(nsColor: .controlBackgroundColor),
+            sidebarSurface: .clear,
             primaryText: .primary,
             secondaryText: .secondary,
             divider: Color(nsColor: .separatorColor),
             selection: Color(nsColor: .selectedContentBackgroundColor),
             accent: .accentColor,
+            inlineControl: InlineControlTokens(
+                cornerRadius: 5,
+                primaryForeground: .accentColor,
+                primaryBackground: Color.accentColor.opacity(0.14),
+                secondaryForeground: .primary,
+                secondaryBackground: Color(nsColor: .controlBackgroundColor),
+                border: Color(nsColor: .separatorColor),
+                copiedForeground: Color(nsColor: .systemGreen)
+            ),
             markdown: resolveMarkdown(selectedTheme: selectedTheme, colorScheme: effectiveColorScheme)
         )
     }

@@ -16,11 +16,20 @@ final class SurfaceThemeTests: XCTestCase {
         XCTAssertEqual(baseline.primarySurface, BrandPalette.surface)
         XCTAssertEqual(baseline.layeredSurface, BrandPalette.layeredSurface)
         XCTAssertEqual(baseline.headerSurface, BrandPalette.layeredSurface)
+        XCTAssertEqual(baseline.sidebarSurface, BrandPalette.layeredSurface)
+        XCTAssertEqual(baseline.sidebarOutlineBackgroundColor, NSColor(BrandPalette.layeredSurface))
         XCTAssertEqual(baseline.primaryText, BrandPalette.primaryText)
         XCTAssertEqual(baseline.secondaryText, BrandPalette.secondaryText)
         XCTAssertEqual(baseline.divider, BrandPalette.divider)
         XCTAssertEqual(baseline.selection, BrandPalette.selection)
         XCTAssertEqual(baseline.accent, BrandPalette.primaryAction)
+        XCTAssertEqual(baseline.inlineControl.cornerRadius, 5)
+        XCTAssertEqual(baseline.inlineControl.primaryForeground, BrandPalette.primaryAction)
+        XCTAssertEqual(baseline.inlineControl.primaryBackground, BrandPalette.primaryAction.opacity(0.14))
+        XCTAssertEqual(baseline.inlineControl.secondaryForeground, BrandPalette.primaryText)
+        XCTAssertEqual(baseline.inlineControl.secondaryBackground, BrandPalette.surface)
+        XCTAssertEqual(baseline.inlineControl.border, BrandPalette.divider)
+        XCTAssertEqual(baseline.inlineControl.copiedForeground, BrandPalette.folderGreen)
         XCTAssertEqual(baseline.markdown.background, BrandPalette.surface)
         XCTAssertEqual(baseline.markdown.text, BrandPalette.primaryText)
         XCTAssertEqual(baseline.markdown.secondaryText, BrandPalette.secondaryText)
@@ -69,11 +78,20 @@ final class SurfaceThemeTests: XCTestCase {
             XCTAssertEqual(light.primarySurface, Color(nsColor: .windowBackgroundColor))
             XCTAssertEqual(light.layeredSurface, Color(nsColor: .controlBackgroundColor))
             XCTAssertEqual(light.headerSurface, Color(nsColor: .controlBackgroundColor))
+            XCTAssertEqual(light.sidebarSurface, .clear)
+            XCTAssertEqual(light.sidebarOutlineBackgroundColor, .clear)
             XCTAssertEqual(light.primaryText, .primary)
             XCTAssertEqual(light.secondaryText, .secondary)
             XCTAssertEqual(light.divider, Color(nsColor: .separatorColor))
             XCTAssertEqual(light.selection, Color(nsColor: .selectedContentBackgroundColor))
             XCTAssertEqual(light.accent, .accentColor)
+            XCTAssertEqual(light.inlineControl.cornerRadius, 5)
+            XCTAssertEqual(light.inlineControl.primaryForeground, .accentColor)
+            XCTAssertEqual(light.inlineControl.primaryBackground, Color.accentColor.opacity(0.14))
+            XCTAssertEqual(light.inlineControl.secondaryForeground, .primary)
+            XCTAssertEqual(light.inlineControl.secondaryBackground, Color(nsColor: .controlBackgroundColor))
+            XCTAssertEqual(light.inlineControl.border, Color(nsColor: .separatorColor))
+            XCTAssertEqual(light.inlineControl.copiedForeground, Color(nsColor: .systemGreen))
             XCTAssertEqual(light, lightIgnoringDark)
             XCTAssertEqual(light, systemLight)
 
@@ -157,5 +175,33 @@ final class SurfaceThemeTests: XCTestCase {
         XCTAssertNotEqual(defaultDark.markdown, githubDark.markdown)
         XCTAssertNotEqual(solarizedDark.markdown, githubDark.markdown)
         XCTAssertNotEqual(solarizedDark.markdown, defaultDark.markdown)
+    }
+
+    func testSidebarAndInlineControlTokensAcrossAllAppearanceModes() {
+        for mode in AppearanceMode.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let theme = SurfaceTheme.resolve(
+                    appearanceMode: mode,
+                    selectedTheme: .default,
+                    colorScheme: scheme
+                )
+                XCTAssertEqual(theme.inlineControl.cornerRadius, 5)
+                XCTAssertEqual(theme.inlineControl.border, theme.divider)
+                XCTAssertEqual(theme.inlineControl.primaryForeground, theme.accent)
+                XCTAssertEqual(theme.inlineControl.secondaryForeground, theme.primaryText)
+                XCTAssertEqual(theme.headerSurface, theme.layeredSurface)
+                if mode.usesBrandSkin {
+                    XCTAssertEqual(theme.sidebarSurface, theme.layeredSurface)
+                    XCTAssertEqual(theme.sidebarOutlineBackgroundColor, NSColor(theme.layeredSurface))
+                    XCTAssertEqual(theme.inlineControl.secondaryBackground, theme.primarySurface)
+                    XCTAssertEqual(theme.inlineControl.copiedForeground, BrandPalette.folderGreen)
+                } else {
+                    XCTAssertEqual(theme.sidebarSurface, .clear)
+                    XCTAssertEqual(theme.sidebarOutlineBackgroundColor, .clear)
+                    XCTAssertEqual(theme.inlineControl.secondaryBackground, theme.layeredSurface)
+                    XCTAssertEqual(theme.inlineControl.copiedForeground, Color(nsColor: .systemGreen))
+                }
+            }
+        }
     }
 }
