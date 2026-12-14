@@ -76,6 +76,60 @@ enum DocumentIO {
             throw FolbiError.invalidItemName
         }
     }
+
+    static func classifyExternalError(_ error: Error) -> ExternalDocumentState {
+        if isMissingFileError(error) {
+            return .deletedOrMoved
+        }
+        if let folbiError = error as? FolbiError {
+            return .unreadableOnDisk(reason: folbiError.localizedDescription)
+        }
+        if isPermissionError(error) {
+            return .unreadableOnDisk(reason: "没有权限读取磁盘文件。")
+        }
+        return .unreadableOnDisk(reason: "磁盘文件无法读取。")
+    }
+
+    private static func isMissingFileError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain &&
+            (nsError.code == NSFileReadNoSuchFileError || nsError.code == NSFileNoSuchFileError) {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isMissingFileError(underlying)
+        }
+        return false
+    }
+
+    private static func isPermissionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoPermissionError {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain &&
+            (nsError.code == Int(EACCES) || nsError.code == Int(EPERM)) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isPermissionError(underlying)
+        }
+        return false
+    }
+}
+
+enum ExternalDocumentState: Equatable, Sendable {
+    case synced
+    case modifiedOnDisk
+    case deletedOrMoved
+    case unreadableOnDisk(reason: String)
+
+    var hasIssue: Bool {
+        self != .synced
+    }
 }
 
 struct FileFingerprint: Equatable, Sendable {
@@ -217,6 +271,7 @@ struct UnobservedPublished<Value> {
 
 enum AbandonDocumentDecision: Sendable {
     case save
+    case reload
     case discard
     case cancel
 }
@@ -246,7 +301,7 @@ final class WorkspaceModel: ObservableObject {
     private(set) var documentEditorKind: DocumentEditorKind = .source
     @Published private(set) var previewRevision = 0
     @Published private(set) var isDirty = false
-    @Published private(set) var hasExternalConflict = false
+    @Published private(set) var externalDocumentState: ExternalDocumentState = .synced
     @Published private(set) var automaticSaveError: String?
     @Published private(set) var pendingTrashUndo: TrashedItemRecord?
     @Published var selectedTheme = EditorThemeName.default
@@ -270,11 +325,11 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var hasUnresolvedDocumentChanges: Bool {
-        isDirty || hasExternalConflict
+        isDirty
     }
 
     var canSave: Bool {
-        documentURL != nil && hasUnresolvedDocumentChanges
+        documentURL != nil && (isDirty || externalDocumentState.hasIssue)
     }
 
     var previewURL: URL? {
@@ -341,8 +396,8 @@ final class WorkspaceModel: ObservableObject {
     private let trashUndoDuration: Duration
     private let errorPresenter: @MainActor (Error, String) -> Void
     private let multiRootOpenConfirmer: @MainActor (URL, Int) -> MultiRootOpenChoice
-    private let abandonDocumentPrompt: @MainActor (String) -> AbandonDocumentDecision
-    private let externalConflictPrompt: @MainActor () -> ExternalConflictDecision
+    private let abandonDocumentPrompt: @MainActor (String, ExternalDocumentState) -> AbandonDocumentDecision
+    private let externalConflictPrompt: @MainActor (ExternalDocumentState) -> ExternalConflictDecision
     private let watcher = FSEventsWatcher()
 
     init(
@@ -361,8 +416,8 @@ final class WorkspaceModel: ObservableObject {
         trashUndoDuration: Duration = .seconds(5),
         errorPresenter: @escaping @MainActor (Error, String) -> Void = WorkspaceModel.defaultPresentError,
         multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen,
-        abandonDocumentPrompt: (@MainActor (String) -> AbandonDocumentDecision)? = nil,
-        externalConflictPrompt: (@MainActor () -> ExternalConflictDecision)? = nil
+        abandonDocumentPrompt: (@MainActor (String, ExternalDocumentState) -> AbandonDocumentDecision)? = nil,
+        externalConflictPrompt: (@MainActor (ExternalDocumentState) -> ExternalConflictDecision)? = nil
     ) {
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
@@ -885,9 +940,10 @@ final class WorkspaceModel: ObservableObject {
         if let activeWrite = inFlightWriteTask {
             await activeWrite.value
         }
-        guard hasUnresolvedDocumentChanges, let documentURL else { return true }
-        if await detectExternalConflict(at: documentURL) {
-            switch externalConflictPrompt() {
+        guard let documentURL, isDirty || externalDocumentState.hasIssue else { return true }
+        let state = await detectExternalState(at: documentURL)
+        if state.hasIssue {
+            switch externalConflictPrompt(state) {
             case .overwrite:
                 break
             case .reload:
@@ -920,6 +976,11 @@ final class WorkspaceModel: ObservableObject {
         return await reloadDocument(at: documentURL, presentsError: presentsError)
     }
 
+    func closeCurrentDocument() {
+        guard documentURL != nil else { return }
+        resetContent()
+    }
+
     func confirmCanAbandonCurrentDocument() async -> Bool {
         if let activeWrite = inFlightWriteTask {
             await activeWrite.value
@@ -929,10 +990,15 @@ final class WorkspaceModel: ObservableObject {
             if !saved { break }
         }
         guard hasUnresolvedDocumentChanges else { return true }
+        guard let documentURL else { return true }
 
-        switch abandonDocumentPrompt(documentDisplayName) {
+        let state = await detectExternalState(at: documentURL)
+        switch abandonDocumentPrompt(documentDisplayName, state) {
         case .save:
-            return await save()
+            return await writeCurrentDocument(at: documentURL, presentsError: true)
+        case .reload:
+            _ = await reloadDocument(at: documentURL, presentsError: true)
+            return false
         case .discard:
             return true
         case .cancel:
@@ -965,41 +1031,107 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    private static func presentExternalConflictAlert() -> ExternalConflictDecision {
+    private static func presentExternalConflictAlert(for externalState: ExternalDocumentState) -> ExternalConflictDecision {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "磁盘内容已经变化"
-        alert.informativeText = "选择覆盖磁盘版本、重新载入磁盘内容，或取消。"
-        alert.addButton(withTitle: "覆盖磁盘")
-        alert.addButton(withTitle: "重新载入")
-        alert.addButton(withTitle: "取消")
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
+        switch externalState {
+        case .modifiedOnDisk:
+            alert.messageText = "磁盘内容已经变化"
+            alert.informativeText = "选择覆盖磁盘版本、重新载入磁盘内容，或取消。"
+            alert.addButton(withTitle: "覆盖磁盘")
+            alert.addButton(withTitle: "重新载入")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .overwrite
+            case .alertSecondButtonReturn:
+                return .reload
+            default:
+                return .cancel
+            }
+        case .deletedOrMoved:
+            alert.messageText = "文件已被外部删除或移动"
+            alert.informativeText = "选择重新创建文件以保存当前内容，或取消。"
+            alert.addButton(withTitle: "重新创建文件")
+            alert.addButton(withTitle: "取消")
+            return alert.runModal() == .alertFirstButtonReturn ? .overwrite : .cancel
+        case .unreadableOnDisk(let reason):
+            alert.messageText = "磁盘文件无法读取"
+            alert.informativeText = "\(reason)\n选择覆盖磁盘版本，或取消。"
+            alert.addButton(withTitle: "覆盖磁盘")
+            alert.addButton(withTitle: "取消")
+            return alert.runModal() == .alertFirstButtonReturn ? .overwrite : .cancel
+        case .synced:
             return .overwrite
-        case .alertSecondButtonReturn:
-            return .reload
-        default:
-            return .cancel
         }
     }
 
-    private static func presentAbandonDocumentAlert(documentDisplayName: String) -> AbandonDocumentDecision {
+    private static func presentAbandonDocumentAlert(
+        documentDisplayName: String,
+        externalState: ExternalDocumentState
+    ) -> AbandonDocumentDecision {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "保存对“\(documentDisplayName)”的修改吗？"
-        alert.informativeText = "不保存会丢失当前修改。"
-        alert.addButton(withTitle: "保存")
-        alert.addButton(withTitle: "不保存")
-        alert.addButton(withTitle: "取消")
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            return .save
-        case .alertSecondButtonReturn:
-            return .discard
-        default:
-            return .cancel
+        switch externalState {
+        case .synced:
+            alert.messageText = "保存对“\(documentDisplayName)”的修改吗？"
+            alert.informativeText = "不保存会丢失当前修改。"
+            alert.addButton(withTitle: "保存")
+            alert.addButton(withTitle: "不保存")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .save
+            case .alertSecondButtonReturn:
+                return .discard
+            default:
+                return .cancel
+            }
+        case .modifiedOnDisk:
+            alert.messageText = "“\(documentDisplayName)”在磁盘上已被修改"
+            alert.informativeText = "当前有未保存修改。选择覆盖磁盘、重新载入磁盘内容、放弃修改，或取消。"
+            alert.addButton(withTitle: "覆盖磁盘")
+            alert.addButton(withTitle: "重新载入")
+            alert.addButton(withTitle: "放弃修改")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .save
+            case .alertSecondButtonReturn:
+                return .reload
+            case .alertThirdButtonReturn:
+                return .discard
+            default:
+                return .cancel
+            }
+        case .deletedOrMoved:
+            alert.messageText = "“\(documentDisplayName)”已被外部删除或移动"
+            alert.informativeText = "当前有未保存修改。选择重新创建并继续、放弃修改，或取消。"
+            alert.addButton(withTitle: "重新创建并继续")
+            alert.addButton(withTitle: "放弃修改")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .save
+            case .alertSecondButtonReturn:
+                return .discard
+            default:
+                return .cancel
+            }
+        case .unreadableOnDisk(let reason):
+            alert.messageText = "“\(documentDisplayName)”的磁盘文件无法读取"
+            alert.informativeText = "\(reason)\n当前有未保存修改。选择覆盖磁盘、放弃修改，或取消。"
+            alert.addButton(withTitle: "覆盖磁盘")
+            alert.addButton(withTitle: "放弃修改")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .save
+            case .alertSecondButtonReturn:
+                return .discard
+            default:
+                return .cancel
+            }
         }
     }
 
@@ -1310,7 +1442,7 @@ final class WorkspaceModel: ObservableObject {
             case (.document, .document(let newDocumentURL)):
                 currentContent = .document(newDocumentURL)
                 fingerprint = try? FileFingerprint(url: newDocumentURL)
-                hasExternalConflict = false
+                externalDocumentState = .synced
                 automaticSaveError = nil
                 if isDirty {
                     scheduleAutomaticSave()
@@ -1319,7 +1451,7 @@ final class WorkspaceModel: ObservableObject {
                 if isDirty {
                     currentContent = .document(remappedContentURL)
                     fingerprint = try? FileFingerprint(url: remappedContentURL)
-                    hasExternalConflict = false
+                    externalDocumentState = .synced
                     automaticSaveError = nil
                     scheduleAutomaticSave()
                 } else {
@@ -1599,7 +1731,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func scheduleAutomaticSave() {
         cancelAutomaticSave()
-        guard isDirty, !hasExternalConflict else { return }
+        guard isDirty, externalDocumentState == .synced else { return }
 
         pendingAutomaticSave = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
@@ -1625,7 +1757,7 @@ final class WorkspaceModel: ObservableObject {
         if let activeWrite = inFlightWriteTask {
             await activeWrite.value
         }
-        guard isDirty, let url = documentURL, !hasExternalConflict else { return false }
+        guard isDirty, let url = documentURL, externalDocumentState == .synced else { return false }
         let textSnapshot = text
         let expectedFingerprint = fingerprint
         let writeTask = Task<Bool, Never> {
@@ -1643,9 +1775,9 @@ final class WorkspaceModel: ObservableObject {
                         updatedFingerprint: updatedFingerprint
                     )
                     return true
-                case .conflict:
+                case .conflict(let externalState):
                     if documentURL == url {
-                        hasExternalConflict = true
+                        externalDocumentState = externalState
                     }
                     return false
                 }
@@ -1667,13 +1799,13 @@ final class WorkspaceModel: ObservableObject {
         return succeeded
     }
 
-    private func detectExternalConflict(at url: URL) async -> Bool {
-        let currentFingerprint = try? await documentIO.fingerprint(at: url)
-        guard documentURL == url else { return false }
-        if currentFingerprint != fingerprint {
-            hasExternalConflict = true
+    private func detectExternalState(at url: URL) async -> ExternalDocumentState {
+        let detectedState = await documentIO.inspectExternalState(at: url, expectedFingerprint: fingerprint)
+        guard documentURL == url else { return .synced }
+        if externalDocumentState != detectedState {
+            externalDocumentState = detectedState
         }
-        return hasExternalConflict
+        return detectedState
     }
 
     private func writeDocument(at url: URL) async throws {
@@ -1711,7 +1843,7 @@ final class WorkspaceModel: ObservableObject {
         if isDirty != nextDirty {
             isDirty = nextDirty
         }
-        hasExternalConflict = false
+        externalDocumentState = .synced
         automaticSaveError = nil
         if isDirty {
             scheduleAutomaticSave()
@@ -1748,7 +1880,7 @@ final class WorkspaceModel: ObservableObject {
         if requiresCleanMatchingDocument {
             guard documentURL == url else { return false }
             if isDirty {
-                hasExternalConflict = true
+                externalDocumentState = .modifiedOnDisk
                 return false
             }
         }
@@ -1764,7 +1896,7 @@ final class WorkspaceModel: ObservableObject {
         currentContent = .document(url)
         fingerprint = loaded.fingerprint
         isDirty = false
-        hasExternalConflict = false
+        externalDocumentState = .synced
         automaticSaveError = nil
         return true
     }
@@ -1780,7 +1912,7 @@ final class WorkspaceModel: ObservableObject {
         fingerprint = nil
         previewFingerprint = nil
         isDirty = false
-        hasExternalConflict = false
+        externalDocumentState = .synced
         automaticSaveError = nil
     }
 
@@ -1832,18 +1964,32 @@ final class WorkspaceModel: ObservableObject {
             await activeWrite.value
         }
         guard documentURL == url else { return }
+        if isDirty {
+            let state = await documentIO.inspectExternalState(at: url, expectedFingerprint: fingerprint)
+            guard documentURL == url else { return }
+            if externalDocumentState != state {
+                externalDocumentState = state
+            }
+            if state.hasIssue {
+                cancelAutomaticSave()
+            }
+            return
+        }
         do {
             let currentFingerprint = try await documentIO.fingerprint(at: url)
             guard documentURL == url else { return }
-            guard currentFingerprint != fingerprint else { return }
-            if isDirty {
-                hasExternalConflict = true
-            } else {
-                _ = try await loadDocument(at: url, requiresCleanMatchingDocument: true)
+            guard currentFingerprint != fingerprint else {
+                if externalDocumentState != .synced {
+                    externalDocumentState = .synced
+                }
+                return
             }
+            _ = try await loadDocument(at: url, requiresCleanMatchingDocument: true)
+        } catch is CancellationError {
+            return
         } catch {
             if documentURL == url {
-                hasExternalConflict = true
+                externalDocumentState = DocumentIO.classifyExternalError(error)
             }
         }
     }
@@ -2008,7 +2154,7 @@ private struct DocumentLoadResult: Sendable {
 
 private enum ConditionalWriteResult: Sendable {
     case written(FileFingerprint)
-    case conflict
+    case conflict(ExternalDocumentState)
 }
 
 private actor DocumentIOActor {
@@ -2020,6 +2166,24 @@ private actor DocumentIOActor {
 
     func fingerprint(at url: URL) throws -> FileFingerprint {
         try FileFingerprint(url: url)
+    }
+
+    func inspectExternalState(at url: URL, expectedFingerprint: FileFingerprint?) -> ExternalDocumentState {
+        let currentFingerprint: FileFingerprint
+        do {
+            currentFingerprint = try FileFingerprint(url: url)
+        } catch {
+            return DocumentIO.classifyExternalError(error)
+        }
+        guard currentFingerprint != expectedFingerprint else {
+            return .synced
+        }
+        do {
+            _ = try DocumentIO.readUTF8Text(at: url)
+            return .modifiedOnDisk
+        } catch {
+            return DocumentIO.classifyExternalError(error)
+        }
     }
 
     func load(at url: URL, maximumBytes: Int = DocumentIO.maximumDocumentBytes) async throws -> DocumentLoadResult {
@@ -2053,9 +2217,9 @@ private actor DocumentIOActor {
         if let testDelay {
             try? await Task.sleep(for: testDelay)
         }
-        let currentFingerprint = try? FileFingerprint(url: url)
-        guard currentFingerprint == expectedFingerprint else {
-            return .conflict
+        let externalState = inspectExternalState(at: url, expectedFingerprint: expectedFingerprint)
+        guard externalState == .synced else {
+            return .conflict(externalState)
         }
         try Data(text.utf8).write(to: url, options: .atomic)
         let updatedFingerprint = try FileFingerprint(url: url)
