@@ -31,6 +31,8 @@ jobs:
             ${{ runner.os }}-spm-
       - name: Build and test Folbi
         run: |
+          set -o pipefail
+          mkdir -p .build
           xcodebuild test -quiet \
             -project Folbi.xcodeproj \
             -scheme Folbi \
@@ -38,4 +40,10 @@ jobs:
             -derivedDataPath .build/DerivedData \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -skipPackagePluginValidation \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee .build/xcodebuild.log
+      - name: Report xcodebuild failures
+        if: failure()
+        run: |
+          grep -E '(error:|Test Case .* failed|Testing failed|BUILD FAILED|\*\* TEST FAILED \*\*)' .build/xcodebuild.log | tail -n 20 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
