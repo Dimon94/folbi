@@ -1,0 +1,38 @@
+name: Governance CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  governance:
+    name: Governance & Tool Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository (actions/checkout v4.4.0)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Set up Python (actions/setup-python v5.6.0)
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Run governance checks
+        run: python3 -B tools/check-governance.py
+      - name: Run governance unit tests
+        run: python3 -B tools/check-governance.test.py
+      - name: Run git check tests
+        run: bash tools/check-git.test.sh
+      - name: Run structure check tests
+        run: bash tools/check-structure.test.sh
+      - name: Report structure thresholds
+        run: bash tools/check-structure.sh
