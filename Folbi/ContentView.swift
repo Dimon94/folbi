@@ -506,6 +506,7 @@ private struct DocumentStatusBar: View {
     let documentURL: URL
     @Environment(\.surfaceTheme) private var surfaceTheme
     @State private var isShowingSaveErrorPopover = false
+    @State private var isShowingUnreadablePopover = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -518,7 +519,8 @@ private struct DocumentStatusBar: View {
                 Text("纯文本（长行）")
                     .foregroundStyle(surfaceTheme.secondaryText)
             }
-            if model.hasExternalConflict {
+            switch model.externalDocumentState {
+            case .modifiedOnDisk:
                 HStack(spacing: 6) {
                     Label("磁盘内容已变化", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
@@ -534,46 +536,106 @@ private struct DocumentStatusBar: View {
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
-            } else if let error = model.automaticSaveError {
+            case .deletedOrMoved:
+                HStack(spacing: 6) {
+                    Label(
+                        model.isDirty ? "文件已被外部删除或移动（有未保存修改）" : "文件已被外部删除或移动",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .foregroundStyle(.orange)
+                    StatusBarActionButton(title: "重新创建文件", style: .primary) {
+                        Task {
+                            _ = await model.overwriteDiskFromBuffer()
+                        }
+                    }
+                    StatusBarActionButton(title: "关闭文件", style: .secondary) {
+                        model.closeCurrentDocument()
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            case .unreadableOnDisk(let reason):
                 HStack(spacing: 6) {
                     Button {
-                        isShowingSaveErrorPopover.toggle()
+                        isShowingUnreadablePopover.toggle()
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                            Text("自动保存失败")
+                            Text("磁盘文件无法读取")
                             Image(systemName: "info.circle")
                         }
                         .foregroundStyle(.orange)
                     }
                     .buttonStyle(.plain)
-                    .help("查看自动保存失败原因")
-                    .popover(isPresented: $isShowingSaveErrorPopover, arrowEdge: .top) {
+                    .help("查看磁盘文件无法读取的原因")
+                    .popover(isPresented: $isShowingUnreadablePopover, arrowEdge: .top) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("自动保存失败")
+                            Text("磁盘文件无法读取")
                                 .font(.headline)
-                            Text(error)
+                            Text(reason)
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("点击“重试保存”或按 ⌘S 手动保存。")
+                            Text("点击“覆盖磁盘”写回当前内容，或点击“关闭文件”。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         .padding(12)
                         .frame(width: 280, alignment: .leading)
                     }
-                    StatusBarActionButton(title: "重试保存", style: .primary) {
-                        isShowingSaveErrorPopover = false
+                    StatusBarActionButton(title: "覆盖磁盘", style: .primary) {
+                        isShowingUnreadablePopover = false
                         Task {
-                            _ = await model.save()
+                            _ = await model.overwriteDiskFromBuffer()
                         }
+                    }
+                    StatusBarActionButton(title: "关闭文件", style: .secondary) {
+                        isShowingUnreadablePopover = false
+                        model.closeCurrentDocument()
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
-            } else if model.isDirty {
-                Text("未保存")
-                    .foregroundStyle(surfaceTheme.secondaryText)
+            case .synced:
+                if let error = model.automaticSaveError {
+                    HStack(spacing: 6) {
+                        Button {
+                            isShowingSaveErrorPopover.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                Text("自动保存失败")
+                                Image(systemName: "info.circle")
+                            }
+                            .foregroundStyle(.orange)
+                        }
+                        .buttonStyle(.plain)
+                        .help("查看自动保存失败原因")
+                        .popover(isPresented: $isShowingSaveErrorPopover, arrowEdge: .top) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("自动保存失败")
+                                    .font(.headline)
+                                Text(error)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("点击“重试保存”或按 ⌘S 手动保存。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(12)
+                            .frame(width: 280, alignment: .leading)
+                        }
+                        StatusBarActionButton(title: "重试保存", style: .primary) {
+                            isShowingSaveErrorPopover = false
+                            Task {
+                                _ = await model.save()
+                            }
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                } else if model.isDirty {
+                    Text("未保存")
+                        .foregroundStyle(surfaceTheme.secondaryText)
+                }
             }
         }
         .font(.caption)
@@ -583,6 +645,12 @@ private struct DocumentStatusBar: View {
             if error == nil {
                 isShowingSaveErrorPopover = false
             }
+        }
+        .onChange(of: model.externalDocumentState) { state in
+            if case .unreadableOnDisk = state {
+                return
+            }
+            isShowingUnreadablePopover = false
         }
     }
 }
