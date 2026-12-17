@@ -49,6 +49,10 @@ struct FolderTreeView: NSViewRepresentable {
     var onFileActivated: @MainActor () -> Void = {}
     @Environment(\.surfaceTheme) private var surfaceTheme
 
+    static func backgroundColor(for surfaceTheme: SurfaceTheme) -> NSColor {
+        surfaceTheme.sidebarOutlineBackgroundColor
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model, onFileActivated: onFileActivated)
     }
@@ -76,7 +80,7 @@ struct FolderTreeView: NSViewRepresentable {
             coordinator?.trashSelection()
         }
         outlineView.sidebarUndoManager = model.sidebarUndoManager
-        outlineView.backgroundColor = surfaceTheme.sidebarOutlineBackgroundColor
+        outlineView.backgroundColor = Self.backgroundColor(for: surfaceTheme)
 
         let scrollView = NSScrollView()
         scrollView.documentView = outlineView
@@ -98,7 +102,7 @@ struct FolderTreeView: NSViewRepresentable {
         context.coordinator.onFileActivated = onFileActivated
         if let outlineView = scrollView.documentView as? ContextOutlineView {
             outlineView.sidebarUndoManager = model.sidebarUndoManager
-            outlineView.backgroundColor = surfaceTheme.sidebarOutlineBackgroundColor
+            outlineView.backgroundColor = Self.backgroundColor(for: surfaceTheme)
         }
         context.coordinator.update(
             roots: model.roots,

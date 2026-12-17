@@ -28,39 +28,58 @@ struct SurfaceTheme: Equatable {
     }
 
     let isBrandSkin: Bool
+    let reduceTransparency: Bool
+    let isHighContrast: Bool
+    let usesLiquidGlass: Bool
+    let usesTranslucentSidebar: Bool
     let windowBackground: Color
     let primarySurface: Color
     let layeredSurface: Color
     let headerSurface: Color
     let sidebarSurface: Color
+    let floatingSurface: Color
     let primaryText: Color
     let secondaryText: Color
     let divider: Color
+    let chromeBorder: Color
     let selection: Color
     let accent: Color
     let inlineControl: InlineControlTokens
     let markdown: MarkdownTokens
 
     var sidebarOutlineBackgroundColor: NSColor {
-        isBrandSkin ? NSColor(layeredSurface) : .clear
+        if isBrandSkin {
+            return NSColor(layeredSurface)
+        }
+        return usesTranslucentSidebar ? .clear : .controlBackgroundColor
     }
 
     static func resolve(
         appearanceMode: AppearanceMode,
         selectedTheme: EditorThemeName,
-        colorScheme: ColorScheme
+        colorScheme: ColorScheme,
+        reduceTransparency: Bool = false,
+        colorSchemeContrast: ColorSchemeContrast = .standard
     ) -> SurfaceTheme {
+        let isHighContrast = colorSchemeContrast == .increased
         if appearanceMode.usesBrandSkin {
+            let border = isHighContrast ? BrandPalette.secondaryText : BrandPalette.divider
             return SurfaceTheme(
                 isBrandSkin: true,
+                reduceTransparency: reduceTransparency,
+                isHighContrast: isHighContrast,
+                usesLiquidGlass: false,
+                usesTranslucentSidebar: false,
                 windowBackground: BrandPalette.window,
                 primarySurface: BrandPalette.surface,
                 layeredSurface: BrandPalette.layeredSurface,
                 headerSurface: BrandPalette.layeredSurface,
                 sidebarSurface: BrandPalette.layeredSurface,
+                floatingSurface: BrandPalette.surface,
                 primaryText: BrandPalette.primaryText,
                 secondaryText: BrandPalette.secondaryText,
-                divider: BrandPalette.divider,
+                divider: border,
+                chromeBorder: border,
                 selection: BrandPalette.selection,
                 accent: BrandPalette.primaryAction,
                 inlineControl: InlineControlTokens(
@@ -69,7 +88,7 @@ struct SurfaceTheme: Equatable {
                     primaryBackground: BrandPalette.primaryAction.opacity(0.14),
                     secondaryForeground: BrandPalette.primaryText,
                     secondaryBackground: BrandPalette.surface,
-                    border: BrandPalette.divider,
+                    border: border,
                     copiedForeground: BrandPalette.folderGreen
                 ),
                 markdown: MarkdownTokens(
@@ -90,16 +109,33 @@ struct SurfaceTheme: Equatable {
         }
 
         let effectiveColorScheme = appearanceMode.colorScheme ?? colorScheme
+        let usesGlass = !reduceTransparency
+        let sidebarSurface: Color = reduceTransparency ? Color(nsColor: .controlBackgroundColor) : .clear
+        let floatingSurface: Color = (reduceTransparency || isHighContrast)
+            ? Color(nsColor: .controlBackgroundColor)
+            : Color(nsColor: .windowBackgroundColor)
+        let divider: Color = isHighContrast
+            ? Color(nsColor: .secondaryLabelColor)
+            : Color(nsColor: .separatorColor)
+        let chromeBorder: Color = isHighContrast
+            ? Color(nsColor: .secondaryLabelColor)
+            : (reduceTransparency ? Color(nsColor: .gridColor) : Color(nsColor: .separatorColor))
         return SurfaceTheme(
             isBrandSkin: false,
+            reduceTransparency: reduceTransparency,
+            isHighContrast: isHighContrast,
+            usesLiquidGlass: usesGlass,
+            usesTranslucentSidebar: usesGlass,
             windowBackground: Color(nsColor: .windowBackgroundColor),
             primarySurface: Color(nsColor: .windowBackgroundColor),
             layeredSurface: Color(nsColor: .controlBackgroundColor),
             headerSurface: Color(nsColor: .controlBackgroundColor),
-            sidebarSurface: .clear,
+            sidebarSurface: sidebarSurface,
+            floatingSurface: floatingSurface,
             primaryText: .primary,
             secondaryText: .secondary,
-            divider: Color(nsColor: .separatorColor),
+            divider: divider,
+            chromeBorder: chromeBorder,
             selection: Color(nsColor: .selectedContentBackgroundColor),
             accent: .accentColor,
             inlineControl: InlineControlTokens(
@@ -108,7 +144,7 @@ struct SurfaceTheme: Equatable {
                 primaryBackground: Color.accentColor.opacity(0.14),
                 secondaryForeground: .primary,
                 secondaryBackground: Color(nsColor: .controlBackgroundColor),
-                border: Color(nsColor: .separatorColor),
+                border: divider,
                 copiedForeground: Color(nsColor: .systemGreen)
             ),
             markdown: resolveMarkdown(selectedTheme: selectedTheme, colorScheme: effectiveColorScheme)

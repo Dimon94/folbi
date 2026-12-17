@@ -15,6 +15,26 @@ struct EmptyStateEntrancePolicy {
     }
 }
 
+struct BannerMotionPolicy: Equatable {
+    let animatesTransition: Bool
+    let slidesVertically: Bool
+
+    static func resolve(reduceMotion: Bool) -> BannerMotionPolicy {
+        BannerMotionPolicy(
+            animatesTransition: !reduceMotion,
+            slidesVertically: !reduceMotion
+        )
+    }
+
+    var transition: AnyTransition {
+        slidesVertically ? .move(edge: .bottom).combined(with: .opacity) : .identity
+    }
+
+    var animation: Animation? {
+        animatesTransition ? .easeOut(duration: 0.2) : nil
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
     private let historyToggle: AnyPublisher<Void, Never>
@@ -33,6 +53,9 @@ struct ContentView: View {
     @State private var detailMode: DetailViewMode = .content
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isPreviewing: Bool {
         detailMode.isPreviewing(documentURL: model.documentURL)
@@ -76,8 +99,14 @@ struct ContentView: View {
         SurfaceTheme.resolve(
             appearanceMode: appearanceMode,
             selectedTheme: model.selectedTheme,
-            colorScheme: colorScheme
+            colorScheme: colorScheme,
+            reduceTransparency: reduceTransparency,
+            colorSchemeContrast: colorSchemeContrast
         )
+    }
+
+    private var bannerMotionPolicy: BannerMotionPolicy {
+        BannerMotionPolicy.resolve(reduceMotion: reduceMotion)
     }
 
     var body: some View {
@@ -172,26 +201,23 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color.clear)
+            .background(surfaceTheme.isBrandSkin || surfaceTheme.reduceTransparency ? surfaceTheme.primarySurface : Color.clear)
             .overlay(alignment: .bottom) {
                 if let trashRecord = model.pendingTrashUndo {
-                    TrashUndoBanner(
-                        itemName: trashRecord.itemName,
-                        usesBrandSkin: surfaceTheme.isBrandSkin
-                    ) {
+                    TrashUndoBanner(itemName: trashRecord.itemName) {
                         Task {
                             _ = await model.undoTrash(trashRecord)
                         }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, model.documentURL != nil ? 38 : 24)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(bannerMotionPolicy.transition)
                 }
             }
-            .animation(.easeOut(duration: 0.2), value: model.pendingTrashUndo?.id)
+            .animation(bannerMotionPolicy.animation, value: model.pendingTrashUndo?.id)
         }
         .navigationSplitViewStyle(.balanced)
-        .background(surfaceTheme.isBrandSkin ? surfaceTheme.windowBackground : Color.clear)
+        .background(surfaceTheme.isBrandSkin || surfaceTheme.reduceTransparency ? surfaceTheme.windowBackground : Color.clear)
         .foregroundStyle(surfaceTheme.primaryText)
         .tint(surfaceTheme.isBrandSkin ? surfaceTheme.accent : nil)
         .environment(\.surfaceTheme, surfaceTheme)
@@ -320,40 +346,24 @@ struct ContentView: View {
 
 private struct TrashUndoBanner: View {
     let itemName: String
-    let usesBrandSkin: Bool
     let onUndo: () -> Void
+    @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         HStack(spacing: 18) {
             Text("已将“\(itemName)”移到废纸篓")
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .foregroundStyle(usesBrandSkin ? BrandPalette.primaryText : Color.primary)
+                .foregroundStyle(surfaceTheme.primaryText)
             Button("撤销", action: onUndo)
                 .buttonStyle(.plain)
                 .fontWeight(.medium)
-                .foregroundStyle(usesBrandSkin ? BrandPalette.primaryAction : Color.accentColor)
+                .foregroundStyle(surfaceTheme.accent)
         }
         .font(.system(size: 13))
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background {
-            if usesBrandSkin {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(BrandPalette.surface)
-            } else {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.regularMaterial)
-            }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(
-                    usesBrandSkin ? BrandPalette.divider : Color(nsColor: .separatorColor),
-                    lineWidth: 1
-                )
-        }
-        .shadow(color: Color.black.opacity(usesBrandSkin ? 0.08 : 0.14), radius: 10, x: 0, y: 4)
+        .folbiGlassSurface(in: Capsule(style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("已将“\(itemName)”移到废纸篓")
     }
@@ -444,7 +454,7 @@ private struct SidebarFooter: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(surfaceTheme.layeredSurface)
+        .background(surfaceTheme.sidebarSurface)
         .help("添加文件夹到侧边栏（⌘⇧O）")
         .accessibilityLabel("添加文件夹到侧边栏")
     }
