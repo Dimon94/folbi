@@ -47,14 +47,10 @@ enum FileTreeIcon {
 struct FolderTreeView: NSViewRepresentable {
     @ObservedObject var model: WorkspaceModel
     var onFileActivated: @MainActor () -> Void = {}
-    @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.surfaceTheme) private var surfaceTheme
 
     static func backgroundColor(for surfaceTheme: SurfaceTheme) -> NSColor {
-        if surfaceTheme.isBrandSkin {
-            return NSColor(BrandPalette.layeredSurface)
-        }
-        return surfaceTheme.usesTranslucentSidebar ? .clear : .controlBackgroundColor
+        surfaceTheme.sidebarOutlineBackgroundColor
     }
 
     func makeCoordinator() -> Coordinator {
@@ -96,7 +92,7 @@ struct FolderTreeView: NSViewRepresentable {
             roots: model.roots,
             revision: model.treeRevision,
             selectedURL: model.treeSelectionURL,
-            usesBrandSkin: appearanceMode.usesBrandSkin
+            usesBrandSkin: surfaceTheme.isBrandSkin
         )
         return scrollView
     }
@@ -112,7 +108,7 @@ struct FolderTreeView: NSViewRepresentable {
             roots: model.roots,
             revision: model.treeRevision,
             selectedURL: model.treeSelectionURL,
-            usesBrandSkin: appearanceMode.usesBrandSkin
+            usesBrandSkin: surfaceTheme.isBrandSkin
         )
     }
 
