@@ -1,0 +1,28 @@
+name: PR conflict guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pr-conflict-guard-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
+
+jobs:
+  conflict-guard:
+    uses: Dimon94/delivery-pipeline/.github/workflows/pr-conflict-guard.yml@150a5f82bfd93fafea2cab2fa5f2c0fbe255ea3a
+    with:
+      guard_ref: 150a5f82bfd93fafea2cab2fa5f2c0fbe255ea3a
+      fail_on_main_conflict: false
+      fail_on_peer_conflict: false
+      fail_on_zero_diff: false
+      fail_on_fetch_error: false
+      post_comment: true

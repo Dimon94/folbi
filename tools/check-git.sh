@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BRANCH_RE='^(fix|feat|research|chore|docs)/[a-z0-9._-]+$'
+BRANCH_RE='^(fix|feat|research|chore|docs|stitch)/[a-z0-9._-]+$'
+MERGE_QUEUE_RE='^gh-readonly-queue/[a-zA-Z0-9._-]+/pr-[0-9]+-[0-9a-f]+$'
 
 usage() {
   cat >&2 <<'EOF'
@@ -13,6 +14,9 @@ EOF
 check_branch_name() {
   local branch="$1"
   if [[ "$branch" == "main" ]]; then
+    return 0
+  fi
+  if [[ "$branch" =~ $MERGE_QUEUE_RE ]]; then
     return 0
   fi
   if ! [[ "$branch" =~ $BRANCH_RE ]]; then

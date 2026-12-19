@@ -1,0 +1,55 @@
+name: Hygiene
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Diff whitespace
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE_SHA" ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            BASE="$BASE_SHA"
+          elif git rev-parse --verify --quiet HEAD^ >/dev/null; then
+            BASE="HEAD^"
+          else
+            BASE=$(git hash-object -t tree /dev/null)
+          fi
+          git diff --check "$BASE" HEAD
+      - name: Tool syntax and unit tests
+        run: |
+          bash -n .githooks/pre-commit tools/comment-lint/pre-commit tools/check-git.sh tools/check-git.test.sh tools/check-structure.sh tools/check-structure.test.sh tools/install-hooks.sh
+          bash tools/check-git.test.sh
+          bash tools/check-structure.test.sh
+          python3 tools/check-governance.test.py
+      - name: Git branching guard
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" || "$GITHUB_EVENT_NAME" == "merge_group" ]]; then
+            bash tools/check-git.sh --branch "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" --check-wip "$BASE_SHA..${HEAD_SHA:-HEAD}"
+          else
+            bash tools/check-git.sh --branch "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          fi
+      - name: Governance invariants
+        run: |
+          python3 tools/check-governance.py

@@ -158,4 +158,113 @@ final class SurfaceThemeTests: XCTestCase {
         XCTAssertNotEqual(solarizedDark.markdown, githubDark.markdown)
         XCTAssertNotEqual(solarizedDark.markdown, defaultDark.markdown)
     }
+
+    func testNativeModesEnableGlassAndClearSidebarByDefaultAndSolidifyOnReduceTransparency() {
+        for mode in [AppearanceMode.system, .light, .dark] {
+            for scheme in [ColorScheme.light, .dark] {
+                let standard = SurfaceTheme.resolve(
+                    appearanceMode: mode,
+                    selectedTheme: .default,
+                    colorScheme: scheme,
+                    reduceTransparency: false,
+                    colorSchemeContrast: .standard
+                )
+                let reduced = SurfaceTheme.resolve(
+                    appearanceMode: mode,
+                    selectedTheme: .default,
+                    colorScheme: scheme,
+                    reduceTransparency: true,
+                    colorSchemeContrast: .standard
+                )
+
+                XCTAssertFalse(standard.reduceTransparency)
+                XCTAssertFalse(standard.isHighContrast)
+                XCTAssertTrue(standard.usesLiquidGlass)
+                XCTAssertTrue(standard.usesTranslucentSidebar)
+                XCTAssertEqual(standard.sidebarSurface, .clear)
+                XCTAssertEqual(FolderTreeView.backgroundColor(for: standard), .clear)
+
+                XCTAssertTrue(reduced.reduceTransparency)
+                XCTAssertFalse(reduced.isHighContrast)
+                XCTAssertFalse(reduced.usesLiquidGlass)
+                XCTAssertFalse(reduced.usesTranslucentSidebar)
+                XCTAssertEqual(reduced.sidebarSurface, Color(nsColor: .controlBackgroundColor))
+                XCTAssertEqual(FolderTreeView.backgroundColor(for: reduced), .controlBackgroundColor)
+                XCTAssertNotEqual(reduced.sidebarSurface, standard.sidebarSurface)
+                XCTAssertNotEqual(reduced.floatingSurface, standard.floatingSurface)
+                XCTAssertNotEqual(reduced.chromeBorder, standard.chromeBorder)
+            }
+        }
+    }
+
+    func testIncreaseContrastProducesDistinctBordersAcrossAllAppearanceModes() {
+        for mode in AppearanceMode.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let standard = SurfaceTheme.resolve(
+                    appearanceMode: mode,
+                    selectedTheme: .default,
+                    colorScheme: scheme,
+                    reduceTransparency: false,
+                    colorSchemeContrast: .standard
+                )
+                let increased = SurfaceTheme.resolve(
+                    appearanceMode: mode,
+                    selectedTheme: .default,
+                    colorScheme: scheme,
+                    reduceTransparency: false,
+                    colorSchemeContrast: .increased
+                )
+
+                XCTAssertFalse(standard.isHighContrast)
+                XCTAssertTrue(increased.isHighContrast)
+                XCTAssertNotEqual(increased.divider, standard.divider)
+                XCTAssertNotEqual(increased.chromeBorder, standard.chromeBorder)
+
+                if mode.usesBrandSkin {
+                    XCTAssertFalse(increased.usesLiquidGlass)
+                    XCTAssertFalse(increased.usesTranslucentSidebar)
+                    XCTAssertEqual(increased.windowBackground, BrandPalette.window)
+                    XCTAssertEqual(increased.primarySurface, BrandPalette.surface)
+                    XCTAssertEqual(increased.layeredSurface, BrandPalette.layeredSurface)
+                    XCTAssertEqual(increased.sidebarSurface, BrandPalette.layeredSurface)
+                    XCTAssertEqual(increased.floatingSurface, BrandPalette.surface)
+                    XCTAssertEqual(increased.divider, BrandPalette.secondaryText)
+                    XCTAssertEqual(increased.chromeBorder, BrandPalette.secondaryText)
+                    XCTAssertEqual(FolderTreeView.backgroundColor(for: increased), NSColor(BrandPalette.layeredSurface))
+                } else {
+                    XCTAssertNotEqual(increased.floatingSurface, standard.floatingSurface)
+                    XCTAssertEqual(increased.divider, Color(nsColor: .secondaryLabelColor))
+                    XCTAssertEqual(increased.chromeBorder, Color(nsColor: .secondaryLabelColor))
+                }
+            }
+        }
+    }
+
+    func testFolbiCreamRemainsOpaqueWhenReduceTransparencyToggles() {
+        let standard = SurfaceTheme.resolve(
+            appearanceMode: .folbiCream,
+            selectedTheme: .default,
+            colorScheme: .light,
+            reduceTransparency: false,
+            colorSchemeContrast: .standard
+        )
+        let reduced = SurfaceTheme.resolve(
+            appearanceMode: .folbiCream,
+            selectedTheme: .default,
+            colorScheme: .light,
+            reduceTransparency: true,
+            colorSchemeContrast: .standard
+        )
+
+        XCTAssertFalse(standard.usesLiquidGlass)
+        XCTAssertFalse(standard.usesTranslucentSidebar)
+        XCTAssertFalse(reduced.usesLiquidGlass)
+        XCTAssertFalse(reduced.usesTranslucentSidebar)
+        XCTAssertEqual(standard.sidebarSurface, BrandPalette.layeredSurface)
+        XCTAssertEqual(reduced.sidebarSurface, BrandPalette.layeredSurface)
+        XCTAssertEqual(standard.floatingSurface, BrandPalette.surface)
+        XCTAssertEqual(reduced.floatingSurface, BrandPalette.surface)
+        XCTAssertEqual(FolderTreeView.backgroundColor(for: standard), NSColor(BrandPalette.layeredSurface))
+        XCTAssertEqual(FolderTreeView.backgroundColor(for: reduced), NSColor(BrandPalette.layeredSurface))
+    }
 }
