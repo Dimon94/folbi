@@ -1,0 +1,272 @@
+import AppKit
+import XCTest
+@testable import Folbi
+
+@MainActor
+final class MultiWindowTabsSplitTests: XCTestCase {
+    func testMultiWindowRegistryTracksIndependentWorkspacesAndDispatchesUndoToActiveWindow() async throws {
+        let rootA = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        let rootB = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer {
+            try? FileManager.default.removeItem(at: rootA)
+            try? FileManager.default.removeItem(at: rootB)
+        }
+        let suiteName = "MultiWindowTabsSplitTests.Registry.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = RecentFoldersStore(userDefaults: defaults)
+
+        let fileA = rootA.appendingPathComponent("alpha.md")
+        let fileB = rootB.appendingPathComponent("beta.md")
+        try "alpha".write(to: fileA, atomically: true, encoding: .utf8)
+        try "beta".write(to: fileB, atomically: true, encoding: .utf8)
+
+        let registry = WorkspaceWindowRegistry()
+        XCTAssertTrue(registry.claimLaunchRestoration())
+        XCTAssertFalse(registry.claimLaunchRestoration())
+
+        let windowA = WorkspaceModel(restoresPersistedRootsAtLaunch: true, recentFoldersStore: store)
+        let windowB = WorkspaceModel(restoresPersistedRootsAtLaunch: false, recentFoldersStore: store)
+        registry.register(windowA)
+        registry.register(windowB)
+
+        let openedA = await windowA.openRootFolder(rootA, presentsError: false)
+        let openedB = await windowB.openRootFolder(rootB, presentsError: false)
+        XCTAssertTrue(openedA)
+        XCTAssertTrue(openedB)
+        XCTAssertEqual(windowA.roots.map(\.url), [rootA])
+        XCTAssertEqual(windowB.roots.map(\.url), [rootB])
+
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(windowA.recentFolders, windowB.recentFolders)
+        XCTAssertEqual(windowA.recentFolders.paths.first, rootB.path)
+
+        let renamedA = await windowA.renameItem(at: fileA, to: "alpha-renamed.md", presentsError: false)
+        XCTAssertTrue(renamedA)
+
+        let delegate = AppDelegate(registry: registry)
+        let undoItem = NSMenuItem(title: "Undo", action: #selector(AppDelegate.undo(_:)), keyEquivalent: "z")
+
+        registry.markActive(windowB)
+        XCTAssertFalse(delegate.validateMenuItem(undoItem))
+
+        registry.markActive(windowA)
+        XCTAssertTrue(delegate.validateMenuItem(undoItem))
+        delegate.undo(nil)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileA.path))
+
+        registry.unregister(windowA)
+        XCTAssertEqual(registry.openWorkspaces.map(\.windowID), [windowB.windowID])
+        XCTAssertEqual(registry.activeWorkspace?.windowID, windowB.windowID)
+    }
+
+    func testApplicationTerminationChecksAllOpenWindowsAndCancelsIfAnyWindowDeclines() async throws {
+        let rootA = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        let rootB = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer {
+            try? FileManager.default.removeItem(at: rootA)
+            try? FileManager.default.removeItem(at: rootB)
+        }
+        let fileA = rootA.appendingPathComponent("a.md")
+        let fileB = rootB.appendingPathComponent("b.md")
+        try "initial A".write(to: fileA, atomically: true, encoding: .utf8)
+        try "initial B".write(to: fileB, atomically: true, encoding: .utf8)
+
+        let windowA = WorkspaceModel(documentIODelay: .milliseconds(30))
+        var windowBPrompted = 0
+        let windowB = WorkspaceModel(
+            documentIODelay: .milliseconds(30),
+            abandonDocumentPrompt: { _ in
+                windowBPrompted += 1
+                return .cancel
+            }
+        )
+
+        let openedA = await windowA.openDocument(at: fileA)
+        let openedB = await windowB.openDocument(at: fileB)
+        XCTAssertTrue(openedA)
+        XCTAssertTrue(openedB)
+
+        let registry = WorkspaceWindowRegistry()
+        registry.register(windowA)
+        registry.register(windowB)
+        let delegate = AppDelegate(registry: registry)
+
+        let cleanReply = delegate.handleTermination(for: [windowA, windowB]) { _ in
+            XCTFail("clean windows should terminate immediately")
+        }
+        XCTAssertEqual(cleanReply, .terminateNow)
+
+        windowA.text = "updated A"
+        windowB.text = "local B"
+        try "external B".write(to: fileB, atomically: true, encoding: .utf8)
+        let conflictExpectation = expectation(description: "window B detects external conflict")
+        let conflictCancellable = windowB.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
+            conflictExpectation.fulfill()
+        }
+        await fulfillment(of: [conflictExpectation], timeout: 2)
+        withExtendedLifetime(conflictCancellable) {}
+
+        let completed = expectation(description: "termination reply delivered")
+        @MainActor
+        final class ReplyBox {
+            var value: Bool?
+        }
+        let replyBox = ReplyBox()
+        let reply = delegate.handleTermination(for: [windowA, windowB]) { shouldTerminate in
+            replyBox.value = shouldTerminate
+            completed.fulfill()
+        }
+        XCTAssertEqual(reply, .terminateLater)
+        await fulfillment(of: [completed], timeout: 3)
+
+        XCTAssertEqual(replyBox.value, false)
+        XCTAssertEqual(windowBPrompted, 1)
+        XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), "updated A")
+    }
+
+    func testOpeningMultipleFilesCreatesIndependentTabsWithoutAbandoningDirtyBuffers() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileA = root.appendingPathComponent("a.swift")
+        let fileB = root.appendingPathComponent("b.swift")
+        let fileC = root.appendingPathComponent("c.md")
+        try "let a = 1\n".write(to: fileA, atomically: true, encoding: .utf8)
+        try "let b = 2\n".write(to: fileB, atomically: true, encoding: .utf8)
+        try "# C\n".write(to: fileC, atomically: true, encoding: .utf8)
+
+        var promptCount = 0
+        let model = WorkspaceModel(abandonDocumentPrompt: { _ in
+            promptCount += 1
+            return .discard
+        })
+
+        XCTAssertTrue(await model.openFile(at: fileA))
+        model.text = "let a = 100\n"
+        XCTAssertTrue(model.isDirty)
+
+        XCTAssertTrue(await model.openFile(at: fileB))
+        XCTAssertEqual(promptCount, 0)
+        XCTAssertEqual(model.tabs.count, 2)
+        XCTAssertEqual(model.documentURL, fileB.standardizedFileURL)
+        XCTAssertFalse(model.isDirty)
+
+        let tabA = try XCTUnwrap(model.tab(for: fileA))
+        let tabB = try XCTUnwrap(model.tab(for: fileB))
+        XCTAssertTrue(tabA.isDirty)
+        XCTAssertEqual(tabA.text, "let a = 100\n")
+
+        XCTAssertTrue(await model.openFile(at: fileC))
+        XCTAssertEqual(model.tabs.count, 3)
+
+        XCTAssertTrue(await model.openFile(at: fileA))
+        XCTAssertEqual(model.tabs.count, 3)
+        XCTAssertEqual(model.activeTabID, tabA.id)
+        XCTAssertEqual(model.text, "let a = 100\n")
+        XCTAssertTrue(model.isDirty)
+
+        model.selectNextTab()
+        XCTAssertEqual(model.activeTabID, tabB.id)
+        model.selectPreviousTab()
+        XCTAssertEqual(model.activeTabID, tabA.id)
+
+        XCTAssertTrue(await model.closeOtherTabs(keeping: tabA.id))
+        XCTAssertEqual(model.tabs.map(\.id), [tabA.id])
+    }
+
+    func testSplitPaneLifecycleAndDeduplicatedSharedBuffer() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let codeFile = root.appendingPathComponent("main.swift")
+        let testFile = root.appendingPathComponent("tests.swift")
+        let readmeFile = root.appendingPathComponent("README.md")
+        try "code".write(to: codeFile, atomically: true, encoding: .utf8)
+        try "tests".write(to: testFile, atomically: true, encoding: .utf8)
+        try "# Readme\n".write(to: readmeFile, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel()
+        XCTAssertTrue(await model.openFile(at: codeFile))
+        XCTAssertTrue(await model.openFile(at: testFile))
+
+        let codeTab = try XCTUnwrap(model.tab(for: codeFile))
+        let testTab = try XCTUnwrap(model.tab(for: testFile))
+
+        model.toggleSplitPane()
+        XCTAssertEqual(model.splitMode, .splitTabs(secondaryTabID: codeTab.id, orientation: .horizontal))
+        XCTAssertEqual(model.visibleTabIDs, [testTab.id, codeTab.id])
+
+        model.toggleSplitOrientation()
+        XCTAssertEqual(model.splitMode, .splitTabs(secondaryTabID: codeTab.id, orientation: .vertical))
+
+        model.focusPane(.secondary)
+        XCTAssertEqual(model.activeTabID, codeTab.id)
+        model.text = "code edited in secondary"
+        XCTAssertEqual(codeTab.text, "code edited in secondary")
+        XCTAssertEqual(model.text, "code edited in secondary")
+
+        model.openTabInSecondaryPane(id: testTab.id)
+        XCTAssertEqual(model.primaryTabID, testTab.id)
+        XCTAssertEqual(model.secondaryTab?.id, codeTab.id)
+        XCTAssertEqual(model.focusedPane, .primary)
+        XCTAssertEqual(model.tabs.count, 2)
+
+        XCTAssertTrue(await model.closeTab(id: testTab.id))
+        XCTAssertEqual(model.splitMode, .single)
+        XCTAssertEqual(model.primaryTabID, codeTab.id)
+        XCTAssertFalse(model.canSplitPane)
+        model.toggleSplitPane()
+        XCTAssertEqual(model.splitMode, .single)
+
+        XCTAssertTrue(await model.openFile(at: readmeFile))
+        let readmeTab = try XCTUnwrap(model.tab(for: readmeFile))
+        model.openTabInSecondaryPane(id: readmeTab.id)
+        XCTAssertEqual(model.splitMode, .markdownPreview(orientation: .vertical))
+        XCTAssertEqual(model.focusedPane, .primary)
+    }
+
+    func testRenameAndTrashUpdateAllAffectedOpenTabs() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "MultiWindowTabsSplitTests.RenameTrash.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let folder = root.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let docA = folder.appendingPathComponent("a.md")
+        let docB = folder.appendingPathComponent("b.md")
+        let outside = root.appendingPathComponent("keep.md")
+        try "A".write(to: docA, atomically: true, encoding: .utf8)
+        try "B".write(to: docB, atomically: true, encoding: .utf8)
+        try "Keep".write(to: outside, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
+        XCTAssertTrue(await model.openRootFolder(root, presentsError: false))
+        XCTAssertTrue(await model.openFile(at: docA))
+        XCTAssertTrue(await model.openFile(at: docB))
+        XCTAssertTrue(await model.openFile(at: outside))
+
+        let tabA = try XCTUnwrap(model.tab(for: docA))
+        let tabB = try XCTUnwrap(model.tab(for: docB))
+        tabA.text = "A dirty"
+        model.openTabInSecondaryPane(id: tabB.id)
+
+        XCTAssertTrue(await model.renameItem(at: folder, to: "guides", presentsError: false))
+        let renamedFolder = root.appendingPathComponent("guides", isDirectory: true)
+        let expectedA = renamedFolder.appendingPathComponent("a.md").standardizedFileURL
+        let expectedB = renamedFolder.appendingPathComponent("b.md").standardizedFileURL
+
+        XCTAssertEqual(tabA.documentURL, expectedA)
+        XCTAssertEqual(tabA.text, "A dirty")
+        XCTAssertTrue(tabA.isDirty)
+        XCTAssertEqual(tabB.documentURL, expectedB)
+
+        let savedA = await model.save(tab: tabA)
+        XCTAssertTrue(savedA)
+        XCTAssertTrue(await model.trashItem(at: renamedFolder, presentsError: false))
+        XCTAssertNil(model.tab(for: expectedA))
+        XCTAssertNil(model.tab(for: expectedB))
+        XCTAssertEqual(model.tabs.map(\.url), [outside.standardizedFileURL])
+        XCTAssertEqual(model.splitMode, .single)
+    }
+}
