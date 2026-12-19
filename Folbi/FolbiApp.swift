@@ -200,5 +200,23 @@ private struct FolbiCommands: Commands {
             .keyboardShortcut("s", modifiers: .command)
             .disabled(!model.canSave)
         }
+
+        CommandGroup(replacing: .printItem) {
+            Button("快速打开…") {
+                NotificationCenter.default.post(name: .openQuickOpen, object: nil)
+            }
+            .keyboardShortcut("p", modifiers: .command)
+            .disabled(model.roots.isEmpty)
+        }
+
+        CommandGroup(after: .textEditing) {
+            Divider()
+
+            Button("在文件夹中查找…") {
+                NotificationCenter.default.post(name: .focusProjectSearch, object: nil)
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(model.roots.isEmpty)
+        }
     }
 }

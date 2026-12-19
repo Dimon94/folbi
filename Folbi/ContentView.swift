@@ -35,6 +35,22 @@ struct BannerMotionPolicy: Equatable {
     }
 }
 
+enum SidebarMode: Hashable, Identifiable {
+    case files
+    case search
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .files:
+            return "文件"
+        case .search:
+            return "搜索"
+        }
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
     private let historyToggle: AnyPublisher<Void, Never>
@@ -51,6 +67,10 @@ struct ContentView: View {
     }
 
     @State private var detailMode: DetailViewMode = .content
+    @State private var sidebarMode: SidebarMode = .files
+    @State private var isQuickOpenPresented = false
+    @State private var projectSearchFocusTrigger = 0
+    @StateObject private var projectSearchState = ProjectSearchState()
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -116,16 +136,51 @@ struct ContentView: View {
                     EmptySidebar(model: model)
                 } else {
                     VStack(spacing: 0) {
-                        FolderTreeView(model: model) {
-                            detailMode = .content
+                        Picker("侧边栏模式", selection: $sidebarMode) {
+                            Text(SidebarMode.files.title).tag(SidebarMode.files)
+                            Text(SidebarMode.search.title).tag(SidebarMode.search)
                         }
-                            .accessibilityLabel("文件树")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .accessibilityLabel("侧边栏模式")
 
                         Divider()
                             .overlay(surfaceTheme.divider)
 
-                        SidebarFooter(model: model)
+                        if sidebarMode == .files {
+                            FolderTreeView(model: model) {
+                                detailMode = .content
+                            }
+                                .accessibilityLabel("文件树")
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            Divider()
+                                .overlay(surfaceTheme.divider)
+
+                            SidebarFooter(model: model)
+                        } else {
+                            ProjectSearchSidebarView(
+                                model: model,
+                                searchState: projectSearchState,
+                                focusTrigger: projectSearchFocusTrigger,
+                                onSelectMatch: { match in
+                                    Task { @MainActor in
+                                        let opened = await model.openFile(
+                                            at: match.fileURL,
+                                            targetLine: match.lineNumber,
+                                            targetColumn: match.column,
+                                            targetLength: match.matchUTF16Length
+                                        )
+                                        if opened {
+                                            detailMode = .content
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -317,6 +372,38 @@ struct ContentView: View {
         .onReceive(historyToggle) { _ in
             toggleHistory()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .openQuickOpen)) { _ in
+            guard !model.roots.isEmpty else { return }
+            resignEditorFocus()
+            isQuickOpenPresented = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .focusProjectSearch)) { _ in
+            guard !model.roots.isEmpty else { return }
+            isQuickOpenPresented = false
+            sidebarMode = .search
+            projectSearchFocusTrigger &+= 1
+        }
+        .onChange(of: model.roots.isEmpty) { isEmpty in
+            if isEmpty {
+                isQuickOpenPresented = false
+                sidebarMode = .files
+                projectSearchState.clearResults()
+            }
+        }
+        .overlay {
+            if isQuickOpenPresented && !model.roots.isEmpty {
+                QuickOpenOverlayView(
+                    model: model,
+                    onDismiss: {
+                        isQuickOpenPresented = false
+                    },
+                    onFileOpened: {
+                        detailMode = .content
+                    }
+                )
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isQuickOpenPresented)
     }
 
     @MainActor
@@ -675,11 +762,48 @@ private struct EditorPane: View {
                     backgroundColor: theme.background,
                     insertionPointColor: theme.insertionPoint,
                     isEditable: isEditable,
+                    navigationTarget: pendingNavigationTarget,
+                    onConsumeNavigation: { id in
+                        model.consumePendingEditorNavigation(id: id)
+                    },
                     onEdit: commitText
                 )
             }
         }
         .accessibilityLabel("\(model.documentDisplayName) 编辑器")
+        .onAppear {
+            editorInput.onControllerReady = { controller in
+                applyPendingNavigation(to: controller)
+            }
+            if let controller = editorInput.controller {
+                applyPendingNavigation(to: controller)
+            }
+        }
+        .onChange(of: model.pendingEditorNavigation) { _ in
+            if let controller = editorInput.controller {
+                applyPendingNavigation(to: controller)
+            }
+        }
+    }
+
+    private var pendingNavigationTarget: EditorNavigationTarget? {
+        guard let target = model.pendingEditorNavigation,
+              target.fileURL == documentURL.standardizedFileURL else {
+            return nil
+        }
+        return target
+    }
+
+    private func applyPendingNavigation(to controller: TextViewController) {
+        guard model.documentEditorKind == .source,
+              let target = pendingNavigationTarget else {
+            return
+        }
+        let range = target.utf16Range(in: model.text)
+        let position = CursorPosition(range: range)
+        editorState.cursorPositions = [position]
+        controller.setCursorPositions([position], scrollToVisible: true)
+        model.consumePendingEditorNavigation(id: target.id)
     }
 
     private var committedText: Binding<String> {
@@ -763,12 +887,18 @@ private final class DetectedLanguageCache {
 
 private final class EditorInput: TextViewCoordinator {
     private(set) weak var controller: TextViewController?
+    var onControllerReady: ((TextViewController) -> Void)?
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller
+        let ready = onControllerReady
+        DispatchQueue.main.async {
+            ready?(controller)
+        }
     }
 
     func destroy() {
         controller = nil
+        onControllerReady = nil
     }
 }
