@@ -62,11 +62,15 @@ extension RecentFolderList {
     }
 }
 
+extension Notification.Name {
+    static let recentFoldersDidChange = Notification.Name("FolbiRecentFoldersDidChange")
+}
+
 struct RecentFoldersStore {
     private static let key = "recentFolderPaths"
     private static let rootFolderPathsKey = "rootFolderPaths"
 
-    private let userDefaults: UserDefaults
+    let userDefaults: UserDefaults
 
     init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
@@ -82,6 +86,7 @@ struct RecentFoldersStore {
 
     func save(_ list: RecentFolderList) {
         userDefaults.set(list.paths, forKey: Self.key)
+        NotificationCenter.default.post(name: .recentFoldersDidChange, object: userDefaults)
     }
 
     func loadRootFolderPaths() -> [String]? {

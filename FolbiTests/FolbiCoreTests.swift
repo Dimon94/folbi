@@ -397,23 +397,28 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertFalse(model.isDirty)
         XCTAssertTrue(model.hasUnresolvedDocumentChanges)
 
-        let switchedDocument = await model.openDocument(at: fileB)
-        XCTAssertFalse(switchedDocument)
+        let openedSecondTab = await model.openDocument(at: fileB)
+        XCTAssertTrue(openedSecondTab)
+        XCTAssertEqual(abandonPromptCount, 0)
+        XCTAssertEqual(model.tabs.count, 2)
+        let tabA = try XCTUnwrap(model.tab(for: fileA))
+        XCTAssertTrue(tabA.hasExternalConflict)
+        XCTAssertEqual(tabA.text, "buffer A")
+
+        let closedTabA = await model.closeTab(id: tabA.id)
+        XCTAssertFalse(closedTabA)
         XCTAssertEqual(abandonPromptCount, 1)
-        XCTAssertEqual(model.documentURL, fileA.standardizedFileURL)
-        XCTAssertEqual(model.text, "buffer A")
+        XCTAssertNotNil(model.tab(for: fileA))
 
         let switchedRoot = await model.openRootFolder(otherRoot, presentsError: false)
         XCTAssertFalse(switchedRoot)
         XCTAssertEqual(abandonPromptCount, 2)
-        XCTAssertEqual(model.documentURL, fileA.standardizedFileURL)
-        XCTAssertEqual(model.text, "buffer A")
+        XCTAssertEqual(tabA.text, "buffer A")
 
         let removedRoot = await model.removeRootFolder(root)
         XCTAssertFalse(removedRoot)
         XCTAssertEqual(abandonPromptCount, 3)
-        XCTAssertEqual(model.documentURL, fileA.standardizedFileURL)
-        XCTAssertEqual(model.text, "buffer A")
+        XCTAssertEqual(tabA.text, "buffer A")
 
         let delegate = AppDelegate()
         let terminationChecked = expectation(description: "退出时确认冲突缓冲区")
@@ -430,8 +435,7 @@ final class FolbiCoreTests: XCTestCase {
         await fulfillment(of: [terminationChecked], timeout: 2)
         XCTAssertEqual(receivedReply.value, false)
         XCTAssertEqual(abandonPromptCount, 4)
-        XCTAssertEqual(model.documentURL, fileA.standardizedFileURL)
-        XCTAssertEqual(model.text, "buffer A")
+        XCTAssertEqual(tabA.text, "buffer A")
     }
 
     @MainActor
@@ -713,8 +717,8 @@ final class FolbiCoreTests: XCTestCase {
         let folderTrashed = await model.trashItem(at: folder, presentsError: false)
         XCTAssertTrue(folderTrashed)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
-        XCTAssertNil(model.currentContent)
-        XCTAssertNil(model.documentURL)
+        XCTAssertNil(model.tab(for: nestedFile))
+        XCTAssertEqual(model.documentURL, keepFile.standardizedFileURL)
         XCTAssertEqual(model.treeSelectionURL, root.standardizedFileURL)
     }
 
