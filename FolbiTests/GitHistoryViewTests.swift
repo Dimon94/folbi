@@ -24,8 +24,18 @@ final class GitHistoryViewTests: XCTestCase {
                 .frame(width: 240, height: 90)
                 .background(BrandPalette.surface)
         )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 90),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = hostingView
         hostingView.frame = NSRect(x: 0, y: 0, width: 240, height: 90)
+        window.layoutIfNeeded()
         hostingView.layoutSubtreeIfNeeded()
+        hostingView.displayIfNeeded()
 
         let scrollView = try XCTUnwrap(firstDescendant(of: InlineDiffScrollView.self, in: hostingView))
         let textView = try XCTUnwrap(scrollView.documentView as? InlineDiffTextView)
