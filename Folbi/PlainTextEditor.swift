@@ -8,7 +8,31 @@ struct PlainTextEditor: NSViewRepresentable {
     let backgroundColor: NSColor
     let insertionPointColor: NSColor
     let isEditable: Bool
+    let navigationTarget: EditorNavigationTarget?
+    let onConsumeNavigation: (UUID) -> Void
     let onEdit: (String) -> Void
+
+    init(
+        text: String,
+        font: NSFont,
+        textColor: NSColor,
+        backgroundColor: NSColor,
+        insertionPointColor: NSColor,
+        isEditable: Bool,
+        navigationTarget: EditorNavigationTarget? = nil,
+        onConsumeNavigation: @escaping (UUID) -> Void = { _ in },
+        onEdit: @escaping (String) -> Void
+    ) {
+        self.text = text
+        self.font = font
+        self.textColor = textColor
+        self.backgroundColor = backgroundColor
+        self.insertionPointColor = insertionPointColor
+        self.isEditable = isEditable
+        self.navigationTarget = navigationTarget
+        self.onConsumeNavigation = onConsumeNavigation
+        self.onEdit = onEdit
+    }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -49,6 +73,16 @@ struct PlainTextEditor: NSViewRepresentable {
             coordinator.displayedText = text
             editor.string = text
         }
+        if let target = navigationTarget, coordinator.lastAppliedNavigationID != target.id {
+            coordinator.lastAppliedNavigationID = target.id
+            let range = target.utf16Range(in: editor.string)
+            editor.setSelectedRange(range)
+            editor.scrollRangeToVisible(range)
+            let consume = onConsumeNavigation
+            DispatchQueue.main.async {
+                consume(target.id)
+            }
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -57,6 +91,7 @@ struct PlainTextEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var displayedText = ""
+        var lastAppliedNavigationID: UUID?
         var onEdit: ((String) -> Void)?
 
         func textDidChange(_ notification: Notification) {
