@@ -83,22 +83,21 @@ final class FilePreviewScenarioTests: XCTestCase {
 
     func testAsyncPDFLoadRunsOffMainThreadAndCancelsStaleTask() async throws {
         let pdfURL = previewFixtureURL("reference.pdf")
-        let started = DispatchSemaphore(value: 0)
+        let started = AsyncPreviewTestSignal()
         let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         let ranOnMainThread = PreviewLockedBox<Bool?>(nil)
 
         let cancelledTask = Task { @MainActor in
             await FilePreviewView.loadAsync(url: pdfURL, format: .pdf, revision: 1) { url, format, revision in
                 ranOnMainThread.withLock { $0 = Thread.isMainThread }
                 started.signal()
-                release.wait()
+                _ = release.wait(timeout: .now() + 10)
                 return FilePreviewView.load(url: url, format: format, revision: revision)
             }
         }
 
-        await Task.detached {
-            started.wait()
-        }.value
+        await started.wait()
 
         XCTAssertEqual(ranOnMainThread.value, false)
 
@@ -350,5 +349,42 @@ private final class PreviewLockedBox<Value>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         body(&storage)
+    }
+}
+
+private final class AsyncPreviewTestSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var signaled = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func signal() {
+        let toResume: CheckedContinuation<Void, Never>? = withLock {
+            signaled = true
+            let pending = continuation
+            continuation = nil
+            return pending
+        }
+        toResume?.resume()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let shouldResumeImmediately: Bool = withLock {
+                if signaled {
+                    return true
+                }
+                self.continuation = continuation
+                return false
+            }
+            if shouldResumeImmediately {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }
