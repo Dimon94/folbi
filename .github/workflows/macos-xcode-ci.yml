@@ -33,12 +33,14 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p .build
-          xcodebuild test -quiet \
+          xcodebuild test \
             -project Folbi.xcodeproj \
             -scheme Folbi \
             -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath .build/DerivedData \
             -clonedSourcePackagesDirPath .build/SourcePackages \
+            -test-timeouts-enabled YES \
+            -maximum-test-execution-time-allowance 60 \
             -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee .build/xcodebuild.log
       - name: Report xcodebuild failures

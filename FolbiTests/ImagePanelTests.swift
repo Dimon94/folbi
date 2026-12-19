@@ -157,22 +157,21 @@ final class ImagePanelTests: XCTestCase {
     @MainActor
     func testLoadAsyncRunsOffMainActorAndDropsCancelledResults() async throws {
         let url = fixtureURL("png-no-extension")
-        let started = DispatchSemaphore(value: 0)
+        let started = AsyncImageTestSignal()
         let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         let ranOnMainThread = LockedBox<Bool?>(nil)
 
         let task = Task { @MainActor in
             await ImagePanel.loadAsync(url: url, maxPixelSize: 512) { url, maxPixelSize in
                 ranOnMainThread.withLock { $0 = Thread.isMainThread }
                 started.signal()
-                release.wait()
+                _ = release.wait(timeout: .now() + 10)
                 return ImagePanel.load(url: url, maxPixelSize: maxPixelSize)
             }
         }
 
-        await Task.detached {
-            started.wait()
-        }.value
+        await started.wait()
 
         XCTAssertEqual(ranOnMainThread.value, false)
 
@@ -275,5 +274,42 @@ private final class LockedBox<Value>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         body(&storage)
+    }
+}
+
+private final class AsyncImageTestSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var signaled = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func signal() {
+        let toResume: CheckedContinuation<Void, Never>? = withLock {
+            signaled = true
+            let pending = continuation
+            continuation = nil
+            return pending
+        }
+        toResume?.resume()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let shouldResumeImmediately: Bool = withLock {
+                if signaled {
+                    return true
+                }
+                self.continuation = continuation
+                return false
+            }
+            if shouldResumeImmediately {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }

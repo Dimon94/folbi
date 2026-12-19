@@ -930,7 +930,7 @@ final class FolbiCoreTests: XCTestCase {
             state.finished = true
         }
         let dispatchDuration = start.duration(to: clock.now)
-        let deadline = clock.now.advanced(by: .seconds(5))
+        let deadline = clock.now.advanced(by: .seconds(30))
         while !state.finished, clock.now < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002))
         }

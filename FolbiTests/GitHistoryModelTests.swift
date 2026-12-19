@@ -550,35 +550,39 @@ private final class AsyncPatchGate: @unchecked Sendable {
 
     func waitUntilFirstPatchStarted() async {
         await withCheckedContinuation { continuation in
-            lock.lock()
-            if started {
-                lock.unlock()
-                continuation.resume()
-            } else {
+            let shouldResume: Bool = withLock {
+                if started {
+                    return true
+                }
                 startedContinuation = continuation
-                lock.unlock()
+                return false
+            }
+            if shouldResume {
+                continuation.resume()
             }
         }
     }
 
     func pauseFirstPatch() async throws {
-        let toResumeStarted: CheckedContinuation<Void, Never>?
-        lock.lock()
-        started = true
-        toResumeStarted = startedContinuation
-        startedContinuation = nil
-        lock.unlock()
+        let toResumeStarted: CheckedContinuation<Void, Never>? = withLock {
+            started = true
+            let pending = startedContinuation
+            startedContinuation = nil
+            return pending
+        }
         toResumeStarted?.resume()
 
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                lock.lock()
-                if released {
-                    lock.unlock()
-                    continuation.resume()
-                } else {
+                let shouldResume: Bool = withLock {
+                    if released {
+                        return true
+                    }
                     releaseContinuation = continuation
-                    lock.unlock()
+                    return false
+                }
+                if shouldResume {
+                    continuation.resume()
                 }
             }
         } onCancel: {
@@ -588,13 +592,19 @@ private final class AsyncPatchGate: @unchecked Sendable {
     }
 
     func releaseFirstPatch() {
-        let toResume: CheckedContinuation<Void, Never>?
-        lock.lock()
-        released = true
-        toResume = releaseContinuation
-        releaseContinuation = nil
-        lock.unlock()
+        let toResume: CheckedContinuation<Void, Never>? = withLock {
+            released = true
+            let pending = releaseContinuation
+            releaseContinuation = nil
+            return pending
+        }
         toResume?.resume()
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }
 
