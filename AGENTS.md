@@ -61,7 +61,7 @@
 </workflow>
 
 <forge>
-代码和 issue 目标归个人 GitHub 仓库 `Dimon94/folbi`。远程仓库已创建（2026-08-20，public，MIT License）；CI 尚未启用。Issue 约定见 repo://docs/agents/issue-tracker.md。触发：建/读/评/列 issue、取 ticket、发布 PRD、triage 标签、wayfinder 地图与 ticket 编排。
+代码和 issue 目标归个人 GitHub 仓库 `Dimon94/folbi`。远程仓库已创建（2026-08-20，public，MIT License）；CI 已启用，包含 repo://.github/workflows/governance-ci.yml、repo://.github/workflows/macos-xcode-ci.yml、repo://.github/workflows/comment-lint.yml 与每周运行的 repo://.github/workflows/stale-branch-audit.yml。Issue 约定见 repo://docs/agents/issue-tracker.md。触发：建/读/评/列 issue、取 ticket、发布 PRD、triage 标签、wayfinder 地图与 ticket 编排。
 平台操作走 GitHub Web UI 或 `gh` CLI。只有任务明确授权远程写入时才使用 `gh` 创建仓库、issue、PR 或读取 GitHub Actions；写后必须回读确认。
 </forge>
 
@@ -111,6 +111,7 @@ Git 只 stage 语义相关路径。不要使用 git add .。
 跳过测试时说明原因和剩余风险。
 审查、审计、解释、报告、计划和提案均为只读交付物，不授权实现。提交、推送、修改或合并 PR、发布和部署需要用户明确要求，或当前任务中已明确确立的工作流。普通实现任务只修改并验证本地工作区。
 稳定验证入口：`xcodebuild test -quiet -project Folbi.xcodeproj -scheme Folbi -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/DerivedData -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO`。
+治理与工具验证入口：`python3 -B tools/check-governance.py && python3 -B tools/check-governance.test.py && bash tools/check-git.test.sh && bash tools/check-structure.test.sh && bash tools/check-structure.sh`。
 </done_definition>
 
 <review_standard>
