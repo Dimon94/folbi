@@ -4,5 +4,20 @@ root=$(git rev-parse --show-toplevel)
 cd "$root"
 tool="$root/tools/comment-lint"
 if [ ! -f "$tool/check.py" ]; then tool=$(git rev-parse --path-format=absolute --git-common-dir)/comment-lint; fi
-uv_bin=$(command -v uv || printf '%s' "$HOME/.local/bin/uv")
-exec "$uv_bin" run --no-project --python 3.12 --with-requirements "$tool/requirements.txt" python "$tool/check.py" "$@"
+uv_bin=$(command -v uv 2>/dev/null || true)
+if [ -z "$uv_bin" ] && [ -n "${HOME:-}" ] && [ -x "$HOME/.local/bin/uv" ]; then
+  uv_bin="$HOME/.local/bin/uv"
+fi
+if [ -n "$uv_bin" ]; then
+  exec "$uv_bin" run --no-project --python 3.12 --with-requirements "$tool/requirements.txt" python "$tool/check.py" "$@"
+fi
+python_bin=$(command -v python3 2>/dev/null || true)
+if [ -z "$python_bin" ]; then
+  printf 'ERROR: neither uv nor python3 found; install python3 and run: pip install -r tools/comment-lint/requirements.txt\n' >&2
+  exit 1
+fi
+if ! "$python_bin" -c "import tree_sitter_language_pack" >/dev/null 2>&1; then
+  printf 'ERROR: tree-sitter-language-pack is missing in %s; run: pip install -r tools/comment-lint/requirements.txt\n' "$python_bin" >&2
+  exit 1
+fi
+exec "$python_bin" "$tool/check.py" "$@"
