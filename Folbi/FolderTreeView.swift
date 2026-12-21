@@ -144,9 +144,15 @@ struct FolderTreeView: NSViewRepresentable {
             for name in [Notification.Name.renameSelectedSidebarItem, .beginInlineRename] {
                 NotificationCenter.default
                     .publisher(for: name)
-                    .sink { [weak self] _ in
+                    .sink { [weak self] notification in
                         Task { @MainActor [weak self] in
-                            self?.beginInlineRenameForSelectedItem()
+                            guard let self else { return }
+                            if let targetID = notification.object as? UUID {
+                                guard targetID == self.model.windowID else { return }
+                            } else if let window = self.outlineView?.window, !window.isKeyWindow {
+                                return
+                            }
+                            self.beginInlineRenameForSelectedItem()
                         }
                     }
                     .store(in: &renameCommandCancellables)

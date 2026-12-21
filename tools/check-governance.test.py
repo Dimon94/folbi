@@ -99,6 +99,14 @@ def main() -> None:
         (root / "ci.yml").write_text("name: ci\n", encoding="utf-8")
         assert MOD.check_comments(root) == []
 
+        (root / "Folbi.xcodeproj").mkdir()
+        (root / "README.md").write_text("[Folbi.xcodeproj](Folbi.xcodeproj)\n", encoding="utf-8")
+        assert MOD.check_pointers(root) == []
+        (root / "README.md").write_text("[missing](does-not-exist.md)\n", encoding="utf-8")
+        assert any("README.md:1: broken link does-not-exist.md" in f for f in MOD.check_pointers(root))
+        (root / "README.md").unlink()
+        (root / "Folbi.xcodeproj").rmdir()
+
         (root / "docs/adr/0002-old.md").write_text(
             "# Old\n\nStatus: superseded (by ADR 0001)\n\n## Context\nx\n\n## Decision\ny\n\n## Consequences\nz\n",
             encoding="utf-8",

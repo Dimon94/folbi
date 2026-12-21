@@ -51,6 +51,7 @@ struct ContentView: View {
     }
 
     @State private var detailMode: DetailViewMode = .content
+    @State private var editorStates: [UUID: SourceEditorState] = [:]
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -58,7 +59,8 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isPreviewing: Bool {
-        detailMode.isPreviewing(documentURL: model.documentURL)
+        detailMode.isPreviewing(documentURL: model.primaryTab?.documentURL)
+            || model.splitMode.isMarkdownPreviewSplit
     }
 
     private var isShowingHistory: Bool {
@@ -67,7 +69,7 @@ struct ContentView: View {
 
     private var availableSegments: [DetailViewSegment] {
         DetailViewSegment.available(
-            content: model.currentContent,
+            content: model.primaryTab?.content ?? model.currentContent,
             hasGitHistory: model.gitHistory != nil
         )
     }
@@ -75,18 +77,36 @@ struct ContentView: View {
     private var detailSegmentBinding: Binding<DetailViewSegment> {
         Binding(
             get: {
-                detailMode.activeSegment(
-                    content: model.currentContent,
+                if model.splitMode.isMarkdownPreviewSplit && !isShowingHistory {
+                    return .markdownPreview
+                }
+                return detailMode.activeSegment(
+                    content: model.primaryTab?.content ?? model.currentContent,
                     hasGitHistory: model.gitHistory != nil
                 )
             },
             set: { segment in
-                detailMode.select(
-                    segment: segment,
-                    content: model.currentContent,
-                    gitHistory: model.gitHistory,
-                    resignFirstResponder: { resignEditorFocus() }
-                )
+                switch segment {
+                case .content:
+                    detailMode = .content
+                    if model.splitMode.isMarkdownPreviewSplit {
+                        model.closeSplitPane()
+                    }
+                case .markdownPreview:
+                    detailMode.select(
+                        segment: .markdownPreview,
+                        content: model.primaryTab?.content ?? model.currentContent,
+                        gitHistory: model.gitHistory,
+                        resignFirstResponder: {}
+                    )
+                case .gitHistory:
+                    detailMode.select(
+                        segment: .gitHistory,
+                        content: model.primaryTab?.content ?? model.currentContent,
+                        gitHistory: model.gitHistory,
+                        resignFirstResponder: { resignEditorFocus() }
+                    )
+                }
             }
         )
     }
@@ -107,6 +127,13 @@ struct ContentView: View {
 
     private var bannerMotionPolicy: BannerMotionPolicy {
         BannerMotionPolicy.resolve(reduceMotion: reduceMotion)
+    }
+
+    private func editorStateBinding(for tabID: UUID) -> Binding<SourceEditorState> {
+        Binding(
+            get: { editorStates[tabID] ?? SourceEditorState() },
+            set: { editorStates[tabID] = $0 }
+        )
     }
 
     var body: some View {
@@ -132,72 +159,24 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(surfaceTheme.sidebarSurface)
         } detail: {
-            Group {
-                if let documentURL = model.documentURL {
-                    ZStack {
-                        VStack(spacing: 0) {
-                            ZStack {
-                                // 编辑器在预览/历史期间保持挂载（保住光标与撤销栈），只隐藏并让出交互。
-                                EditorPane(
-                                    model: model,
-                                    documentURL: documentURL,
-                                    isEditable: !isPreviewing && !isShowingHistory
-                                )
-                                    .id(model.documentRevision)
-                                    .opacity(isPreviewing ? 0 : 1)
-                                    .allowsHitTesting(!isPreviewing)
-                                    .accessibilityHidden(isPreviewing)
-                                if isPreviewing {
-                                    MarkdownPreviewView(
-                                        text: model.text,
-                                        documentURL: documentURL,
-                                        rootURL: model.root(containing: documentURL)?.url
-                                    )
-                                }
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                            Divider()
-                                .overlay(surfaceTheme.divider)
-
-                            DocumentStatusBar(model: model, documentURL: documentURL)
-                        }
-                        .opacity(isShowingHistory ? 0 : 1)
-                        .allowsHitTesting(!isShowingHistory)
-                        .accessibilityHidden(isShowingHistory)
-
-                        if let historyModel = detailMode.historyModel {
-                            GitHistoryView(model: historyModel)
+            ZStack {
+                VStack(spacing: 0) {
+                    if !model.tabs.isEmpty {
+                        EditorTabStripView(model: model) { tabID in
+                            detailMode = .content
+                            model.selectTab(id: tabID)
                         }
                     }
-                } else if let historyModel = detailMode.historyModel {
+
+                    detailContentView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .opacity(isShowingHistory ? 0 : 1)
+                .allowsHitTesting(!isShowingHistory)
+                .accessibilityHidden(isShowingHistory)
+
+                if let historyModel = detailMode.historyModel {
                     GitHistoryView(model: historyModel)
-                } else if case .image(let url) = model.currentContent {
-                    ImagePanel(url: url)
-                        .id(url)
-                } else if case .readOnlyPreview(let url, let format) = model.currentContent {
-                    FilePreviewView(
-                        url: url,
-                        format: format,
-                        revision: model.previewRevision,
-                        onReload: model.reloadActivePreview
-                    )
-                    .id(url)
-                } else if case .unsupportedFile(let url, let reason) = model.currentContent {
-                    UnsupportedFileView(
-                        url: url,
-                        reason: reason,
-                        onOpenInDefaultApp: {
-                            model.openInDefaultApp(url)
-                        },
-                        onRevealInFinder: {
-                            model.revealInFinder(url)
-                        }
-                    )
-                    .id(url)
-                } else {
-                    EmptyEditor(model: model)
-                        .id(model.roots.isEmpty)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -278,11 +257,30 @@ struct ContentView: View {
                 }
             }
 
+            if !model.tabs.isEmpty && detailMode.showsDocumentToolbarItems {
+                ToolbarItem(placement: .automatic) {
+                    Button {
+                        if isPreviewing && !model.splitMode.isSplit {
+                            detailMode = .content
+                        } else {
+                            model.toggleSplitPane()
+                        }
+                    } label: {
+                        Label(
+                            model.splitMode.isSplit || isPreviewing ? "关闭分栏" : "切换分栏",
+                            systemImage: model.splitOrientation.symbolName
+                        )
+                    }
+                    .disabled(!model.canSplitPane && !isPreviewing)
+                    .help("切换分栏（⌘\\）")
+                }
+            }
+
             if availableSegments.count > 1 {
                 ToolbarItem(placement: .automatic) {
                     Picker("视图模式", selection: detailSegmentBinding) {
                         ForEach(availableSegments) { segment in
-                            Text(segment.title(documentURL: model.documentURL))
+                            Text(segment.title(documentURL: model.primaryTab?.documentURL))
                                 .tag(segment)
                         }
                     }
@@ -294,8 +292,12 @@ struct ContentView: View {
                 }
             }
         }
-        .onChange(of: model.currentContent) { _ in
+        .onChange(of: model.primaryTabID) { _ in
             detailMode = .content
+        }
+        .onChange(of: model.tabs.map(\.id)) { tabIDs in
+            let activeSet = Set(tabIDs)
+            editorStates = editorStates.filter { activeSet.contains($0.key) }
         }
         .onChange(of: model.gitHistory.map { ObjectIdentifier($0) }) { _ in
             if case .gitHistory(let currentHistory) = detailMode,
@@ -308,14 +310,100 @@ struct ContentView: View {
                 await model.restoreRootFoldersAtLaunch()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .toggleMarkdownPreview)) { _ in
-            detailMode.toggleMarkdownPreview(
-                content: model.currentContent,
-                resignFirstResponder: { resignEditorFocus() }
-            )
+        .onReceive(NotificationCenter.default.publisher(for: .toggleMarkdownPreview)) { notification in
+            if let targetID = notification.object as? UUID {
+                guard targetID == model.windowID else { return }
+            } else if let window = focusWindow(), !window.isKeyWindow {
+                return
+            }
+            if model.splitMode.isMarkdownPreviewSplit {
+                model.closeSplitPane()
+                detailMode = .content
+            } else {
+                detailMode.toggleMarkdownPreview(
+                    content: model.primaryTab?.content ?? model.currentContent,
+                    resignFirstResponder: {}
+                )
+            }
         }
         .onReceive(historyToggle) { _ in
             toggleHistory()
+        }
+    }
+
+    @ViewBuilder
+    private var detailContentView: some View {
+        if let primaryTab = model.primaryTab {
+            if isPreviewing, let documentURL = primaryTab.documentURL {
+                splitContainer(orientation: model.splitOrientation) {
+                    DetailPaneView(
+                        model: model,
+                        tab: primaryTab,
+                        pane: .primary,
+                        isEditable: !isShowingHistory,
+                        isFocusedPane: true,
+                        showsFocusIndicator: false,
+                        editorState: editorStateBinding(for: primaryTab.id)
+                    )
+                    LiveMarkdownPreviewPane(
+                        tab: primaryTab,
+                        documentURL: documentURL,
+                        rootURL: model.root(containing: documentURL)?.url
+                    )
+                }
+            } else if case .splitTabs(_, let orientation) = model.splitMode,
+                      let secondaryTab = model.secondaryTab {
+                splitContainer(orientation: orientation) {
+                    DetailPaneView(
+                        model: model,
+                        tab: primaryTab,
+                        pane: .primary,
+                        isEditable: !isShowingHistory,
+                        isFocusedPane: model.focusedPane == .primary,
+                        showsFocusIndicator: true,
+                        editorState: editorStateBinding(for: primaryTab.id)
+                    )
+                    DetailPaneView(
+                        model: model,
+                        tab: secondaryTab,
+                        pane: .secondary,
+                        isEditable: !isShowingHistory,
+                        isFocusedPane: model.focusedPane == .secondary,
+                        showsFocusIndicator: true,
+                        editorState: editorStateBinding(for: secondaryTab.id)
+                    )
+                }
+            } else {
+                DetailPaneView(
+                    model: model,
+                    tab: primaryTab,
+                    pane: .primary,
+                    isEditable: !isShowingHistory,
+                    isFocusedPane: true,
+                    showsFocusIndicator: false,
+                    editorState: editorStateBinding(for: primaryTab.id)
+                )
+            }
+        } else {
+            EmptyEditor(model: model)
+                .id(model.roots.isEmpty)
+        }
+    }
+
+    @ViewBuilder
+    private func splitContainer<Content: View>(
+        orientation: SplitOrientation,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        switch orientation {
+        case .horizontal:
+            HSplitView {
+                content()
+            }
+        case .vertical:
+            VSplitView {
+                content()
+            }
         }
     }
 
@@ -500,9 +588,115 @@ private struct EmptyEditor: View {
     }
 }
 
+private struct DetailPaneView: View {
+    @ObservedObject var model: WorkspaceModel
+    @ObservedObject var tab: WorkspaceTab
+    let pane: WorkspacePane
+    let isEditable: Bool
+    let isFocusedPane: Bool
+    let showsFocusIndicator: Bool
+    let editorState: Binding<SourceEditorState>
+    @Environment(\.surfaceTheme) private var surfaceTheme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if showsFocusIndicator {
+                Rectangle()
+                    .fill(isFocusedPane ? surfaceTheme.accent : surfaceTheme.divider)
+                    .frame(height: 2)
+            }
+
+            Group {
+                switch tab.content {
+                case .document(let documentURL):
+                    VStack(spacing: 0) {
+                        EditorPane(
+                            model: model,
+                            tab: tab,
+                            pane: pane,
+                            documentURL: documentURL,
+                            isEditable: isEditable,
+                            editorState: editorState
+                        )
+                        .id("\(tab.id.uuidString)-\(tab.documentRevision)")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        Divider()
+                            .overlay(surfaceTheme.divider)
+
+                        DocumentStatusBar(model: model, tab: tab, documentURL: documentURL)
+                    }
+                case .image(let url):
+                    ImagePanel(url: url)
+                        .id(url)
+                case .readOnlyPreview(let url, let format):
+                    FilePreviewView(
+                        url: url,
+                        format: format,
+                        revision: tab.previewRevision,
+                        onReload: { model.reloadPreview(for: tab) }
+                    )
+                    .id(url)
+                case .unsupportedFile(let url, let reason):
+                    UnsupportedFileView(
+                        url: url,
+                        reason: reason,
+                        onOpenInDefaultApp: {
+                            model.openInDefaultApp(url)
+                        },
+                        onRevealInFinder: {
+                            model.revealInFinder(url)
+                        }
+                    )
+                    .id(url)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                model.focusPane(pane)
+            }
+        )
+    }
+}
+
+private struct LiveMarkdownPreviewPane: View {
+    @ObservedObject var tab: WorkspaceTab
+    let documentURL: URL
+    let rootURL: URL?
+    @State private var renderedText: String
+
+    init(tab: WorkspaceTab, documentURL: URL, rootURL: URL?) {
+        self.tab = tab
+        self.documentURL = documentURL
+        self.rootURL = rootURL
+        _renderedText = State(initialValue: tab.text)
+    }
+
+    var body: some View {
+        MarkdownPreviewView(
+            text: renderedText,
+            documentURL: documentURL,
+            rootURL: rootURL
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onReceive(tab.$text) { updatedText in
+            if renderedText != updatedText {
+                renderedText = updatedText
+            }
+        }
+        .onChange(of: tab.id) { _ in
+            renderedText = tab.text
+        }
+    }
+}
+
 /// 文档状态栏：路径 + 未保存/外部冲突提示。编辑与预览两种模式下都保持可见。
 private struct DocumentStatusBar: View {
     @ObservedObject var model: WorkspaceModel
+    @ObservedObject var tab: WorkspaceTab
     let documentURL: URL
     @Environment(\.surfaceTheme) private var surfaceTheme
     @State private var isShowingSaveErrorPopover = false
@@ -514,27 +708,27 @@ private struct DocumentStatusBar: View {
                 .truncationMode(.middle)
                 .help(documentURL.path)
             Spacer(minLength: 8)
-            if model.documentEditorKind == .plainText {
+            if tab.documentEditorKind == .plainText {
                 Text("纯文本（长行）")
                     .foregroundStyle(surfaceTheme.secondaryText)
             }
-            if model.hasExternalConflict {
+            if tab.hasExternalConflict {
                 HStack(spacing: 6) {
                     Label("磁盘内容已变化", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                     InlineActionButton(title: "覆盖磁盘", style: .primary) {
                         Task {
-                            _ = await model.overwriteDiskFromBuffer()
+                            _ = await model.overwriteDiskFromBuffer(tab: tab)
                         }
                     }
                     InlineActionButton(title: "重新载入", style: .secondary) {
                         Task {
-                            _ = await model.reloadFromDisk()
+                            _ = await model.reloadFromDisk(tab: tab)
                         }
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
-            } else if let error = model.automaticSaveError {
+            } else if let error = tab.automaticSaveError {
                 HStack(spacing: 6) {
                     Button {
                         isShowingSaveErrorPopover.toggle()
@@ -568,12 +762,12 @@ private struct DocumentStatusBar: View {
                     InlineActionButton(title: "重试保存", style: .primary) {
                         isShowingSaveErrorPopover = false
                         Task {
-                            _ = await model.save()
+                            _ = await model.save(tab: tab)
                         }
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
-            } else if model.isDirty {
+            } else if tab.isDirty {
                 Text("未保存")
                     .foregroundStyle(surfaceTheme.secondaryText)
             }
@@ -582,7 +776,7 @@ private struct DocumentStatusBar: View {
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26, alignment: .leading)
         .background(surfaceTheme.layeredSurface)
-        .onChange(of: model.automaticSaveError) { error in
+        .onChange(of: tab.automaticSaveError) { error in
             if error == nil {
                 isShowingSaveErrorPopover = false
             }
@@ -592,25 +786,27 @@ private struct DocumentStatusBar: View {
 
 private struct EditorPane: View {
     @ObservedObject var model: WorkspaceModel
+    @ObservedObject var tab: WorkspaceTab
+    let pane: WorkspacePane
     let documentURL: URL
     let isEditable: Bool
+    @Binding var editorState: SourceEditorState
 
     @Environment(\.appearanceMode) private var appearanceMode
     @Environment(\.colorScheme) private var colorScheme
-    @State private var editorState = SourceEditorState()
     @State private var editorInput = EditorInput()
     @State private var languageCache = DetectedLanguageCache()
 
     var body: some View {
         Group {
-            switch model.documentEditorKind {
+            switch tab.documentEditorKind {
             case .source:
                 SourceEditor(
                     committedText,
                     language: languageCache.language(
                         for: documentURL,
-                        revision: model.documentRevision,
-                        text: { model.text }
+                        revision: tab.documentRevision,
+                        text: { tab.text }
                     ),
                     configuration: configuration,
                     state: $editorState,
@@ -618,7 +814,7 @@ private struct EditorPane: View {
                 )
             case .plainText:
                 PlainTextEditor(
-                    text: model.text,
+                    text: tab.text,
                     font: font,
                     textColor: theme.text.color,
                     backgroundColor: theme.background,
@@ -628,12 +824,12 @@ private struct EditorPane: View {
                 )
             }
         }
-        .accessibilityLabel("\(model.documentDisplayName) 编辑器")
+        .accessibilityLabel("\(tab.displayName) 编辑器")
     }
 
     private var committedText: Binding<String> {
         let commit = commitText
-        return Binding(get: { model.text }, set: { _ in
+        return Binding(get: { tab.text }, set: { _ in
             DispatchQueue.main.async {
                 guard let textView = editorInput.controller?.textView, !textView.hasMarkedText() else { return }
                 commit(textView.string)
@@ -642,11 +838,12 @@ private struct EditorPane: View {
     }
 
     private var commitText: (String) -> Void {
-        let revision = model.documentRevision
+        let revision = tab.documentRevision
         return { text in
-            guard isEditable, model.documentURL == documentURL, model.documentRevision == revision else { return }
-            if model.text.utf8.count != text.utf8.count || model.text != text {
-                model.text = text
+            guard isEditable, tab.documentURL == documentURL, tab.documentRevision == revision else { return }
+            model.focusPane(pane)
+            if tab.text.utf8.count != text.utf8.count || tab.text != text {
+                tab.text = text
             }
         }
     }
