@@ -230,6 +230,12 @@ final class FileNode: NSObject {
     }
 }
 
+struct RestoredTabSnapshot: Equatable {
+    let url: URL
+    let hadDirtyDocument: Bool
+    let text: String?
+}
+
 struct TrashedItemRecord: Equatable, Identifiable {
     let id: UUID
     let originalURL: URL
@@ -240,6 +246,31 @@ struct TrashedItemRecord: Equatable, Identifiable {
     let hadDirtyDocument: Bool
     let restoredDocumentURL: URL?
     let restoredText: String?
+    let restoredTabs: [RestoredTabSnapshot]
+
+    init(
+        id: UUID,
+        originalURL: URL,
+        trashedURL: URL,
+        rootURL: URL,
+        isDirectory: Bool,
+        itemName: String,
+        hadDirtyDocument: Bool,
+        restoredDocumentURL: URL?,
+        restoredText: String?,
+        restoredTabs: [RestoredTabSnapshot] = []
+    ) {
+        self.id = id
+        self.originalURL = originalURL
+        self.trashedURL = trashedURL
+        self.rootURL = rootURL
+        self.isDirectory = isDirectory
+        self.itemName = itemName
+        self.hadDirtyDocument = hadDirtyDocument
+        self.restoredDocumentURL = restoredDocumentURL
+        self.restoredText = restoredText
+        self.restoredTabs = restoredTabs
+    }
 }
 
 struct TreeUpdate: Equatable {
@@ -284,7 +315,8 @@ enum ExternalConflictDecision: Sendable {
 
 @MainActor
 final class WorkspaceModel: ObservableObject {
-    static let shared = WorkspaceModel()
+    let windowID: UUID
+    let restoresPersistedRootsAtLaunch: Bool
 
     @Published private(set) var roots: [FileNode] = []
     @Published private(set) var recentFolders: RecentFolderList
@@ -296,6 +328,11 @@ final class WorkspaceModel: ObservableObject {
             refreshGitHistory(previousRootURL: activeRootURL(for: oldValue))
         }
     }
+    @Published private(set) var tabs: [WorkspaceTab] = []
+    @Published private(set) var primaryTabID: UUID?
+    @Published private(set) var splitMode: WorkspaceSplitMode = .single
+    @Published private(set) var focusedPane: WorkspacePane = .primary
+    @Published var splitOrientation: SplitOrientation = .horizontal
     @Published private(set) var currentContent: WorkspaceContent?
     @Published private(set) var documentRevision = 0
     private(set) var documentEditorKind: DocumentEditorKind = .source
@@ -307,16 +344,47 @@ final class WorkspaceModel: ObservableObject {
     @Published var selectedTheme = EditorThemeName.default
     @UnobservedPublished var text = "" {
         didSet {
-            guard !isApplyingDiskContent else { return }
-            let nextDirty = text.utf8.count != savedText.utf8.count || text != savedText
-            if isDirty != nextDirty {
-                isDirty = nextDirty
+            guard !isSyncingActiveTabText else { return }
+            guard let tab = activeTab else { return }
+            if tab.text.utf8.count != text.utf8.count || tab.text != text {
+                tab.text = text
             }
-            if !nextDirty, automaticSaveError != nil {
-                automaticSaveError = nil
-            }
-            scheduleAutomaticSave()
         }
+    }
+
+    var primaryTab: WorkspaceTab? {
+        guard let primaryTabID else { return nil }
+        return tabs.first { $0.id == primaryTabID }
+    }
+
+    var secondaryTab: WorkspaceTab? {
+        guard let secondaryTabID = splitMode.secondaryTabID else { return nil }
+        return tabs.first { $0.id == secondaryTabID }
+    }
+
+    var activeTabID: UUID? {
+        switch focusedPane {
+        case .primary:
+            return primaryTabID
+        case .secondary:
+            return splitMode.secondaryTabID ?? primaryTabID
+        }
+    }
+
+    var activeTab: WorkspaceTab? {
+        guard let activeTabID else { return nil }
+        return tabs.first { $0.id == activeTabID }
+    }
+
+    var visibleTabIDs: Set<UUID> {
+        var ids = Set<UUID>()
+        if let primaryTabID {
+            ids.insert(primaryTabID)
+        }
+        if let secondaryTabID = splitMode.secondaryTabID {
+            ids.insert(secondaryTabID)
+        }
+        return ids
     }
 
     var documentURL: URL? {
@@ -325,11 +393,11 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var hasUnresolvedDocumentChanges: Bool {
-        isDirty
+        tabs.contains { $0.hasUnresolvedDocumentChanges }
     }
 
     var canSave: Bool {
-        documentURL != nil && (isDirty || externalDocumentState.hasIssue)
+        activeTab?.canSave ?? false
     }
 
     var previewURL: URL? {
@@ -342,7 +410,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     var hasActiveWrite: Bool {
-        inFlightWriteTask != nil
+        tabs.contains { $0.hasActiveWrite }
     }
 
     var canModifySelectedTreeItem: Bool {
@@ -362,11 +430,6 @@ final class WorkspaceModel: ObservableObject {
     }
 
     let sidebarUndoManager = UndoManager()
-    private var savedText = ""
-    private var fingerprint: FileFingerprint?
-    private var previewFingerprint: FileFingerprint?
-    private var pendingAutomaticSave: Task<Void, Never>?
-    private var inFlightWriteTask: Task<Void, Never>?
     private var pendingLoadTask: Task<DocumentLoadResult, Error>?
     private var trashUndoDismissTask: Task<Void, Never>?
     private var consumedTrashUndoIDs: Set<UUID> = []
@@ -377,7 +440,7 @@ final class WorkspaceModel: ObservableObject {
     private var loadGeneration: UInt64 = 0
     private var gitHistoryGeneration: UInt64 = 0
     private var gitHistoryTask: Task<Void, Never>?
-    private var isApplyingDiskContent = false
+    private var isSyncingActiveTabText = false
     private var hasAttemptedLaunchRestoration = false
     private var treeUpdateHistory: [TreeUpdate] = []
     private let maxTreeUpdateHistory = 64
@@ -388,6 +451,7 @@ final class WorkspaceModel: ObservableObject {
     private var activeTreeRefreshIsAllRoots = false
     private var pendingDirectoryChanges: DirectoryChanges?
     private var loadingNodeTasks: [ObjectIdentifier: (token: UInt64, task: Task<Void, Never>)] = [:]
+    private var recentFoldersObserver: AnyCancellable?
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
@@ -401,6 +465,8 @@ final class WorkspaceModel: ObservableObject {
     private let watcher = FSEventsWatcher()
 
     init(
+        windowID: UUID = UUID(),
+        restoresPersistedRootsAtLaunch: Bool = true,
         recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
         documentIODelay: Duration? = nil,
         directoryScannerDelay: Duration? = nil,
@@ -419,6 +485,8 @@ final class WorkspaceModel: ObservableObject {
         abandonDocumentPrompt: (@MainActor (String, ExternalDocumentState) -> AbandonDocumentDecision)? = nil,
         externalConflictPrompt: (@MainActor (ExternalDocumentState) -> ExternalConflictDecision)? = nil
     ) {
+        self.windowID = windowID
+        self.restoresPersistedRootsAtLaunch = restoresPersistedRootsAtLaunch
         self.recentFoldersStore = recentFoldersStore
         self.documentIO = DocumentIOActor(testDelay: documentIODelay)
         self.directoryScanner = DirectoryScannerActor(
@@ -435,6 +503,30 @@ final class WorkspaceModel: ObservableObject {
         self.externalConflictPrompt = externalConflictPrompt ?? Self.presentExternalConflictAlert
         sidebarUndoManager.groupsByEvent = false
         recentFolders = recentFoldersStore.load()
+        recentFoldersObserver = NotificationCenter.default
+            .publisher(for: .recentFoldersDidChange, object: recentFoldersStore.userDefaults)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let latest = self.recentFoldersStore.load()
+                    if self.recentFolders != latest {
+                        self.recentFolders = latest
+                    }
+                }
+            }
+    }
+
+    func cleanupForWindowClose() {
+        cancelPendingLoad()
+        cancelTreeTasks()
+        clearPendingTrashUndo()
+        gitHistoryTask?.cancel()
+        gitHistoryTask = nil
+        gitHistory?.cancelPendingTasks()
+        for tab in tabs {
+            tab.cancelAutomaticSave()
+        }
+        watcher.stop()
     }
 
     func chooseFolder() {
@@ -476,7 +568,7 @@ final class WorkspaceModel: ObservableObject {
     /// FAIL: 用户取消或目标不是目录时返回 false，且不改变最近文件夹。
     @discardableResult
     func openRootFolder(_ url: URL, presentsError: Bool = true) async -> Bool {
-        guard await confirmCanAbandonCurrentDocument() else { return false }
+        guard await confirmCanAbandonAllDocuments() else { return false }
         guard Self.isExistingDirectory(url) else {
             if presentsError {
                 presentError(FolbiError.invalidRootFolder(url), title: "无法打开文件夹")
@@ -489,7 +581,7 @@ final class WorkspaceModel: ObservableObject {
         resetSidebarUndoHistory()
         replaceRoots(with: [root])
         treeSelectionURL = root.url
-        resetContent()
+        closeAllTabsWithoutConfirmation()
         recordRecentFolder(root.url)
         await preloadChildren(for: root)
         return true
@@ -538,9 +630,10 @@ final class WorkspaceModel: ObservableObject {
         guard roots.contains(where: { $0.url == rootURL }) else { return false }
 
         let rootComponents = rootURL.pathComponents
-        if currentContent?.url.pathComponents.starts(with: rootComponents) == true {
-            guard await confirmCanAbandonCurrentDocument() else { return false }
-            resetContent()
+        let affectedTabs = tabs.filter { $0.url.pathComponents.starts(with: rootComponents) }
+        if !affectedTabs.isEmpty {
+            guard await confirmCanAbandon(tabs: affectedTabs) else { return false }
+            removeTabsWithoutConfirmation(ids: Set(affectedTabs.map(\.id)))
         }
 
         guard let rootIndex = roots.firstIndex(where: { $0.url == rootURL }) else { return false }
@@ -798,7 +891,7 @@ final class WorkspaceModel: ObservableObject {
     func restoreRootFoldersAtLaunch() async {
         guard !hasAttemptedLaunchRestoration else { return }
         hasAttemptedLaunchRestoration = true
-        guard roots.isEmpty else { return }
+        guard restoresPersistedRootsAtLaunch, roots.isEmpty else { return }
 
         if let paths = recentFoldersStore.loadRootFolderPaths() {
             let restoredRoots = paths.compactMap { path -> FileNode? in
@@ -837,35 +930,51 @@ final class WorkspaceModel: ObservableObject {
         case .document(let url):
             return await openValidatedDocument(at: url, presentsError: presentsError)
         case .image, .unsupportedFile:
-            if currentContent == content {
-                cancelPendingLoad()
+            cancelPendingLoad()
+            if let existing = tab(for: standardizedURL) {
+                if existing.content != content {
+                    existing.reset(to: content)
+                }
+                activateTab(existing.id, in: focusedPane)
                 treeSelectionURL = content.url
                 return true
             }
-            guard await confirmCanAbandonCurrentDocument() else { return false }
-            resetContent(to: content)
+            let newTab = makeTab(content: content)
+            appendAndActivateTab(newTab)
             treeSelectionURL = content.url
             return true
         case .readOnlyPreview(let previewURL, _):
-            if currentContent == content {
-                cancelPendingLoad()
+            cancelPendingLoad()
+            if let existing = tab(for: standardizedURL) {
+                if existing.content != content {
+                    existing.reset(to: content)
+                }
+                activateTab(existing.id, in: focusedPane)
+                reloadPreview(for: existing)
                 treeSelectionURL = content.url
-                reloadActivePreview()
                 return true
             }
-            guard await confirmCanAbandonCurrentDocument() else { return false }
-            resetContent(to: content)
-            previewFingerprint = try? FileFingerprint(url: previewURL)
-            previewRevision += 1
+            let newTab = makeTab(content: content)
+            newTab.previewFingerprint = try? FileFingerprint(url: previewURL)
+            newTab.previewRevision += 1
+            appendAndActivateTab(newTab)
             treeSelectionURL = content.url
             return true
         }
     }
 
     func reloadActivePreview() {
-        guard case .readOnlyPreview(let url, _) = currentContent else { return }
-        previewFingerprint = try? FileFingerprint(url: url)
-        previewRevision += 1
+        guard let tab = activeTab else { return }
+        reloadPreview(for: tab)
+    }
+
+    func reloadPreview(for tab: WorkspaceTab) {
+        guard case .readOnlyPreview(let url, _) = tab.content else { return }
+        tab.previewFingerprint = try? FileFingerprint(url: url)
+        tab.previewRevision += 1
+        if tab.id == activeTab?.id {
+            syncActiveTabProjection()
+        }
     }
 
     @discardableResult
@@ -880,23 +989,52 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func openValidatedDocument(at standardizedURL: URL, presentsError: Bool) async -> Bool {
-        if standardizedURL == documentURL {
+        if let existing = tab(for: standardizedURL), case .document = existing.content {
             cancelPendingLoad()
+            activateTab(existing.id, in: focusedPane)
             treeSelectionURL = standardizedURL
             return true
         }
-        guard await confirmCanAbandonCurrentDocument() else { return false }
 
         do {
-            let applied = try await loadDocument(at: standardizedURL)
-            guard applied else { return false }
+            guard let loaded = try await performLatestDocumentLoad(at: standardizedURL) else {
+                return false
+            }
+            if let existing = tab(for: standardizedURL) {
+                existing.applyLoadedDocument(
+                    url: standardizedURL,
+                    text: loaded.text,
+                    fingerprint: loaded.fingerprint,
+                    editorKind: loaded.editorKind
+                )
+                activateTab(existing.id, in: focusedPane)
+            } else {
+                let newTab = makeTab(content: .document(standardizedURL))
+                newTab.applyLoadedDocument(
+                    url: standardizedURL,
+                    text: loaded.text,
+                    fingerprint: loaded.fingerprint,
+                    editorKind: loaded.editorKind
+                )
+                appendAndActivateTab(newTab)
+            }
             treeSelectionURL = standardizedURL
             return true
         } catch is CancellationError {
             return false
         } catch {
             guard presentsError else { return false }
-            resetContent(to: .unsupportedFile(standardizedURL, reason: error.localizedDescription))
+            let unsupported = WorkspaceContent.unsupportedFile(
+                standardizedURL,
+                reason: error.localizedDescription
+            )
+            if let existing = tab(for: standardizedURL) {
+                existing.reset(to: unsupported)
+                activateTab(existing.id, in: focusedPane)
+            } else {
+                let newTab = makeTab(content: unsupported)
+                appendAndActivateTab(newTab)
+            }
             treeSelectionURL = standardizedURL
             return true
         }
@@ -904,10 +1042,357 @@ final class WorkspaceModel: ObservableObject {
 
     private func showUnsupportedFile(_ url: URL, error: any Error, presentsError: Bool) async -> Bool {
         guard presentsError else { return false }
-        guard await confirmCanAbandonCurrentDocument() else { return false }
-        resetContent(to: .unsupportedFile(url, reason: error.localizedDescription))
+        cancelPendingLoad()
+        let unsupported = WorkspaceContent.unsupportedFile(url, reason: error.localizedDescription)
+        if let existing = tab(for: url) {
+            existing.reset(to: unsupported)
+            activateTab(existing.id, in: focusedPane)
+        } else {
+            let newTab = makeTab(content: unsupported)
+            appendAndActivateTab(newTab)
+        }
         treeSelectionURL = url
         return true
+    }
+
+    func tab(for url: URL) -> WorkspaceTab? {
+        let standardized = url.standardizedFileURL
+        return tabs.first { $0.url == standardized }
+    }
+
+    func tab(id: UUID) -> WorkspaceTab? {
+        tabs.first { $0.id == id }
+    }
+
+    func selectTab(id: UUID, in pane: WorkspacePane? = nil) {
+        guard let target = tab(id: id) else { return }
+        let targetPane = pane ?? focusedPane
+        activateTab(target.id, in: targetPane)
+        treeSelectionURL = target.url
+    }
+
+    func focusPane(_ pane: WorkspacePane) {
+        let resolvedPane: WorkspacePane
+        switch splitMode {
+        case .splitTabs:
+            resolvedPane = pane
+        case .single, .markdownPreview:
+            resolvedPane = .primary
+        }
+        guard focusedPane != resolvedPane else { return }
+        focusedPane = resolvedPane
+        syncActiveTabProjection()
+        if let activeURL = activeTab?.url {
+            treeSelectionURL = activeURL
+        }
+    }
+
+    @discardableResult
+    func closeTab(id: UUID) async -> Bool {
+        guard let target = tab(id: id) else { return false }
+        guard await confirmCanAbandon(tab: target) else { return false }
+        removeTabsWithoutConfirmation(ids: [id])
+        return true
+    }
+
+    @discardableResult
+    func closeActiveTab() async -> Bool {
+        guard let activeTabID else { return false }
+        return await closeTab(id: activeTabID)
+    }
+
+    @discardableResult
+    func closeOtherTabs(keeping id: UUID) async -> Bool {
+        guard tab(id: id) != nil else { return false }
+        let others = tabs.filter { $0.id != id }
+        guard !others.isEmpty else { return true }
+        guard await confirmCanAbandon(tabs: others) else { return false }
+        removeTabsWithoutConfirmation(ids: Set(others.map(\.id)))
+        return true
+    }
+
+    func selectNextTab() {
+        guard tabs.count > 1, let activeTabID,
+              let index = tabs.firstIndex(where: { $0.id == activeTabID }) else { return }
+        let nextIndex = (index + 1) % tabs.count
+        selectTab(id: tabs[nextIndex].id)
+    }
+
+    func selectPreviousTab() {
+        guard tabs.count > 1, let activeTabID,
+              let index = tabs.firstIndex(where: { $0.id == activeTabID }) else { return }
+        let previousIndex = (index - 1 + tabs.count) % tabs.count
+        selectTab(id: tabs[previousIndex].id)
+    }
+
+    var canSplitPane: Bool {
+        if splitMode.isSplit {
+            return true
+        }
+        guard let primary = primaryTab else { return false }
+        return tabs.count > 1 || primary.isMarkdownPreviewable
+    }
+
+    func toggleSplitPane() {
+        switch splitMode {
+        case .single:
+            guard let primary = primaryTab else { return }
+            if let other = tabs.first(where: { $0.id != primary.id }) {
+                splitMode = .splitTabs(secondaryTabID: other.id, orientation: splitOrientation)
+            } else if primary.isMarkdownPreviewable {
+                splitMode = .markdownPreview(orientation: splitOrientation)
+            } else {
+                return
+            }
+            normalizePaneState()
+            syncActiveTabProjection()
+        case .splitTabs, .markdownPreview:
+            closeSplitPane()
+        }
+    }
+
+    func openTabInSecondaryPane(id: UUID) {
+        guard let target = tab(id: id) else { return }
+        if primaryTabID == nil {
+            primaryTabID = target.id
+            splitMode = .single
+            focusedPane = .primary
+        } else if primaryTabID == target.id {
+            if target.isMarkdownPreviewable {
+                splitMode = .markdownPreview(orientation: splitOrientation)
+                focusedPane = .primary
+            } else {
+                focusedPane = .primary
+            }
+        } else {
+            splitMode = .splitTabs(secondaryTabID: target.id, orientation: splitOrientation)
+            focusedPane = .secondary
+        }
+        normalizePaneState()
+        syncActiveTabProjection()
+        treeSelectionURL = activeTab?.url
+    }
+
+    func closeSplitPane() {
+        splitMode = .single
+        focusedPane = .primary
+        normalizePaneState()
+        syncActiveTabProjection()
+    }
+
+    func toggleSplitOrientation() {
+        splitOrientation = splitOrientation.toggled
+        switch splitMode {
+        case .single:
+            break
+        case .splitTabs(let secondaryTabID, _):
+            splitMode = .splitTabs(secondaryTabID: secondaryTabID, orientation: splitOrientation)
+        case .markdownPreview:
+            splitMode = .markdownPreview(orientation: splitOrientation)
+        }
+    }
+
+    func toggleSplitMarkdownPreview() {
+        guard let primary = primaryTab, primary.isMarkdownPreviewable else { return }
+        if case .markdownPreview = splitMode {
+            splitMode = .single
+        } else {
+            splitMode = .markdownPreview(orientation: splitOrientation)
+            focusedPane = .primary
+        }
+        normalizePaneState()
+        syncActiveTabProjection()
+    }
+
+    private func makeTab(content: WorkspaceContent) -> WorkspaceTab {
+        let tab = WorkspaceTab(content: content)
+        tab.onTextEdited = { [weak self] editedTab in
+            self?.handleTabTextEdited(editedTab)
+        }
+        return tab
+    }
+
+    private func appendAndActivateTab(_ tab: WorkspaceTab) {
+        if let activeID = activeTabID,
+           let activeIndex = tabs.firstIndex(where: { $0.id == activeID }) {
+            tabs.insert(tab, at: activeIndex + 1)
+        } else {
+            tabs.append(tab)
+        }
+        activateTab(tab.id, in: focusedPane)
+    }
+
+    private func activateTab(_ id: UUID, in pane: WorkspacePane) {
+        guard tabs.contains(where: { $0.id == id }) else { return }
+        switch (pane, splitMode) {
+        case (.secondary, .splitTabs(_, let orientation)):
+            if primaryTabID == id {
+                if tab(id: id)?.isMarkdownPreviewable == true {
+                    splitMode = .markdownPreview(orientation: orientation)
+                }
+                focusedPane = .primary
+            } else {
+                splitMode = .splitTabs(secondaryTabID: id, orientation: orientation)
+                focusedPane = .secondary
+            }
+        case (.primary, .splitTabs(let secondaryID, let orientation)):
+            if secondaryID == id {
+                if tab(id: id)?.isMarkdownPreviewable == true {
+                    primaryTabID = id
+                    splitMode = .markdownPreview(orientation: orientation)
+                    focusedPane = .primary
+                } else {
+                    focusedPane = .secondary
+                }
+            } else {
+                primaryTabID = id
+                focusedPane = .primary
+            }
+        default:
+            primaryTabID = id
+            focusedPane = .primary
+            if case .markdownPreview = splitMode, tab(id: id)?.isMarkdownPreviewable != true {
+                splitMode = .single
+            }
+        }
+        normalizePaneState()
+        syncActiveTabProjection()
+    }
+
+    private func closeAllTabsWithoutConfirmation() {
+        cancelPendingLoad()
+        for tab in tabs {
+            tab.cancelAutomaticSave()
+        }
+        tabs.removeAll()
+        primaryTabID = nil
+        splitMode = .single
+        focusedPane = .primary
+        syncActiveTabProjection()
+    }
+
+    private func removeTabsWithoutConfirmation(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        let previousTabs = tabs
+        let removedPrimaryIndex = primaryTabID.flatMap { id in
+            previousTabs.firstIndex(where: { $0.id == id })
+        }
+        for tab in tabs where ids.contains(tab.id) {
+            tab.cancelAutomaticSave()
+        }
+        tabs.removeAll { ids.contains($0.id) }
+
+        if let currentPrimary = primaryTabID, ids.contains(currentPrimary) {
+            if tabs.isEmpty {
+                primaryTabID = nil
+            } else if let idx = removedPrimaryIndex {
+                let candidateIndex = min(idx, tabs.count - 1)
+                primaryTabID = tabs[candidateIndex].id
+            } else {
+                primaryTabID = tabs.first?.id
+            }
+        }
+
+        if case .splitTabs(let secondaryID, _) = splitMode, ids.contains(secondaryID) {
+            splitMode = .single
+            focusedPane = .primary
+        }
+
+        normalizePaneState()
+        syncActiveTabProjection()
+    }
+
+    private func normalizePaneState() {
+        guard !tabs.isEmpty else {
+            primaryTabID = nil
+            splitMode = .single
+            focusedPane = .primary
+            return
+        }
+        if let primaryTabID, !tabs.contains(where: { $0.id == primaryTabID }) {
+            self.primaryTabID = tabs.first?.id
+        } else if primaryTabID == nil {
+            primaryTabID = tabs.first?.id
+        }
+
+        switch splitMode {
+        case .single:
+            focusedPane = .primary
+        case .splitTabs(let secondaryTabID, let orientation):
+            if !tabs.contains(where: { $0.id == secondaryTabID }) {
+                splitMode = .single
+                focusedPane = .primary
+            } else if secondaryTabID == primaryTabID {
+                if primaryTab?.isMarkdownPreviewable == true {
+                    splitMode = .markdownPreview(orientation: orientation)
+                } else {
+                    splitMode = .single
+                }
+                focusedPane = .primary
+            }
+        case .markdownPreview:
+            focusedPane = .primary
+            if primaryTab?.isMarkdownPreviewable != true {
+                splitMode = .single
+            }
+        }
+    }
+
+    private func handleTabTextEdited(_ tab: WorkspaceTab) {
+        if tab.id == activeTab?.id {
+            if isDirty != tab.isDirty {
+                isDirty = tab.isDirty
+            }
+            if automaticSaveError != tab.automaticSaveError {
+                automaticSaveError = tab.automaticSaveError
+            }
+            if text.utf8.count != tab.text.utf8.count || text != tab.text {
+                isSyncingActiveTabText = true
+                text = tab.text
+                isSyncingActiveTabText = false
+            }
+        }
+        scheduleAutomaticSave(for: tab)
+    }
+
+    private func syncActiveTabProjection() {
+        guard let tab = activeTab else {
+            if currentContent != nil { currentContent = nil }
+            documentEditorKind = .source
+            if isDirty { isDirty = false }
+            if externalDocumentState != .synced { externalDocumentState = .synced }
+            if automaticSaveError != nil { automaticSaveError = nil }
+            if !text.isEmpty {
+                isSyncingActiveTabText = true
+                text = ""
+                isSyncingActiveTabText = false
+            }
+            return
+        }
+        if currentContent != tab.content {
+            currentContent = tab.content
+        }
+        if documentRevision != tab.documentRevision {
+            documentRevision = tab.documentRevision
+        }
+        documentEditorKind = tab.documentEditorKind
+        if previewRevision != tab.previewRevision {
+            previewRevision = tab.previewRevision
+        }
+        if isDirty != tab.isDirty {
+            isDirty = tab.isDirty
+        }
+        if externalDocumentState != tab.externalDocumentState {
+            externalDocumentState = tab.externalDocumentState
+        }
+        if automaticSaveError != tab.automaticSaveError {
+            automaticSaveError = tab.automaticSaveError
+        }
+        if text.utf8.count != tab.text.utf8.count || text != tab.text {
+            isSyncingActiveTabText = true
+            text = tab.text
+            isSyncingActiveTabText = false
+        }
     }
 
     private func validateOpenableFile(at standardizedURL: URL) throws {
@@ -936,68 +1421,109 @@ final class WorkspaceModel: ObservableObject {
 
     @discardableResult
     func save() async -> Bool {
-        cancelAutomaticSave()
-        if let activeWrite = inFlightWriteTask {
+        guard let tab = activeTab else { return true }
+        return await save(tab: tab)
+    }
+
+    @discardableResult
+    func save(tab: WorkspaceTab) async -> Bool {
+        tab.cancelAutomaticSave()
+        if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        guard let documentURL, isDirty || externalDocumentState.hasIssue else { return true }
-        let state = await detectExternalState(at: documentURL)
+        guard let documentURL = tab.documentURL, tab.isDirty || tab.externalDocumentState.hasIssue else { return true }
+        let state = await detectExternalState(for: tab, at: documentURL)
         if state.hasIssue {
             switch externalConflictPrompt(state) {
             case .overwrite:
                 break
             case .reload:
-                return await reloadDocument(at: documentURL, presentsError: true)
+                return await reloadDocument(for: tab, at: documentURL, presentsError: true)
             case .cancel:
                 return false
             }
         }
 
-        return await writeCurrentDocument(at: documentURL, presentsError: true)
+        return await writeCurrentDocument(for: tab, at: documentURL, presentsError: true)
     }
 
     @discardableResult
     func overwriteDiskFromBuffer(presentsError: Bool = true) async -> Bool {
-        cancelAutomaticSave()
-        if let activeWrite = inFlightWriteTask {
+        guard let tab = activeTab else { return false }
+        return await overwriteDiskFromBuffer(tab: tab, presentsError: presentsError)
+    }
+
+    @discardableResult
+    func overwriteDiskFromBuffer(tab: WorkspaceTab, presentsError: Bool = true) async -> Bool {
+        tab.cancelAutomaticSave()
+        if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        guard let documentURL else { return false }
-        return await writeCurrentDocument(at: documentURL, presentsError: presentsError)
+        guard let documentURL = tab.documentURL else { return false }
+        return await writeCurrentDocument(for: tab, at: documentURL, presentsError: presentsError)
     }
 
     @discardableResult
     func reloadFromDisk(presentsError: Bool = true) async -> Bool {
-        cancelAutomaticSave()
-        if let activeWrite = inFlightWriteTask {
+        guard let tab = activeTab else { return false }
+        return await reloadFromDisk(tab: tab, presentsError: presentsError)
+    }
+
+    @discardableResult
+    func reloadFromDisk(tab: WorkspaceTab, presentsError: Bool = true) async -> Bool {
+        tab.cancelAutomaticSave()
+        if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        guard let documentURL else { return false }
-        return await reloadDocument(at: documentURL, presentsError: presentsError)
+        guard let documentURL = tab.documentURL else { return false }
+        return await reloadDocument(for: tab, at: documentURL, presentsError: presentsError)
     }
 
     func closeCurrentDocument() {
-        guard documentURL != nil else { return }
-        resetContent()
+        guard let tab = activeTab, tab.documentURL != nil else { return }
+        closeDocument(tab: tab)
+    }
+
+    func closeDocument(tab: WorkspaceTab) {
+        guard tab.documentURL != nil else { return }
+        removeTabsWithoutConfirmation(ids: [tab.id])
     }
 
     func confirmCanAbandonCurrentDocument() async -> Bool {
-        if let activeWrite = inFlightWriteTask {
+        guard let tab = activeTab else { return true }
+        return await confirmCanAbandon(tab: tab)
+    }
+
+    func confirmCanAbandonAllDocuments() async -> Bool {
+        await confirmCanAbandon(tabs: tabs)
+    }
+
+    func confirmCanAbandon(tabs targetTabs: [WorkspaceTab]) async -> Bool {
+        for tab in targetTabs {
+            guard await confirmCanAbandon(tab: tab) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    func confirmCanAbandon(tab: WorkspaceTab) async -> Bool {
+        if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        while isDirty, pendingAutomaticSave != nil {
-            let saved = await saveAutomatically()
+        while tab.isDirty, tab.pendingAutomaticSave != nil {
+            let saved = await saveAutomatically(tab: tab)
             if !saved { break }
         }
-        guard hasUnresolvedDocumentChanges else { return true }
-        guard let documentURL else { return true }
+        guard tab.hasUnresolvedDocumentChanges else { return true }
+        guard let documentURL = tab.documentURL else { return true }
 
-        let state = await detectExternalState(at: documentURL)
-        switch abandonDocumentPrompt(documentDisplayName, state) {
+        let state = await detectExternalState(for: tab, at: documentURL)
+        switch abandonDocumentPrompt(tab.displayName, state) {
         case .save:
-            return await writeCurrentDocument(at: documentURL, presentsError: true)
+            return await writeCurrentDocument(for: tab, at: documentURL, presentsError: true)
         case .reload:
-            _ = await reloadDocument(at: documentURL, presentsError: true)
+            _ = await reloadDocument(for: tab, at: documentURL, presentsError: true)
             return false
         case .discard:
             return true
@@ -1006,9 +1532,9 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    private func writeCurrentDocument(at url: URL, presentsError: Bool) async -> Bool {
+    private func writeCurrentDocument(for tab: WorkspaceTab, at url: URL, presentsError: Bool) async -> Bool {
         do {
-            try await writeDocument(at: url)
+            try await writeDocument(for: tab, at: url)
             return true
         } catch {
             if presentsError {
@@ -1018,9 +1544,9 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    private func reloadDocument(at url: URL, presentsError: Bool) async -> Bool {
+    private func reloadDocument(for tab: WorkspaceTab, at url: URL, presentsError: Bool) async -> Bool {
         do {
-            return try await loadDocument(at: url)
+            return try await loadDocumentIntoTab(tab, at: url)
         } catch is CancellationError {
             return false
         } catch {
@@ -1215,9 +1741,10 @@ final class WorkspaceModel: ObservableObject {
         registerUndo: Bool = true
     ) async -> Bool {
         let oldURL = url.standardizedFileURL
-        if let contentURL = currentContent?.url, Self.url(contentURL, isSameOrDescendantOf: oldURL) {
-            cancelAutomaticSave()
-            if let activeWrite = inFlightWriteTask {
+        let affectedTabs = tabs.filter { Self.url($0.url, isSameOrDescendantOf: oldURL) }
+        for tab in affectedTabs {
+            tab.cancelAutomaticSave()
+            if let activeWrite = tab.inFlightWriteTask {
                 await activeWrite.value
             }
         }
@@ -1229,8 +1756,8 @@ final class WorkspaceModel: ObservableObject {
         ) else {
             return false
         }
-        if let documentToLoad = outcome.documentToLoad {
-            await loadRenamedDocument(at: documentToLoad, presentsError: presentsError)
+        for target in outcome.documentsToLoad {
+            await loadRenamedDocument(into: target.tabID, at: target.url, presentsError: presentsError)
         }
         return true
     }
@@ -1257,10 +1784,12 @@ final class WorkspaceModel: ObservableObject {
         let targetURL = url.standardizedFileURL
         guard isModifiableItem(at: targetURL), root(containing: targetURL) != nil else { return false }
 
-        let affectsCurrentContent = currentContent.map { Self.url($0.url, isSameOrDescendantOf: targetURL) } ?? false
-        if affectsCurrentContent {
-            cancelAutomaticSave()
-            guard await confirmCanAbandonCurrentDocument() else { return false }
+        let affectedTabs = tabs.filter { Self.url($0.url, isSameOrDescendantOf: targetURL) }
+        if !affectedTabs.isEmpty {
+            for tab in affectedTabs {
+                tab.cancelAutomaticSave()
+            }
+            guard await confirmCanAbandon(tabs: affectedTabs) else { return false }
         }
 
         return performTrashNow(at: targetURL, presentsError: presentsError, registerUndo: registerUndo)
@@ -1337,19 +1866,29 @@ final class WorkspaceModel: ObservableObject {
         let exists = FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir)
         let isDirectory = exists && isDir.boolValue
 
-        let affectsCurrentContent = currentContent.map { Self.url($0.url, isSameOrDescendantOf: targetURL) } ?? false
-        if affectsCurrentContent {
-            cancelAutomaticSave()
+        let affectedTabs = tabs.filter { Self.url($0.url, isSameOrDescendantOf: targetURL) }
+        for tab in affectedTabs {
+            tab.cancelAutomaticSave()
         }
 
-        let capturedDirty = affectsCurrentContent && isDirty
-        let capturedDocumentURL = affectsCurrentContent ? documentURL : nil
-        let capturedText = capturedDirty ? text : nil
+        let activeAffectedTab = activeTab.flatMap { active in
+            affectedTabs.contains(where: { $0.id == active.id }) ? active : nil
+        } ?? affectedTabs.first
+        let capturedDirty = activeAffectedTab?.isDirty ?? false
+        let capturedDocumentURL = activeAffectedTab?.documentURL
+        let capturedText = capturedDirty ? activeAffectedTab?.text : nil
+        let restoredTabs = affectedTabs.map { tab in
+            RestoredTabSnapshot(
+                url: tab.url,
+                hadDirtyDocument: tab.isDirty,
+                text: tab.isDirty ? tab.text : nil
+            )
+        }
 
         do {
             let resultingURL = try trashItemHandler(targetURL)
-            if affectsCurrentContent {
-                resetContent()
+            if !affectedTabs.isEmpty {
+                removeTabsWithoutConfirmation(ids: Set(affectedTabs.map(\.id)))
             }
 
             let parentURL = targetURL.deletingLastPathComponent().standardizedFileURL
@@ -1368,7 +1907,8 @@ final class WorkspaceModel: ObservableObject {
                     itemName: targetURL.lastPathComponent,
                     hadDirtyDocument: capturedDirty,
                     restoredDocumentURL: capturedDocumentURL,
-                    restoredText: capturedText
+                    restoredText: capturedText,
+                    restoredTabs: restoredTabs
                 )
                 showTrashUndoBanner(for: record)
                 if registerUndo {
@@ -1394,7 +1934,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private struct RenameOutcome {
-        let documentToLoad: URL?
+        let documentsToLoad: [(tabID: UUID, url: URL)]
     }
 
     private func performRenameNow(
@@ -1406,19 +1946,20 @@ final class WorkspaceModel: ObservableObject {
         guard isModifiableItem(at: oldURL), let root = root(containing: oldURL) else { return nil }
 
         if oldURL.lastPathComponent == newName {
-            return RenameOutcome(documentToLoad: nil)
+            return RenameOutcome(documentsToLoad: [])
         }
 
         let parentURL = oldURL.deletingLastPathComponent().standardizedFileURL
         let newURL: URL
+        let affectedTabs = tabs.filter { Self.url($0.url, isSameOrDescendantOf: oldURL) }
         do {
             try DocumentIO.validateNewItemName(newName)
             let values = try? oldURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             let isDirectory = values?.isDirectory == true && values?.isSymbolicLink != true
             newURL = parentURL.appendingPathComponent(newName, isDirectory: isDirectory).standardizedFileURL
 
-            if let contentURL = currentContent?.url, Self.url(contentURL, isSameOrDescendantOf: oldURL) {
-                cancelAutomaticSave()
+            for tab in affectedTabs {
+                tab.cancelAutomaticSave()
             }
 
             try Self.moveItem(from: oldURL, to: newURL)
@@ -1434,45 +1975,50 @@ final class WorkspaceModel: ObservableObject {
             treeSelectionURL = updatedSelection
         }
 
-        var documentToLoad: URL?
-        if let existingContent = currentContent,
-           let remappedContentURL = Self.remappedURL(existingContent.url, from: oldURL, to: newURL) {
+        var documentsToLoad: [(tabID: UUID, url: URL)] = []
+        for tab in affectedTabs {
+            guard let remappedContentURL = Self.remappedURL(tab.url, from: oldURL, to: newURL) else {
+                continue
+            }
+            let existingContent = tab.content
             let updatedContent = WorkspaceContent(fileURL: remappedContentURL)
             switch (existingContent, updatedContent) {
             case (.document, .document(let newDocumentURL)):
-                currentContent = .document(newDocumentURL)
-                fingerprint = try? FileFingerprint(url: newDocumentURL)
-                externalDocumentState = .synced
-                automaticSaveError = nil
-                if isDirty {
-                    scheduleAutomaticSave()
+                tab.content = .document(newDocumentURL)
+                tab.fingerprint = try? FileFingerprint(url: newDocumentURL)
+                tab.externalDocumentState = .synced
+                tab.automaticSaveError = nil
+                if tab.isDirty {
+                    scheduleAutomaticSave(for: tab)
                 }
             case (.document, .image), (.document, .readOnlyPreview), (.document, .unsupportedFile):
-                if isDirty {
-                    currentContent = .document(remappedContentURL)
-                    fingerprint = try? FileFingerprint(url: remappedContentURL)
-                    externalDocumentState = .synced
-                    automaticSaveError = nil
-                    scheduleAutomaticSave()
+                if tab.isDirty {
+                    tab.content = .document(remappedContentURL)
+                    tab.fingerprint = try? FileFingerprint(url: remappedContentURL)
+                    tab.externalDocumentState = .synced
+                    tab.automaticSaveError = nil
+                    scheduleAutomaticSave(for: tab)
                 } else {
-                    resetContent(to: updatedContent)
+                    tab.reset(to: updatedContent)
                 }
             case (.image, .image), (.image, .readOnlyPreview), (.image, .unsupportedFile),
                  (.readOnlyPreview, .image), (.readOnlyPreview, .readOnlyPreview), (.readOnlyPreview, .unsupportedFile),
                  (.unsupportedFile, .image), (.unsupportedFile, .readOnlyPreview), (.unsupportedFile, .unsupportedFile):
-                currentContent = updatedContent
+                tab.content = updatedContent
                 if case .readOnlyPreview(let url, _) = updatedContent {
-                    previewFingerprint = try? FileFingerprint(url: url)
+                    tab.previewFingerprint = try? FileFingerprint(url: url)
                 } else {
-                    previewFingerprint = nil
+                    tab.previewFingerprint = nil
                 }
             case (.image, .document(let newDocumentURL)),
                  (.readOnlyPreview, .document(let newDocumentURL)),
                  (.unsupportedFile, .document(let newDocumentURL)):
-                documentToLoad = newDocumentURL
+                documentsToLoad.append((tabID: tab.id, url: newDocumentURL))
             }
         }
 
+        normalizePaneState()
+        syncActiveTabProjection()
         refreshParentDirectoryNode(at: parentURL, in: root)
 
         if registerUndo {
@@ -1486,9 +2032,11 @@ final class WorkspaceModel: ObservableObject {
                         to: previousName,
                         presentsError: presentsError,
                         registerUndo: true
-                    ), let urlToLoad = outcome.documentToLoad {
-                        Task { @MainActor in
-                            await target.loadRenamedDocument(at: urlToLoad, presentsError: presentsError)
+                    ) {
+                        for item in outcome.documentsToLoad {
+                            Task { @MainActor in
+                                await target.loadRenamedDocument(into: item.tabID, at: item.url, presentsError: presentsError)
+                            }
                         }
                     }
                 } else {
@@ -1504,17 +2052,19 @@ final class WorkspaceModel: ObservableObject {
             }
         }
 
-        return RenameOutcome(documentToLoad: documentToLoad)
+        return RenameOutcome(documentsToLoad: documentsToLoad)
     }
 
-    private func loadRenamedDocument(at url: URL, presentsError: Bool) async {
+    private func loadRenamedDocument(into tabID: UUID, at url: URL, presentsError: Bool) async {
+        guard let targetTab = tab(id: tabID) else { return }
         do {
-            _ = try await loadDocument(at: url)
+            _ = try await loadDocumentIntoTab(targetTab, at: url)
         } catch {
             if presentsError {
-                resetContent(to: .unsupportedFile(url, reason: error.localizedDescription))
+                targetTab.reset(to: .unsupportedFile(url, reason: error.localizedDescription))
+                syncActiveTabProjection()
             } else {
-                resetContent()
+                removeTabsWithoutConfirmation(ids: [tabID])
             }
         }
     }
@@ -1572,10 +2122,13 @@ final class WorkspaceModel: ObservableObject {
             lastRestoredTrashUndoID = record.id
             if sidebarUndoManager.isUndoing {
                 registerSidebarUndo(actionName: "移到废纸篓") { target in
-                    let affectsCurrentContent = target.currentContent.map {
+                    let affectedTabs = target.tabs.filter {
                         Self.url($0.url, isSameOrDescendantOf: record.originalURL)
-                    } ?? false
-                    if affectsCurrentContent && (target.hasUnresolvedDocumentChanges || target.hasActiveWrite) {
+                    }
+                    let hasDirtyOrActive = affectedTabs.contains {
+                        $0.hasUnresolvedDocumentChanges || $0.hasActiveWrite
+                    }
+                    if hasDirtyOrActive {
                         Task { @MainActor in
                             _ = await target.trashItem(
                                 at: record.originalURL,
@@ -1602,6 +2155,19 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func reopenRestoredDocumentIfNeeded(_ record: TrashedItemRecord) async {
+        if !record.restoredTabs.isEmpty {
+            for snapshot in record.restoredTabs where Self.url(snapshot.url, isSameOrDescendantOf: record.originalURL) {
+                let opened = await openFile(at: snapshot.url)
+                if opened, snapshot.hadDirtyDocument, let restoredText = snapshot.text,
+                   let tab = tab(for: snapshot.url) {
+                    tab.text = restoredText
+                }
+            }
+            if let preferredURL = record.restoredDocumentURL, let preferredTab = tab(for: preferredURL) {
+                selectTab(id: preferredTab.id)
+            }
+            return
+        }
         guard let restoredDocumentURL = record.restoredDocumentURL,
               Self.url(restoredDocumentURL, isSameOrDescendantOf: record.originalURL) else {
             return
@@ -1729,21 +2295,16 @@ final class WorkspaceModel: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
-    private func scheduleAutomaticSave() {
-        cancelAutomaticSave()
-        guard isDirty, externalDocumentState == .synced else { return }
+    private func scheduleAutomaticSave(for tab: WorkspaceTab) {
+        tab.cancelAutomaticSave()
+        guard tab.isDirty, tab.externalDocumentState == .synced else { return }
 
-        pendingAutomaticSave = Task { [weak self] in
+        tab.pendingAutomaticSave = Task { [weak self, weak tab] in
             try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, let self else { return }
-            self.pendingAutomaticSave = nil
-            _ = await self.saveAutomatically()
+            guard !Task.isCancelled, let self, let tab else { return }
+            tab.pendingAutomaticSave = nil
+            _ = await self.saveAutomatically(tab: tab)
         }
-    }
-
-    private func cancelAutomaticSave() {
-        pendingAutomaticSave?.cancel()
-        pendingAutomaticSave = nil
     }
 
     private func cancelPendingLoad() {
@@ -1752,14 +2313,14 @@ final class WorkspaceModel: ObservableObject {
         pendingLoadTask = nil
     }
 
-    private func saveAutomatically() async -> Bool {
-        cancelAutomaticSave()
-        if let activeWrite = inFlightWriteTask {
+    private func saveAutomatically(tab: WorkspaceTab) async -> Bool {
+        tab.cancelAutomaticSave()
+        if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        guard isDirty, let url = documentURL, externalDocumentState == .synced else { return false }
-        let textSnapshot = text
-        let expectedFingerprint = fingerprint
+        guard tab.isDirty, let url = tab.documentURL, tab.externalDocumentState == .synced else { return false }
+        let textSnapshot = tab.text
+        let expectedFingerprint = tab.fingerprint
         let writeTask = Task<Bool, Never> {
             do {
                 let result = try await documentIO.writeIfUnchanged(
@@ -1770,20 +2331,27 @@ final class WorkspaceModel: ObservableObject {
                 switch result {
                 case .written(let updatedFingerprint):
                     finishSuccessfulWrite(
+                        tab: tab,
                         url: url,
                         textSnapshot: textSnapshot,
                         updatedFingerprint: updatedFingerprint
                     )
                     return true
                 case .conflict(let externalState):
-                    if documentURL == url {
-                        externalDocumentState = externalState
+                    if tab.documentURL == url {
+                        tab.externalDocumentState = externalState
+                        if tab.id == activeTab?.id {
+                            syncActiveTabProjection()
+                        }
                     }
                     return false
                 }
             } catch {
-                if documentURL == url {
-                    automaticSaveError = error.localizedDescription
+                if tab.documentURL == url {
+                    tab.automaticSaveError = error.localizedDescription
+                    if tab.id == activeTab?.id {
+                        syncActiveTabProjection()
+                    }
                 }
                 return false
             }
@@ -1791,28 +2359,32 @@ final class WorkspaceModel: ObservableObject {
         let trackedTask = Task<Void, Never> {
             _ = await writeTask.value
         }
-        inFlightWriteTask = trackedTask
+        tab.inFlightWriteTask = trackedTask
         let succeeded = await writeTask.value
-        if inFlightWriteTask == trackedTask {
-            inFlightWriteTask = nil
+        if tab.inFlightWriteTask == trackedTask {
+            tab.inFlightWriteTask = nil
         }
         return succeeded
     }
 
-    private func detectExternalState(at url: URL) async -> ExternalDocumentState {
-        let detectedState = await documentIO.inspectExternalState(at: url, expectedFingerprint: fingerprint)
-        guard documentURL == url else { return .synced }
-        if externalDocumentState != detectedState {
-            externalDocumentState = detectedState
+    private func detectExternalState(for tab: WorkspaceTab, at url: URL) async -> ExternalDocumentState {
+        let detectedState = await documentIO.inspectExternalState(at: url, expectedFingerprint: tab.fingerprint)
+        guard tab.documentURL == url else { return .synced }
+        if tab.externalDocumentState != detectedState {
+            tab.externalDocumentState = detectedState
+            if tab.id == activeTab?.id {
+                syncActiveTabProjection()
+            }
         }
         return detectedState
     }
 
-    private func writeDocument(at url: URL) async throws {
-        let textSnapshot = text
+    private func writeDocument(for tab: WorkspaceTab, at url: URL) async throws {
+        let textSnapshot = tab.text
         let writeTask = Task<Void, Error> {
             let updatedFingerprint = try await documentIO.write(text: textSnapshot, to: url)
             finishSuccessfulWrite(
+                tab: tab,
                 url: url,
                 textSnapshot: textSnapshot,
                 updatedFingerprint: updatedFingerprint
@@ -1821,36 +2393,44 @@ final class WorkspaceModel: ObservableObject {
         let trackedTask = Task<Void, Never> {
             _ = try? await writeTask.value
         }
-        inFlightWriteTask = trackedTask
+        tab.inFlightWriteTask = trackedTask
         do {
             try await writeTask.value
-            if inFlightWriteTask == trackedTask {
-                inFlightWriteTask = nil
+            if tab.inFlightWriteTask == trackedTask {
+                tab.inFlightWriteTask = nil
             }
         } catch {
-            if inFlightWriteTask == trackedTask {
-                inFlightWriteTask = nil
+            if tab.inFlightWriteTask == trackedTask {
+                tab.inFlightWriteTask = nil
             }
             throw error
         }
     }
 
-    private func finishSuccessfulWrite(url: URL, textSnapshot: String, updatedFingerprint: FileFingerprint) {
-        guard documentURL == url else { return }
-        fingerprint = updatedFingerprint
-        savedText = textSnapshot
-        let nextDirty = text.utf8.count != savedText.utf8.count || text != savedText
-        if isDirty != nextDirty {
-            isDirty = nextDirty
+    private func finishSuccessfulWrite(
+        tab: WorkspaceTab,
+        url: URL,
+        textSnapshot: String,
+        updatedFingerprint: FileFingerprint
+    ) {
+        guard tab.documentURL == url else { return }
+        tab.fingerprint = updatedFingerprint
+        tab.savedText = textSnapshot
+        let nextDirty = tab.text.utf8.count != tab.savedText.utf8.count || tab.text != tab.savedText
+        if tab.isDirty != nextDirty {
+            tab.isDirty = nextDirty
         }
-        externalDocumentState = .synced
-        automaticSaveError = nil
-        if isDirty {
-            scheduleAutomaticSave()
+        tab.externalDocumentState = .synced
+        tab.automaticSaveError = nil
+        if tab.id == activeTab?.id {
+            syncActiveTabProjection()
+        }
+        if tab.isDirty {
+            scheduleAutomaticSave(for: tab)
         }
     }
 
-    private func loadDocument(at url: URL, requiresCleanMatchingDocument: Bool = false) async throws -> Bool {
+    private func performLatestDocumentLoad(at url: URL) async throws -> DocumentLoadResult? {
         loadGeneration &+= 1
         let generation = loadGeneration
         pendingLoadTask?.cancel()
@@ -1865,57 +2445,49 @@ final class WorkspaceModel: ObservableObject {
             if loadGeneration == generation {
                 pendingLoadTask = nil
             }
-            return false
+            return nil
         } catch {
             if loadGeneration == generation {
                 pendingLoadTask = nil
             }
-            guard !Task.isCancelled, loadGeneration == generation else { return false }
+            guard !Task.isCancelled, loadGeneration == generation else { return nil }
             throw error
         }
         if loadGeneration == generation {
             pendingLoadTask = nil
         }
-        guard !Task.isCancelled, loadGeneration == generation else { return false }
+        guard !Task.isCancelled, loadGeneration == generation else { return nil }
+        return loaded
+    }
+
+    private func loadDocumentIntoTab(
+        _ tab: WorkspaceTab,
+        at url: URL,
+        requiresCleanMatchingDocument: Bool = false
+    ) async throws -> Bool {
+        let loaded = try await documentIO.load(at: url)
+        guard !Task.isCancelled, tabs.contains(where: { $0.id == tab.id }) else { return false }
         if requiresCleanMatchingDocument {
-            guard documentURL == url else { return false }
-            if isDirty {
-                externalDocumentState = .modifiedOnDisk
+            guard tab.documentURL == url else { return false }
+            if tab.isDirty {
+                tab.externalDocumentState = .modifiedOnDisk
+                if tab.id == activeTab?.id {
+                    syncActiveTabProjection()
+                }
                 return false
             }
         }
-        cancelAutomaticSave()
-        documentEditorKind = loaded.editorKind
-        if documentURL != url || text != loaded.text {
-            documentRevision += 1
+        tab.applyLoadedDocument(
+            url: url,
+            text: loaded.text,
+            fingerprint: loaded.fingerprint,
+            editorKind: loaded.editorKind
+        )
+        if tab.id == activeTab?.id {
+            syncActiveTabProjection()
         }
-        isApplyingDiskContent = true
-        text = loaded.text
-        isApplyingDiskContent = false
-        savedText = loaded.text
-        currentContent = .document(url)
-        fingerprint = loaded.fingerprint
-        isDirty = false
-        externalDocumentState = .synced
-        automaticSaveError = nil
         return true
     }
-
-    private func resetContent(to content: WorkspaceContent? = nil) {
-        cancelPendingLoad()
-        cancelAutomaticSave()
-        isApplyingDiskContent = true
-        text = ""
-        isApplyingDiskContent = false
-        savedText = ""
-        currentContent = content
-        fingerprint = nil
-        previewFingerprint = nil
-        isDirty = false
-        externalDocumentState = .synced
-        automaticSaveError = nil
-    }
-
     func directoryForNewItem(from selectedURL: URL, rootURL: URL) throws -> URL {
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: selectedURL.path, isDirectory: &isDirectory)
@@ -1933,25 +2505,33 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func handleFileSystemChange(_ changes: DirectoryChanges, watchedURLs: [URL]) {
-        if let documentURL {
-            Task { [weak self] in
-                await self?.reconcileExternalDocumentChange(at: documentURL)
-            }
-        } else if let previewURL {
-            Task { [weak self] in
-                await self?.reconcileExternalPreviewChange(at: previewURL)
+        let openTabsSnapshot = tabs
+        for tab in openTabsSnapshot {
+            if let documentURL = tab.documentURL {
+                Task { [weak self, weak tab] in
+                    guard let self, let tab else { return }
+                    await self.reconcileExternalDocumentChange(for: tab, at: documentURL)
+                }
+            } else if let previewURL = tab.previewURL {
+                Task { [weak self, weak tab] in
+                    guard let self, let tab else { return }
+                    await self.reconcileExternalPreviewChange(for: tab, at: previewURL)
+                }
             }
         }
         enqueueFileSystemRefresh(changes, watchedURLs: watchedURLs)
     }
 
-    private func reconcileExternalPreviewChange(at url: URL) async {
-        guard previewURL == url else { return }
+    private func reconcileExternalPreviewChange(for tab: WorkspaceTab, at url: URL) async {
+        guard tab.previewURL == url else { return }
         let currentFingerprint = try? await documentIO.fingerprint(at: url)
-        guard previewURL == url else { return }
-        if currentFingerprint != previewFingerprint {
-            previewFingerprint = currentFingerprint
-            previewRevision += 1
+        guard tab.previewURL == url else { return }
+        if currentFingerprint != tab.previewFingerprint {
+            tab.previewFingerprint = currentFingerprint
+            tab.previewRevision += 1
+            if tab.id == activeTab?.id {
+                syncActiveTabProjection()
+            }
         }
     }
 
@@ -1959,37 +2539,46 @@ final class WorkspaceModel: ObservableObject {
         await waitForTreeWork()
     }
 
-    private func reconcileExternalDocumentChange(at url: URL) async {
-        if let activeWrite = inFlightWriteTask {
+    private func reconcileExternalDocumentChange(for tab: WorkspaceTab, at url: URL) async {
+        if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        guard documentURL == url else { return }
-        if isDirty {
-            let state = await documentIO.inspectExternalState(at: url, expectedFingerprint: fingerprint)
-            guard documentURL == url else { return }
-            if externalDocumentState != state {
-                externalDocumentState = state
+        guard tab.documentURL == url else { return }
+        if tab.isDirty {
+            let state = await documentIO.inspectExternalState(at: url, expectedFingerprint: tab.fingerprint)
+            guard tab.documentURL == url else { return }
+            if tab.externalDocumentState != state {
+                tab.externalDocumentState = state
+                if tab.id == activeTab?.id {
+                    syncActiveTabProjection()
+                }
             }
             if state.hasIssue {
-                cancelAutomaticSave()
+                tab.cancelAutomaticSave()
             }
             return
         }
         do {
             let currentFingerprint = try await documentIO.fingerprint(at: url)
-            guard documentURL == url else { return }
-            guard currentFingerprint != fingerprint else {
-                if externalDocumentState != .synced {
-                    externalDocumentState = .synced
+            guard tab.documentURL == url else { return }
+            guard currentFingerprint != tab.fingerprint else {
+                if tab.externalDocumentState != .synced {
+                    tab.externalDocumentState = .synced
+                    if tab.id == activeTab?.id {
+                        syncActiveTabProjection()
+                    }
                 }
                 return
             }
-            _ = try await loadDocument(at: url, requiresCleanMatchingDocument: true)
+            _ = try await loadDocumentIntoTab(tab, at: url, requiresCleanMatchingDocument: true)
         } catch is CancellationError {
             return
         } catch {
-            if documentURL == url {
-                externalDocumentState = DocumentIO.classifyExternalError(error)
+            if tab.documentURL == url {
+                tab.externalDocumentState = DocumentIO.classifyExternalError(error)
+                if tab.id == activeTab?.id {
+                    syncActiveTabProjection()
+                }
             }
         }
     }

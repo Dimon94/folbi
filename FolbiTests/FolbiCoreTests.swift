@@ -587,15 +587,17 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertTrue(model.hasUnresolvedDocumentChanges)
 
         nextDecision = .save
-        let switchedAfterRecreate = await model.openDocument(at: fileB)
-        XCTAssertTrue(switchedAfterRecreate)
+        let closedAfterRecreate = await model.closeActiveTab()
+        XCTAssertTrue(closedAfterRecreate)
         XCTAssertEqual(abandonPrompts.count, 1)
         XCTAssertEqual(abandonPrompts.first?.0, "a.md")
         XCTAssertEqual(abandonPrompts.first?.1, .deletedOrMoved)
         XCTAssertEqual(conflictPromptCount, 0)
         XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), "unsaved A")
-        XCTAssertEqual(model.documentURL, fileB.standardizedFileURL)
+        XCTAssertNil(model.documentURL)
 
+        let openedB = await model.openDocument(at: fileB)
+        XCTAssertTrue(openedB)
         model.text = "unsaved B"
         let deletedB = expectation(description: "第二个脏文件被外部删除")
         let observationB = model.$externalDocumentState.dropFirst().sink { state in
@@ -606,13 +608,13 @@ final class FolbiCoreTests: XCTestCase {
         withExtendedLifetime(observationB) {}
 
         nextDecision = .discard
-        let switchedAfterDiscard = await model.openDocument(at: fileA)
-        XCTAssertTrue(switchedAfterDiscard)
+        let closedAfterDiscard = await model.closeActiveTab()
+        XCTAssertTrue(closedAfterDiscard)
         XCTAssertEqual(abandonPrompts.count, 2)
         XCTAssertEqual(abandonPrompts.last?.1, .deletedOrMoved)
         XCTAssertEqual(conflictPromptCount, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileB.path))
-        XCTAssertEqual(model.documentURL, fileA.standardizedFileURL)
+        XCTAssertNil(model.documentURL)
     }
 
     @MainActor
@@ -623,9 +625,7 @@ final class FolbiCoreTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let fileA = root.appendingPathComponent("a.md")
-        let fileB = root.appendingPathComponent("b.md")
         try "initial A".write(to: fileA, atomically: true, encoding: .utf8)
-        try "initial B".write(to: fileB, atomically: true, encoding: .utf8)
 
         var abandonPrompts: [(String, ExternalDocumentState)] = []
         var nextDecision: AbandonDocumentDecision = .reload
@@ -656,8 +656,8 @@ final class FolbiCoreTests: XCTestCase {
         withExtendedLifetime(observation) {}
 
         nextDecision = .reload
-        let stayedAfterReload = await model.openDocument(at: fileB)
-        XCTAssertFalse(stayedAfterReload)
+        let closedAfterReload = await model.closeActiveTab()
+        XCTAssertFalse(closedAfterReload)
         XCTAssertEqual(abandonPrompts.count, 1)
         XCTAssertEqual(abandonPrompts.first?.1, .modifiedOnDisk)
         XCTAssertEqual(conflictPromptCount, 0)
@@ -676,13 +676,13 @@ final class FolbiCoreTests: XCTestCase {
         withExtendedLifetime(secondObservation) {}
 
         nextDecision = .save
-        let switchedAfterOverwrite = await model.openDocument(at: fileB)
-        XCTAssertTrue(switchedAfterOverwrite)
+        let closedAfterOverwrite = await model.closeActiveTab()
+        XCTAssertTrue(closedAfterOverwrite)
         XCTAssertEqual(abandonPrompts.count, 2)
         XCTAssertEqual(abandonPrompts.last?.1, .modifiedOnDisk)
         XCTAssertEqual(conflictPromptCount, 0)
         XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), "local A overwrite")
-        XCTAssertEqual(model.documentURL, fileB.standardizedFileURL)
+        XCTAssertNil(model.documentURL)
     }
 
     @MainActor
@@ -910,8 +910,8 @@ final class FolbiCoreTests: XCTestCase {
         let folderTrashed = await model.trashItem(at: folder, presentsError: false)
         XCTAssertTrue(folderTrashed)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
-        XCTAssertNil(model.currentContent)
-        XCTAssertNil(model.documentURL)
+        XCTAssertNil(model.tab(for: nestedFile))
+        XCTAssertEqual(model.documentURL, keepFile.standardizedFileURL)
         XCTAssertEqual(model.treeSelectionURL, root.standardizedFileURL)
     }
 

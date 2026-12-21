@@ -125,7 +125,8 @@ def check_pointers(root: Path) -> list[str]:
                 target = match.group(1).split("#")[0]
                 if not target or re.match(r"[a-z][a-z0-9+.-]*:", target):
                     continue
-                if not (doc.parent / target).resolve().is_file():
+                resolved = (doc.parent / target).resolve()
+                if not (resolved.is_file() or resolved.is_dir()):
                     failures.append(f"{rel}:{lineno}: broken link {target}")
     return failures
 
