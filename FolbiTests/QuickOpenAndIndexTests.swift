@@ -141,7 +141,7 @@ final class QuickOpenAndIndexTests: XCTestCase {
         XCTAssertEqual(model.indexedFiles.map(\.relativePath), ["second.txt"])
     }
 
-    func testJumpingToFileConfirmsUnsavedEditsAndPreservesCurrentDocumentOnCancel() async throws {
+    func testJumpingToFileOpensNewTabWithNavigationWhilePreservingDirtyTab() async throws {
         let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -163,11 +163,18 @@ final class QuickOpenAndIndexTests: XCTestCase {
         XCTAssertTrue(model.isDirty)
 
         let jumped = await model.openFile(at: fileB, targetLine: 2, targetColumn: 5, targetLength: 6, presentsError: false)
-        XCTAssertFalse(jumped)
-        XCTAssertEqual(promptCount, 1)
-        XCTAssertEqual(model.documentURL, fileA.standardizedFileURL)
-        XCTAssertEqual(model.text, "let a = 999\n")
-        XCTAssertNil(model.pendingEditorNavigation)
+        XCTAssertTrue(jumped)
+        XCTAssertEqual(promptCount, 0)
+        XCTAssertEqual(model.tabs.count, 2)
+        XCTAssertEqual(model.documentURL, fileB.standardizedFileURL)
+        XCTAssertEqual(model.pendingEditorNavigation?.fileURL, fileB.standardizedFileURL)
+        XCTAssertEqual(model.pendingEditorNavigation?.line, 2)
+        XCTAssertEqual(model.pendingEditorNavigation?.column, 5)
+        XCTAssertEqual(model.pendingEditorNavigation?.length, 6)
+
+        let tabA = try XCTUnwrap(model.tab(for: fileA))
+        XCTAssertTrue(tabA.isDirty)
+        XCTAssertEqual(tabA.text, "let a = 999\n")
     }
 
     private func makeIsolatedModel(
