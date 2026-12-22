@@ -3,7 +3,6 @@ import Combine
 import SwiftUI
 
 extension Notification.Name {
-    static let beginInlineRename = Notification.Name("FolbiBeginInlineRename")
     static let renameSelectedSidebarItem = Notification.Name("FolbiRenameSelectedSidebarItem")
 }
 
@@ -145,22 +144,20 @@ struct FolderTreeView: NSViewRepresentable {
             self.model = model
             self.onFileActivated = onFileActivated
             super.init()
-            for name in [Notification.Name.renameSelectedSidebarItem, .beginInlineRename] {
-                NotificationCenter.default
-                    .publisher(for: name)
-                    .sink { [weak self] notification in
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            if let targetID = notification.object as? UUID {
-                                guard targetID == self.model.windowID else { return }
-                            } else if let window = self.outlineView?.window, !window.isKeyWindow {
-                                return
-                            }
-                            self.beginInlineRenameForSelectedItem()
+            NotificationCenter.default
+                .publisher(for: .renameSelectedSidebarItem)
+                .sink { [weak self] notification in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let targetID = notification.object as? UUID {
+                            guard targetID == self.model.windowID else { return }
+                        } else if let window = self.outlineView?.window, !window.isKeyWindow {
+                            return
                         }
+                        self.beginInlineRenameForSelectedItem()
                     }
-                    .store(in: &renameCommandCancellables)
-            }
+                }
+                .store(in: &renameCommandCancellables)
         }
 
         func update(roots: [FileNode], revision: Int, selectedURL: URL?, usesBrandSkin: Bool) {

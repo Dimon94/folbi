@@ -89,19 +89,8 @@ final class WorkspaceWindowRegistry: ObservableObject {
         }
     }
 
-    func isActive(_ model: WorkspaceModel) -> Bool {
-        activeWorkspace?.windowID == model.windowID
-    }
-
     func window(for model: WorkspaceModel) -> NSWindow? {
         entries[model.windowID]?.window
-    }
-
-    func resetForTesting() {
-        entries.removeAll()
-        orderedIDs.removeAll()
-        activeWindowID = nil
-        hasClaimedLaunchRestoration = false
     }
 
     private func pruneDeallocatedEntries() {

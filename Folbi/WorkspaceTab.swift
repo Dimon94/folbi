@@ -16,15 +16,6 @@ enum SplitOrientation: String, CaseIterable, Equatable, Hashable, Identifiable, 
         self == .horizontal ? .vertical : .horizontal
     }
 
-    var displayName: String {
-        switch self {
-        case .horizontal:
-            return "左右分栏"
-        case .vertical:
-            return "上下分栏"
-        }
-    }
-
     var symbolName: String {
         switch self {
         case .horizontal:
@@ -59,15 +50,6 @@ enum WorkspaceSplitMode: Equatable, Hashable, Sendable {
             return true
         }
         return false
-    }
-
-    var orientation: SplitOrientation? {
-        switch self {
-        case .single:
-            return nil
-        case .splitTabs(_, let orientation), .markdownPreview(let orientation):
-            return orientation
-        }
     }
 }
 
