@@ -313,4 +313,36 @@ final class SurfaceThemeTests: XCTestCase {
         XCTAssertEqual(FolderTreeView.backgroundColor(for: standard), NSColor(BrandPalette.layeredSurface))
         XCTAssertEqual(FolderTreeView.backgroundColor(for: reduced), NSColor(BrandPalette.layeredSurface))
     }
+
+    func testTabStripAndActiveTabSurfacesDifferAcrossAllModesAndAccessibilitySettings() {
+        for mode in AppearanceMode.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                for reduceTransparency in [false, true] {
+                    for contrast in [ColorSchemeContrast.standard, .increased] {
+                        let resolved = SurfaceTheme.resolve(
+                            appearanceMode: mode,
+                            selectedTheme: .default,
+                            colorScheme: scheme,
+                            reduceTransparency: reduceTransparency,
+                            colorSchemeContrast: contrast
+                        )
+
+                        XCTAssertNotEqual(resolved.tabStripSurface, resolved.activeTabSurface)
+
+                        if mode.usesBrandSkin {
+                            XCTAssertEqual(resolved.tabStripSurface, BrandPalette.layeredSurface)
+                            XCTAssertEqual(resolved.activeTabSurface, BrandPalette.surface)
+                        } else {
+                            XCTAssertEqual(resolved.activeTabSurface, Color(nsColor: .controlBackgroundColor))
+                            if reduceTransparency {
+                                XCTAssertEqual(resolved.tabStripSurface, Color(nsColor: .windowBackgroundColor))
+                            } else {
+                                XCTAssertEqual(resolved.tabStripSurface, .clear)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

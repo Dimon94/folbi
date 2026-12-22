@@ -162,7 +162,7 @@ struct ContentView: View {
             ZStack {
                 VStack(spacing: 0) {
                     if !model.tabs.isEmpty {
-                        EditorTabStripView(model: model) { tabID in
+                        EditorTabStripView(model: model, isPreviewing: isPreviewing) { tabID in
                             detailMode = .content
                             model.selectTab(id: tabID)
                         }
@@ -666,29 +666,35 @@ private struct LiveMarkdownPreviewPane: View {
     @ObservedObject var tab: WorkspaceTab
     let documentURL: URL
     let rootURL: URL?
-    @State private var renderedText: String
+    @StateObject private var controller: LiveMarkdownPreviewController
 
     init(tab: WorkspaceTab, documentURL: URL, rootURL: URL?) {
         self.tab = tab
         self.documentURL = documentURL
         self.rootURL = rootURL
-        _renderedText = State(initialValue: tab.text)
+        _controller = StateObject(
+            wrappedValue: LiveMarkdownPreviewController(initialText: tab.text)
+        )
     }
 
     var body: some View {
         MarkdownPreviewView(
-            text: renderedText,
+            text: controller.renderedText,
             documentURL: documentURL,
             rootURL: rootURL
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onReceive(tab.$text) { updatedText in
-            if renderedText != updatedText {
-                renderedText = updatedText
-            }
+        .onAppear {
+            controller.bind(tab: tab, documentURL: documentURL)
         }
         .onChange(of: tab.id) { _ in
-            renderedText = tab.text
+            controller.bind(tab: tab, documentURL: documentURL)
+        }
+        .onChange(of: documentURL) { newDocumentURL in
+            controller.bind(tab: tab, documentURL: newDocumentURL)
+        }
+        .onDisappear {
+            controller.cancel()
         }
     }
 }
