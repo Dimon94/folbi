@@ -405,17 +405,21 @@ struct ContentView: View {
             sidebarMode = .search
             projectSearchFocusTrigger &+= 1
         }
-        .onChange(of: model.roots.isEmpty) { isEmpty in
-            if isEmpty {
+        .onChange(of: model.roots.map(\.url)) { rootURLs in
+            projectSearchState.clearResults()
+            if rootURLs.isEmpty {
                 isQuickOpenPresented = false
                 sidebarMode = .files
-                projectSearchState.clearResults()
             }
+        }
+        .onDisappear {
+            projectSearchState.clearResults()
         }
         .overlay {
             if isQuickOpenPresented && !model.roots.isEmpty {
                 QuickOpenOverlayView(
                     model: model,
+                    hostWindow: focusWindow(),
                     onDismiss: {
                         isQuickOpenPresented = false
                     },

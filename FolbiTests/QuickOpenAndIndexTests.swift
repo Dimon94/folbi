@@ -151,7 +151,7 @@ final class QuickOpenAndIndexTests: XCTestCase {
         try Data("let b = 2\nlet target = 3\n".utf8).write(to: fileB)
 
         var promptCount = 0
-        let model = try makeIsolatedModel(abandonDocumentPrompt: { _ in
+        let model = try makeIsolatedModel(abandonDocumentPrompt: { _, _ in
             promptCount += 1
             return .cancel
         })
@@ -179,15 +179,15 @@ final class QuickOpenAndIndexTests: XCTestCase {
 
     private func makeIsolatedModel(
         fileIndexDelay: Duration? = nil,
-        abandonDocumentPrompt: (@MainActor (String) -> AbandonDocumentDecision)? = nil
+        abandonDocumentPrompt: (@MainActor (String, ExternalDocumentState) -> AbandonDocumentDecision)? = nil
     ) throws -> WorkspaceModel {
         let suiteName = "FolbiTests.QuickOpen.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
         return WorkspaceModel(
-            recentFoldersStore: RecentFoldersStore(defaults: defaults),
+            recentFoldersStore: RecentFoldersStore(userDefaults: defaults),
             fileIndexDelay: fileIndexDelay,
-            abandonDocumentPrompt: abandonDocumentPrompt ?? { _ in .discard }
+            abandonDocumentPrompt: abandonDocumentPrompt ?? { _, _ in .discard }
         )
     }
 }

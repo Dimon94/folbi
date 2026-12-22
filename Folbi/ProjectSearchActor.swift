@@ -213,14 +213,13 @@ actor ProjectSearchActor {
                             if fileGroup.matches.count >= remaining {
                                 let clippedMatches = Array(fileGroup.matches.prefix(remaining))
                                 totalMatches += clippedMatches.count
-                                truncated = fileGroup.matches.count > remaining || nextIndex < candidateFiles.count
+                                truncated = fileGroup.matches.count > remaining || searchedFileCount < candidateFiles.count
                                 continuation.yield(
                                     .fileMatches(
                                         ProjectSearchFileGroup(file: fileGroup.file, matches: clippedMatches)
                                     )
                                 )
                                 if totalMatches >= query.maxMatches {
-                                    truncated = true
                                     group.cancelAll()
                                     break
                                 }

@@ -2565,10 +2565,15 @@ final class WorkspaceModel: ObservableObject {
 
     private func rebuildFileIndex(for rootURLs: [URL]) {
         cancelFileIndexTasks()
+        indexedFiles = []
         guard !rootURLs.isEmpty else {
-            indexedFiles = []
             recentlyOpenedFileURLs = []
             return
+        }
+        let activeRootComponents = rootURLs.map { $0.resolvingSymlinksInPath().pathComponents }
+        recentlyOpenedFileURLs.removeAll { url in
+            let components = url.resolvingSymlinksInPath().pathComponents
+            return !activeRootComponents.contains { components.starts(with: $0) }
         }
 
         let generation = rootGeneration

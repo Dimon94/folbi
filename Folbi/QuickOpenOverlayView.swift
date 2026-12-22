@@ -7,6 +7,7 @@ extension Notification.Name {
 
 struct QuickOpenOverlayView: View {
     @ObservedObject var model: WorkspaceModel
+    let hostWindow: NSWindow?
     let onDismiss: () -> Void
     let onFileOpened: () -> Void
 
@@ -16,9 +17,10 @@ struct QuickOpenOverlayView: View {
     @State private var query = ""
     @State private var selectedIndex = 0
     @State private var keyMonitor: Any?
+    @State private var results: [QuickOpenResult] = []
 
-    private var results: [QuickOpenResult] {
-        QuickOpenMatcher.rank(
+    private func recomputeResults() {
+        results = QuickOpenMatcher.rank(
             query: query,
             files: model.indexedFiles,
             recentFileURLs: model.recentlyOpenedFileURLs,
@@ -139,11 +141,24 @@ struct QuickOpenOverlayView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("快速打开")
         .onAppear {
+            recomputeResults()
             isQueryFocused = true
             installKeyMonitor()
         }
         .onDisappear {
             removeKeyMonitor()
+        }
+        .onChange(of: query) { _ in
+            recomputeResults()
+        }
+        .onChange(of: model.indexedFiles) { _ in
+            recomputeResults()
+        }
+        .onChange(of: model.recentlyOpenedFileURLs) { _ in
+            recomputeResults()
+        }
+        .onChange(of: model.roots.count) { _ in
+            recomputeResults()
         }
     }
 
@@ -167,6 +182,12 @@ struct QuickOpenOverlayView: View {
     private func installKeyMonitor() {
         removeKeyMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if let hostWindow, event.window !== hostWindow {
+                return event
+            }
+            if let textView = event.window?.firstResponder as? NSTextView, textView.hasMarkedText() {
+                return event
+            }
             guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else {
                 return event
             }

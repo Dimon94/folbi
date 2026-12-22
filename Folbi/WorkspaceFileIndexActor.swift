@@ -111,7 +111,10 @@ actor WorkspaceFileIndexActor {
                 switch target.scope {
                 case .subtree:
                     pruneSubtree(at: target.directoryURL)
-                    if Self.isDirectoryExcludingSymlink(target.directoryURL) {
+                    let isValidDirectory = target.directoryURL == target.rootURL
+                        ? Self.isAccessibleDirectory(target.directoryURL)
+                        : Self.isDirectoryExcludingSymlink(target.directoryURL)
+                    if isValidDirectory {
                         try scanSubtree(
                             rootURL: target.rootURL,
                             startingAt: target.directoryURL,
@@ -191,7 +194,10 @@ actor WorkspaceFileIndexActor {
     }
 
     private func refreshDirectoryChildren(rootURL: URL, directoryURL: URL) throws {
-        guard Self.isDirectoryExcludingSymlink(directoryURL) else {
+        let isValidDirectory = directoryURL == rootURL
+            ? Self.isAccessibleDirectory(directoryURL)
+            : Self.isDirectoryExcludingSymlink(directoryURL)
+        guard isValidDirectory else {
             pruneSubtree(at: directoryURL)
             return
         }
@@ -313,6 +319,11 @@ actor WorkspaceFileIndexActor {
 
     private nonisolated static func isRunningOnMainThread() -> Bool {
         Thread.isMainThread
+    }
+
+    private nonisolated static func isAccessibleDirectory(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
     private nonisolated static func isDirectoryExcludingSymlink(_ url: URL) -> Bool {
