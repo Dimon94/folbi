@@ -76,7 +76,7 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         var windowBPrompted = 0
         let windowB = WorkspaceModel(
             documentIODelay: .milliseconds(30),
-            abandonDocumentPrompt: { _ in
+            abandonDocumentPrompt: { _, _ in
                 windowBPrompted += 1
                 return .cancel
             }
@@ -101,7 +101,7 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         windowB.text = "local B"
         try "external B".write(to: fileB, atomically: true, encoding: .utf8)
         let conflictExpectation = expectation(description: "window B detects external conflict")
-        let conflictCancellable = windowB.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
+        let conflictCancellable = windowB.$externalDocumentState.dropFirst().filter { $0.hasIssue }.prefix(1).sink { _ in
             conflictExpectation.fulfill()
         }
         await fulfillment(of: [conflictExpectation], timeout: 2)
@@ -136,7 +136,7 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         try "# C\n".write(to: fileC, atomically: true, encoding: .utf8)
 
         var promptCount = 0
-        let model = WorkspaceModel(abandonDocumentPrompt: { _ in
+        let model = WorkspaceModel(abandonDocumentPrompt: { _, _ in
             promptCount += 1
             return .discard
         })
@@ -268,5 +268,73 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         XCTAssertNil(model.tab(for: expectedB))
         XCTAssertEqual(model.tabs.map(\.url), [outside.standardizedFileURL])
         XCTAssertEqual(model.splitMode, .single)
+    }
+
+    func testEditorTabStripSplitVisibilityAndPreviewSuppression() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileA = root.appendingPathComponent("README.md")
+        let fileB = root.appendingPathComponent("Architecture.md")
+        let fileC = root.appendingPathComponent("Notes.md")
+        try "# A".write(to: fileA, atomically: true, encoding: .utf8)
+        try "# B".write(to: fileB, atomically: true, encoding: .utf8)
+        try "# C".write(to: fileC, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(restoresPersistedRootsAtLaunch: false)
+        let openedA = await model.openFile(at: fileA)
+        let openedB = await model.openFile(at: fileB)
+        let openedC = await model.openFile(at: fileC)
+        XCTAssertTrue(openedA)
+        XCTAssertTrue(openedB)
+        XCTAssertTrue(openedC)
+
+        let tabA = try XCTUnwrap(model.tab(for: fileA))
+        let tabB = try XCTUnwrap(model.tab(for: fileB))
+        let tabC = try XCTUnwrap(model.tab(for: fileC))
+
+        model.selectTab(id: tabA.id)
+        model.openTabInSecondaryPane(id: tabB.id)
+        model.focusPane(.primary)
+
+        XCTAssertEqual(model.activeTabID, tabA.id)
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabA.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+        XCTAssertTrue(EditorTabStripView.isTabSplitVisible(tabID: tabB.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabC.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+
+        model.focusPane(.secondary)
+        XCTAssertEqual(model.activeTabID, tabB.id)
+        XCTAssertTrue(EditorTabStripView.isTabSplitVisible(tabID: tabA.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabB.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabC.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabA.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: true))
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabB.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: true))
+    }
+
+    func testEditorTabStripCloseTooltipAccessibilityAndOverflowState() {
+        XCTAssertEqual(EditorTabStripView.closeButtonHelpText(isActive: true), "关闭标签页（⌘W）")
+        XCTAssertEqual(EditorTabStripView.closeButtonHelpText(isActive: false), "关闭标签页")
+
+        XCTAssertEqual(EditorTabStripView.tabAccessibilityValue(isActive: true, isSplitVisible: false), "当前标签页")
+        XCTAssertEqual(EditorTabStripView.tabAccessibilityValue(isActive: false, isSplitVisible: true), "分栏可见")
+        XCTAssertEqual(EditorTabStripView.tabAccessibilityValue(isActive: false, isSplitVisible: false), "")
+        XCTAssertFalse(EditorTabStripView.tabAccessibilityHint(isActive: false, isSplitVisible: true).isEmpty)
+
+        XCTAssertEqual(
+            TabStripOverflowState.resolve(contentMinX: 0, contentMaxX: 300, viewportWidth: 400),
+            TabStripOverflowState(hasLeadingOverflow: false, hasTrailingOverflow: false)
+        )
+        XCTAssertEqual(
+            TabStripOverflowState.resolve(contentMinX: 0, contentMaxX: 520, viewportWidth: 400),
+            TabStripOverflowState(hasLeadingOverflow: false, hasTrailingOverflow: true)
+        )
+        XCTAssertEqual(
+            TabStripOverflowState.resolve(contentMinX: -40, contentMaxX: 480, viewportWidth: 400),
+            TabStripOverflowState(hasLeadingOverflow: true, hasTrailingOverflow: true)
+        )
+        XCTAssertEqual(
+            TabStripOverflowState.resolve(contentMinX: -120, contentMaxX: 400, viewportWidth: 400),
+            TabStripOverflowState(hasLeadingOverflow: true, hasTrailingOverflow: false)
+        )
     }
 }

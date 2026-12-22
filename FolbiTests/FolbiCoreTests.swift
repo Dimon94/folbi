@@ -131,13 +131,14 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertTrue(opened)
 
         let conflict = expectation(description: "自动保存发现外部修改")
-        let observation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
-            if hasConflict { conflict.fulfill() }
+        let observation = model.$externalDocumentState.dropFirst().sink { state in
+            if state == .modifiedOnDisk { conflict.fulfill() }
         }
         model.text = "# Local edit\n"
         try "# External edit\n".write(to: file, atomically: true, encoding: .utf8)
 
         await fulfillment(of: [conflict], timeout: 2)
+        XCTAssertEqual(model.externalDocumentState, .modifiedOnDisk)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# External edit\n")
         XCTAssertEqual(model.text, "# Local edit\n")
         XCTAssertTrue(model.isDirty)
@@ -241,14 +242,15 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertTrue(opened)
 
         let conflict = expectation(description: "自动保存写入前检测到外部冲突")
-        let observation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
-            if hasConflict { conflict.fulfill() }
+        let observation = model.$externalDocumentState.dropFirst().sink { state in
+            if state == .modifiedOnDisk { conflict.fulfill() }
         }
         model.text = "local edit"
         try await Task.sleep(for: .milliseconds(620))
         try "external edit".write(to: file, atomically: true, encoding: .utf8)
 
         await fulfillment(of: [conflict], timeout: 2)
+        XCTAssertEqual(model.externalDocumentState, .modifiedOnDisk)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "external edit")
         XCTAssertEqual(model.text, "local edit")
         XCTAssertTrue(model.isDirty)
@@ -290,7 +292,7 @@ final class FolbiCoreTests: XCTestCase {
     }
 
     @MainActor
-    func testCleanFileDeletionSetsConflictEnablesSaveAndAllowsDirectOverwrite() async throws {
+    func testCleanFileDeletionSetsDeletedStateAllowsRecreateAndClose() async throws {
         let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "FolbiCoreTests.CleanDelete.\(UUID().uuidString)"
@@ -299,11 +301,11 @@ final class FolbiCoreTests: XCTestCase {
         let file = root.appendingPathComponent("notes.md")
         try "# Saved\n".write(to: file, atomically: true, encoding: .utf8)
 
-        var conflictPromptCount = 0
+        var conflictPromptStates: [ExternalDocumentState] = []
         let model = WorkspaceModel(
             recentFoldersStore: RecentFoldersStore(userDefaults: defaults),
-            externalConflictPrompt: {
-                conflictPromptCount += 1
+            externalConflictPrompt: { state in
+                conflictPromptStates.append(state)
                 return .overwrite
             }
         )
@@ -313,58 +315,72 @@ final class FolbiCoreTests: XCTestCase {
         let openedDoc = await model.openDocument(at: file)
         XCTAssertTrue(openedDoc)
         XCTAssertFalse(model.isDirty)
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .synced)
         XCTAssertFalse(model.hasUnresolvedDocumentChanges)
         XCTAssertFalse(model.canSave)
 
-        let firstConflict = expectation(description: "干净文件被删除后进入外部冲突状态")
-        let firstObservation = model.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
-            firstConflict.fulfill()
+        let firstDeletion = expectation(description: "干净文件被删除后进入已删除状态")
+        let firstObservation = model.$externalDocumentState.dropFirst().filter { $0 == .deletedOrMoved }.prefix(1).sink { _ in
+            firstDeletion.fulfill()
         }
         try FileManager.default.removeItem(at: file)
-        await fulfillment(of: [firstConflict], timeout: 2)
+        await fulfillment(of: [firstDeletion], timeout: 2)
         withExtendedLifetime(firstObservation) {}
 
-        XCTAssertTrue(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .deletedOrMoved)
         XCTAssertFalse(model.isDirty)
-        XCTAssertTrue(model.hasUnresolvedDocumentChanges)
+        XCTAssertFalse(model.hasUnresolvedDocumentChanges)
         XCTAssertTrue(model.canSave)
         XCTAssertEqual(model.text, "# Saved\n")
 
         let saved = await model.save()
         XCTAssertTrue(saved)
-        XCTAssertEqual(conflictPromptCount, 1)
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(conflictPromptStates, [.deletedOrMoved])
+        XCTAssertEqual(model.externalDocumentState, .synced)
         XCTAssertFalse(model.isDirty)
         XCTAssertFalse(model.hasUnresolvedDocumentChanges)
         XCTAssertFalse(model.canSave)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Saved\n")
 
-        let secondConflict = expectation(description: "再次删除文件触发外部冲突")
-        let secondObservation = model.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
-            secondConflict.fulfill()
+        let secondDeletion = expectation(description: "再次删除文件触发已删除状态")
+        let secondObservation = model.$externalDocumentState.dropFirst().filter { $0 == .deletedOrMoved }.prefix(1).sink { _ in
+            secondDeletion.fulfill()
         }
         try FileManager.default.removeItem(at: file)
-        await fulfillment(of: [secondConflict], timeout: 2)
+        await fulfillment(of: [secondDeletion], timeout: 2)
         withExtendedLifetime(secondObservation) {}
 
         let overwritten = await model.overwriteDiskFromBuffer(presentsError: false)
         XCTAssertTrue(overwritten)
-        XCTAssertEqual(conflictPromptCount, 1)
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(conflictPromptStates.count, 1)
+        XCTAssertEqual(model.externalDocumentState, .synced)
         XCTAssertFalse(model.canSave)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Saved\n")
+
+        let thirdDeletion = expectation(description: "第三次删除文件后允许直接关闭")
+        let thirdObservation = model.$externalDocumentState.dropFirst().filter { $0 == .deletedOrMoved }.prefix(1).sink { _ in
+            thirdDeletion.fulfill()
+        }
+        try FileManager.default.removeItem(at: file)
+        await fulfillment(of: [thirdDeletion], timeout: 2)
+        withExtendedLifetime(thirdObservation) {}
+
+        model.closeCurrentDocument()
+        XCTAssertNil(model.documentURL)
+        XCTAssertEqual(model.text, "")
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.externalDocumentState, .synced)
     }
 
     @MainActor
-    func testCleanExternalConflictProtectsBufferFromAbandonment() async throws {
+    func testCleanDeletedOrUnreadableFileAllowsNavigationAndQuitWithoutPrompt() async throws {
         let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         let otherRoot = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer {
             try? FileManager.default.removeItem(at: root)
             try? FileManager.default.removeItem(at: otherRoot)
         }
-        let suiteName = "FolbiCoreTests.AbandonConflict.\(UUID().uuidString)"
+        let suiteName = "FolbiCoreTests.CleanAbandon.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let fileA = root.appendingPathComponent("a.md")
@@ -372,11 +388,14 @@ final class FolbiCoreTests: XCTestCase {
         try "buffer A".write(to: fileA, atomically: true, encoding: .utf8)
         try "buffer B".write(to: fileB, atomically: true, encoding: .utf8)
 
-        var abandonPromptCount = 0
+        final class AbandonCounter {
+            var count = 0
+        }
+        let abandonCounter = AbandonCounter()
         let model = WorkspaceModel(
             recentFoldersStore: RecentFoldersStore(userDefaults: defaults),
-            abandonDocumentPrompt: { _ in
-                abandonPromptCount += 1
+            abandonDocumentPrompt: { _, _ in
+                abandonCounter.count += 1
                 return .cancel
             }
         )
@@ -385,61 +404,78 @@ final class FolbiCoreTests: XCTestCase {
         let openedDoc = await model.openDocument(at: fileA)
         XCTAssertTrue(openedDoc)
 
-        let conflict = expectation(description: "外部删除干净文档触发冲突")
-        let observation = model.$hasExternalConflict.dropFirst().sink { hasConflict in
-            if hasConflict { conflict.fulfill() }
+        let deleted = expectation(description: "外部删除干净文档进入已删除状态")
+        let observation = model.$externalDocumentState.dropFirst().filter { $0 == .deletedOrMoved }.prefix(1).sink { _ in
+            deleted.fulfill()
         }
         try FileManager.default.removeItem(at: fileA)
-        await fulfillment(of: [conflict], timeout: 2)
+        await fulfillment(of: [deleted], timeout: 2)
         withExtendedLifetime(observation) {}
 
-        XCTAssertTrue(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .deletedOrMoved)
         XCTAssertFalse(model.isDirty)
-        XCTAssertTrue(model.hasUnresolvedDocumentChanges)
-
-        let openedSecondTab = await model.openDocument(at: fileB)
-        XCTAssertTrue(openedSecondTab)
-        XCTAssertEqual(abandonPromptCount, 0)
-        XCTAssertEqual(model.tabs.count, 2)
-        let tabA = try XCTUnwrap(model.tab(for: fileA))
-        XCTAssertTrue(tabA.hasExternalConflict)
-        XCTAssertEqual(tabA.text, "buffer A")
-
-        let closedTabA = await model.closeTab(id: tabA.id)
-        XCTAssertFalse(closedTabA)
-        XCTAssertEqual(abandonPromptCount, 1)
-        XCTAssertNotNil(model.tab(for: fileA))
-
-        let switchedRoot = await model.openRootFolder(otherRoot, presentsError: false)
-        XCTAssertFalse(switchedRoot)
-        XCTAssertEqual(abandonPromptCount, 2)
-        XCTAssertEqual(tabA.text, "buffer A")
-
-        let removedRoot = await model.removeRootFolder(root)
-        XCTAssertFalse(removedRoot)
-        XCTAssertEqual(abandonPromptCount, 3)
-        XCTAssertEqual(tabA.text, "buffer A")
+        XCTAssertFalse(model.hasUnresolvedDocumentChanges)
+        XCTAssertEqual(model.text, "buffer A")
 
         let delegate = AppDelegate()
-        let terminationChecked = expectation(description: "退出时确认冲突缓冲区")
-        @MainActor
-        final class TerminationReplyBox {
-            var value: Bool?
+        let terminateReply = delegate.handleTermination(for: model) { _ in
+            XCTFail("clean deleted document should terminate immediately")
         }
-        let receivedReply = TerminationReplyBox()
-        let terminateReply = delegate.handleTermination(for: model) { shouldTerminate in
-            receivedReply.value = shouldTerminate
-            terminationChecked.fulfill()
+        XCTAssertEqual(terminateReply, .terminateNow)
+        XCTAssertEqual(abandonCounter.count, 0)
+
+        let switchedDocument = await model.openDocument(at: fileB)
+        XCTAssertTrue(switchedDocument)
+        XCTAssertEqual(abandonCounter.count, 0)
+        XCTAssertEqual(model.documentURL, fileB.standardizedFileURL)
+        XCTAssertEqual(model.text, "buffer B")
+
+        let unreadable = expectation(description: "外部写入非法 UTF-8 进入不可读状态")
+        let unreadableObservation = model.$externalDocumentState.dropFirst().filter {
+            if case .unreadableOnDisk = $0 { return true }
+            return false
+        }.prefix(1).sink { _ in
+            unreadable.fulfill()
         }
-        XCTAssertEqual(terminateReply, .terminateLater)
-        await fulfillment(of: [terminationChecked], timeout: 2)
-        XCTAssertEqual(receivedReply.value, false)
-        XCTAssertEqual(abandonPromptCount, 4)
-        XCTAssertEqual(tabA.text, "buffer A")
+        try Data([0xFF, 0xFE, 0x80]).write(to: fileB, options: .atomic)
+        await fulfillment(of: [unreadable], timeout: 2)
+        withExtendedLifetime(unreadableObservation) {}
+
+        XCTAssertEqual(model.externalDocumentState, .unreadableOnDisk(reason: FolbiError.notUTF8.localizedDescription))
+        XCTAssertFalse(model.isDirty)
+        XCTAssertFalse(model.hasUnresolvedDocumentChanges)
+
+        let unreadableTerminateReply = delegate.handleTermination(for: model) { _ in
+            XCTFail("clean unreadable document should terminate immediately")
+        }
+        XCTAssertEqual(unreadableTerminateReply, .terminateNow)
+
+        let switchedRoot = await model.openRootFolder(otherRoot, presentsError: false)
+        XCTAssertTrue(switchedRoot)
+        XCTAssertEqual(abandonCounter.count, 0)
+
+        let reopenedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(reopenedRoot)
+        try "buffer A2".write(to: fileA, atomically: true, encoding: .utf8)
+        let reopenedDoc = await model.openDocument(at: fileA)
+        XCTAssertTrue(reopenedDoc)
+
+        let deletedBeforeRemove = expectation(description: "移除根前删除干净文档")
+        let removeObservation = model.$externalDocumentState.dropFirst().filter { $0 == .deletedOrMoved }.prefix(1).sink { _ in
+            deletedBeforeRemove.fulfill()
+        }
+        try FileManager.default.removeItem(at: fileA)
+        await fulfillment(of: [deletedBeforeRemove], timeout: 2)
+        withExtendedLifetime(removeObservation) {}
+
+        let removedRoot = await model.removeRootFolder(root)
+        XCTAssertTrue(removedRoot)
+        XCTAssertEqual(abandonCounter.count, 0)
+        XCTAssertNil(model.documentURL)
     }
 
     @MainActor
-    func testDirectReloadResolvesConflictAndPreservesBufferWhenDiskIsInvalidUTF8() async throws {
+    func testDirectReloadResolvesConflictAndClassifiesUnreadableDiskFiles() async throws {
         let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: root) }
         let suiteName = "FolbiCoreTests.DirectReload.\(UUID().uuidString)"
@@ -455,7 +491,7 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertTrue(openedDoc)
 
         let conflict = expectation(description: "外部修改触发脏缓冲区冲突")
-        let observation = model.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
+        let observation = model.$externalDocumentState.dropFirst().filter { $0 == .modifiedOnDisk }.prefix(1).sink { _ in
             conflict.fulfill()
         }
         model.text = "local edit"
@@ -463,7 +499,7 @@ final class FolbiCoreTests: XCTestCase {
         await fulfillment(of: [conflict], timeout: 2)
         withExtendedLifetime(observation) {}
 
-        XCTAssertTrue(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .modifiedOnDisk)
         XCTAssertTrue(model.isDirty)
         XCTAssertTrue(model.canSave)
 
@@ -471,25 +507,200 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertTrue(reloaded)
         XCTAssertEqual(model.text, "external edit")
         XCTAssertFalse(model.isDirty)
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .synced)
         XCTAssertFalse(model.canSave)
 
-        let brokenConflict = expectation(description: "写入非法 UTF-8 触发干净文件冲突")
-        let brokenObservation = model.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
+        let brokenConflict = expectation(description: "写入非法 UTF-8 进入不可读状态")
+        let brokenObservation = model.$externalDocumentState.dropFirst().filter {
+            if case .unreadableOnDisk = $0 { return true }
+            return false
+        }.prefix(1).sink { _ in
             brokenConflict.fulfill()
         }
         try Data([0xFF, 0xFE, 0x80]).write(to: file, options: .atomic)
         await fulfillment(of: [brokenConflict], timeout: 2)
         withExtendedLifetime(brokenObservation) {}
 
-        XCTAssertTrue(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .unreadableOnDisk(reason: FolbiError.notUTF8.localizedDescription))
         XCTAssertFalse(model.isDirty)
+        XCTAssertFalse(model.hasUnresolvedDocumentChanges)
         XCTAssertTrue(model.canSave)
-
-        let failedReload = await model.reloadFromDisk(presentsError: false)
-        XCTAssertFalse(failedReload)
-        XCTAssertTrue(model.hasExternalConflict)
         XCTAssertEqual(model.text, "external edit")
+
+        let overwritten = await model.overwriteDiskFromBuffer(presentsError: false)
+        XCTAssertTrue(overwritten)
+        XCTAssertEqual(model.externalDocumentState, .synced)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "external edit")
+
+        let oversizedConflict = expectation(description: "写入超过 5 MiB 进入不可读状态")
+        let oversizedObservation = model.$externalDocumentState.dropFirst().filter {
+            if case .unreadableOnDisk = $0 { return true }
+            return false
+        }.prefix(1).sink { _ in
+            oversizedConflict.fulfill()
+        }
+        let oversizedData = Data(repeating: 0x61, count: DocumentIO.maximumDocumentBytes + 16)
+        try oversizedData.write(to: file, options: .atomic)
+        await fulfillment(of: [oversizedConflict], timeout: 5)
+        withExtendedLifetime(oversizedObservation) {}
+
+        XCTAssertEqual(
+            model.externalDocumentState,
+            .unreadableOnDisk(reason: FolbiError.fileTooLarge(maximumBytes: DocumentIO.maximumDocumentBytes).localizedDescription)
+        )
+        XCTAssertFalse(model.isDirty)
+        model.closeCurrentDocument()
+        XCTAssertNil(model.documentURL)
+        XCTAssertEqual(model.externalDocumentState, .synced)
+    }
+
+    @MainActor
+    func testDirtyDeletedFileShowsSingleUnifiedPromptWithoutChainingConflictAlert() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.DirtyDeleted.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let fileA = root.appendingPathComponent("a.md")
+        let fileB = root.appendingPathComponent("b.md")
+        try "initial A".write(to: fileA, atomically: true, encoding: .utf8)
+        try "initial B".write(to: fileB, atomically: true, encoding: .utf8)
+
+        final class PromptState {
+            var abandonPrompts: [(String, ExternalDocumentState)] = []
+            var nextDecision: AbandonDocumentDecision = .save
+            var conflictPromptCount = 0
+        }
+        let promptState = PromptState()
+        let model = WorkspaceModel(
+            recentFoldersStore: RecentFoldersStore(userDefaults: defaults),
+            abandonDocumentPrompt: { name, state in
+                promptState.abandonPrompts.append((name, state))
+                return promptState.nextDecision
+            },
+            externalConflictPrompt: { _ in
+                promptState.conflictPromptCount += 1
+                return .cancel
+            }
+        )
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedA = await model.openDocument(at: fileA)
+        XCTAssertTrue(openedA)
+
+        model.text = "unsaved A"
+        let deleted = expectation(description: "脏文件被外部删除")
+        let observation = model.$externalDocumentState.dropFirst().filter { $0 == .deletedOrMoved }.prefix(1).sink { _ in
+            deleted.fulfill()
+        }
+        try FileManager.default.removeItem(at: fileA)
+        await fulfillment(of: [deleted], timeout: 2)
+        withExtendedLifetime(observation) {}
+
+        XCTAssertEqual(model.externalDocumentState, .deletedOrMoved)
+        XCTAssertTrue(model.isDirty)
+        XCTAssertTrue(model.hasUnresolvedDocumentChanges)
+
+        promptState.nextDecision = .save
+        let closedAfterRecreate = await model.closeActiveTab()
+        XCTAssertTrue(closedAfterRecreate)
+        XCTAssertEqual(promptState.abandonPrompts.count, 1)
+        XCTAssertEqual(promptState.abandonPrompts.first?.0, "a.md")
+        XCTAssertEqual(promptState.abandonPrompts.first?.1, .deletedOrMoved)
+        XCTAssertEqual(promptState.conflictPromptCount, 0)
+        XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), "unsaved A")
+        XCTAssertNil(model.documentURL)
+
+        let openedB = await model.openDocument(at: fileB)
+        XCTAssertTrue(openedB)
+        model.text = "unsaved B"
+        let deletedB = expectation(description: "第二个脏文件被外部删除")
+        let observationB = model.$externalDocumentState.dropFirst().filter { $0 == .deletedOrMoved }.prefix(1).sink { _ in
+            deletedB.fulfill()
+        }
+        try FileManager.default.removeItem(at: fileB)
+        await fulfillment(of: [deletedB], timeout: 2)
+        withExtendedLifetime(observationB) {}
+
+        promptState.nextDecision = .discard
+        let closedAfterDiscard = await model.closeActiveTab()
+        XCTAssertTrue(closedAfterDiscard)
+        XCTAssertEqual(promptState.abandonPrompts.count, 2)
+        XCTAssertEqual(promptState.abandonPrompts.last?.1, .deletedOrMoved)
+        XCTAssertEqual(promptState.conflictPromptCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileB.path))
+        XCTAssertNil(model.documentURL)
+    }
+
+    @MainActor
+    func testDirtyModifiedFileResolvesInSingleStepWithoutChainingConflictAlert() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suiteName = "FolbiCoreTests.DirtyModified.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let fileA = root.appendingPathComponent("a.md")
+        try "initial A".write(to: fileA, atomically: true, encoding: .utf8)
+
+        final class PromptState {
+            var abandonPrompts: [(String, ExternalDocumentState)] = []
+            var nextDecision: AbandonDocumentDecision = .reload
+            var conflictPromptCount = 0
+        }
+        let promptState = PromptState()
+        let model = WorkspaceModel(
+            recentFoldersStore: RecentFoldersStore(userDefaults: defaults),
+            abandonDocumentPrompt: { name, state in
+                promptState.abandonPrompts.append((name, state))
+                return promptState.nextDecision
+            },
+            externalConflictPrompt: { _ in
+                promptState.conflictPromptCount += 1
+                return .cancel
+            }
+        )
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedA = await model.openDocument(at: fileA)
+        XCTAssertTrue(openedA)
+
+        model.text = "local A"
+        let modified = expectation(description: "脏文件被外部修改")
+        let observation = model.$externalDocumentState.dropFirst().filter { $0 == .modifiedOnDisk }.prefix(1).sink { _ in
+            modified.fulfill()
+        }
+        try "external A".write(to: fileA, atomically: true, encoding: .utf8)
+        await fulfillment(of: [modified], timeout: 2)
+        withExtendedLifetime(observation) {}
+
+        promptState.nextDecision = .reload
+        let closedAfterReload = await model.closeActiveTab()
+        XCTAssertFalse(closedAfterReload)
+        XCTAssertEqual(promptState.abandonPrompts.count, 1)
+        XCTAssertEqual(promptState.abandonPrompts.first?.1, .modifiedOnDisk)
+        XCTAssertEqual(promptState.conflictPromptCount, 0)
+        XCTAssertEqual(model.documentURL, fileA.standardizedFileURL)
+        XCTAssertEqual(model.text, "external A")
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.externalDocumentState, .synced)
+
+        model.text = "local A overwrite"
+        let modifiedAgain = expectation(description: "脏文件再次被外部修改")
+        let secondObservation = model.$externalDocumentState.dropFirst().filter { $0 == .modifiedOnDisk }.prefix(1).sink { _ in
+            modifiedAgain.fulfill()
+        }
+        try "external A 2".write(to: fileA, atomically: true, encoding: .utf8)
+        await fulfillment(of: [modifiedAgain], timeout: 2)
+        withExtendedLifetime(secondObservation) {}
+
+        promptState.nextDecision = .save
+        let closedAfterOverwrite = await model.closeActiveTab()
+        XCTAssertTrue(closedAfterOverwrite)
+        XCTAssertEqual(promptState.abandonPrompts.count, 2)
+        XCTAssertEqual(promptState.abandonPrompts.last?.1, .modifiedOnDisk)
+        XCTAssertEqual(promptState.conflictPromptCount, 0)
+        XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), "local A overwrite")
+        XCTAssertNil(model.documentURL)
     }
 
     @MainActor
@@ -591,7 +802,7 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertEqual(model.treeSelectionURL, renamedFile)
         XCTAssertEqual(model.text, "# Local edit\n")
         XCTAssertTrue(model.isDirty)
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .synced)
         XCTAssertGreaterThan(model.treeRevision, revisionBefore)
         XCTAssertNil(rootNode.children)
 
@@ -599,7 +810,7 @@ final class FolbiCoreTests: XCTestCase {
         await model.waitForTreeRefreshIdle()
         try await Task.sleep(for: .milliseconds(50))
 
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .synced)
         XCTAssertEqual(model.text, "# Local edit\n")
     }
 
@@ -635,13 +846,13 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertEqual(model.treeSelectionURL, expectedFile)
         XCTAssertEqual(model.text, "# Edited inside folder\n")
         XCTAssertTrue(model.isDirty)
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .synced)
 
         model.handleFileSystemChange(.directories([root.path: .subtree]), watchedURLs: [root])
         await model.waitForTreeRefreshIdle()
         try await Task.sleep(for: .milliseconds(50))
 
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .synced)
         XCTAssertEqual(model.text, "# Edited inside folder\n")
     }
 

@@ -16,15 +16,6 @@ enum SplitOrientation: String, CaseIterable, Equatable, Hashable, Identifiable, 
         self == .horizontal ? .vertical : .horizontal
     }
 
-    var displayName: String {
-        switch self {
-        case .horizontal:
-            return "左右分栏"
-        case .vertical:
-            return "上下分栏"
-        }
-    }
-
     var symbolName: String {
         switch self {
         case .horizontal:
@@ -60,15 +51,6 @@ enum WorkspaceSplitMode: Equatable, Hashable, Sendable {
         }
         return false
     }
-
-    var orientation: SplitOrientation? {
-        switch self {
-        case .single:
-            return nil
-        case .splitTabs(_, let orientation), .markdownPreview(let orientation):
-            return orientation
-        }
-    }
 }
 
 @MainActor
@@ -79,7 +61,7 @@ final class WorkspaceTab: ObservableObject, Identifiable {
     var documentEditorKind: DocumentEditorKind = .source
     @Published var previewRevision = 0
     @Published var isDirty = false
-    @Published var hasExternalConflict = false
+    @Published var externalDocumentState: ExternalDocumentState = .synced
     @Published var automaticSaveError: String?
 
     @UnobservedPublished var text = "" {
@@ -129,11 +111,11 @@ final class WorkspaceTab: ObservableObject, Identifiable {
     }
 
     var hasUnresolvedDocumentChanges: Bool {
-        isDirty || hasExternalConflict
+        isDirty
     }
 
     var canSave: Bool {
-        documentURL != nil && hasUnresolvedDocumentChanges
+        documentURL != nil && (isDirty || externalDocumentState.hasIssue)
     }
 
     var hasActiveWrite: Bool {
@@ -163,7 +145,7 @@ final class WorkspaceTab: ObservableObject, Identifiable {
         fingerprint = loadedFingerprint
         previewFingerprint = nil
         isDirty = false
-        hasExternalConflict = false
+        externalDocumentState = .synced
         automaticSaveError = nil
     }
 
@@ -177,7 +159,7 @@ final class WorkspaceTab: ObservableObject, Identifiable {
         fingerprint = nil
         previewFingerprint = nil
         isDirty = false
-        hasExternalConflict = false
+        externalDocumentState = .synced
         automaticSaveError = nil
     }
 

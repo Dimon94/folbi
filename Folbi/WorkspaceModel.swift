@@ -52,7 +52,9 @@ enum DocumentIO {
     static let maximumDocumentBytes = 5 * 1_024 * 1_024
 
     static func readUTF8Text(at url: URL, maximumBytes: Int = maximumDocumentBytes) throws -> String {
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        var freshURL = url
+        freshURL.removeAllCachedResourceValues()
+        let values = try freshURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true else {
             throw FolbiError.notRegularFile
         }
@@ -75,6 +77,60 @@ enum DocumentIO {
               !name.unicodeScalars.contains("\0") else {
             throw FolbiError.invalidItemName
         }
+    }
+
+    static func classifyExternalError(_ error: Error) -> ExternalDocumentState {
+        if isMissingFileError(error) {
+            return .deletedOrMoved
+        }
+        if let folbiError = error as? FolbiError {
+            return .unreadableOnDisk(reason: folbiError.localizedDescription)
+        }
+        if isPermissionError(error) {
+            return .unreadableOnDisk(reason: "没有权限读取磁盘文件。")
+        }
+        return .unreadableOnDisk(reason: "磁盘文件无法读取。")
+    }
+
+    private static func isMissingFileError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain &&
+            (nsError.code == NSFileReadNoSuchFileError || nsError.code == NSFileNoSuchFileError) {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isMissingFileError(underlying)
+        }
+        return false
+    }
+
+    private static func isPermissionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoPermissionError {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain &&
+            (nsError.code == Int(EACCES) || nsError.code == Int(EPERM)) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isPermissionError(underlying)
+        }
+        return false
+    }
+}
+
+enum ExternalDocumentState: Equatable, Sendable {
+    case synced
+    case modifiedOnDisk
+    case deletedOrMoved
+    case unreadableOnDisk(reason: String)
+
+    var hasIssue: Bool {
+        self != .synced
     }
 }
 
@@ -189,9 +245,7 @@ struct TrashedItemRecord: Equatable, Identifiable {
     let rootURL: URL
     let isDirectory: Bool
     let itemName: String
-    let hadDirtyDocument: Bool
     let restoredDocumentURL: URL?
-    let restoredText: String?
     let restoredTabs: [RestoredTabSnapshot]
 
     init(
@@ -201,9 +255,7 @@ struct TrashedItemRecord: Equatable, Identifiable {
         rootURL: URL,
         isDirectory: Bool,
         itemName: String,
-        hadDirtyDocument: Bool,
         restoredDocumentURL: URL?,
-        restoredText: String?,
         restoredTabs: [RestoredTabSnapshot] = []
     ) {
         self.id = id
@@ -212,9 +264,7 @@ struct TrashedItemRecord: Equatable, Identifiable {
         self.rootURL = rootURL
         self.isDirectory = isDirectory
         self.itemName = itemName
-        self.hadDirtyDocument = hadDirtyDocument
         self.restoredDocumentURL = restoredDocumentURL
-        self.restoredText = restoredText
         self.restoredTabs = restoredTabs
     }
 }
@@ -248,6 +298,7 @@ struct UnobservedPublished<Value> {
 
 enum AbandonDocumentDecision: Sendable {
     case save
+    case reload
     case discard
     case cancel
 }
@@ -283,7 +334,7 @@ final class WorkspaceModel: ObservableObject {
     private(set) var documentEditorKind: DocumentEditorKind = .source
     @Published private(set) var previewRevision = 0
     @Published private(set) var isDirty = false
-    @Published private(set) var hasExternalConflict = false
+    @Published private(set) var externalDocumentState: ExternalDocumentState = .synced
     @Published private(set) var automaticSaveError: String?
     @Published private(set) var pendingTrashUndo: TrashedItemRecord?
     @Published private(set) var indexedFiles: [IndexedWorkspaceFile] = []
@@ -354,10 +405,6 @@ final class WorkspaceModel: ObservableObject {
         return url
     }
 
-    var documentDisplayName: String {
-        documentURL?.lastPathComponent ?? "未选择文件"
-    }
-
     var hasActiveWrite: Bool {
         tabs.contains { $0.hasActiveWrite }
     }
@@ -393,9 +440,17 @@ final class WorkspaceModel: ObservableObject {
     private var hasAttemptedLaunchRestoration = false
     private var treeUpdateHistory: [TreeUpdate] = []
     private let maxTreeUpdateHistory = 64
+    private struct TabReconciliationState {
+        let token: UInt64
+        let task: Task<Void, Never>
+        var hasPendingPass: Bool
+    }
+
     private var rootGeneration: UInt64 = 0
     private var refreshGeneration: UInt64 = 0
     private var childLoadToken: UInt64 = 0
+    private var tabReconciliationGeneration: UInt64 = 0
+    private var tabReconciliationStates: [UUID: TabReconciliationState] = [:]
     private var activeTreeRefreshTask: Task<Void, Never>?
     private var activeTreeRefreshIsAllRoots = false
     private var pendingDirectoryChanges: DirectoryChanges?
@@ -414,8 +469,8 @@ final class WorkspaceModel: ObservableObject {
     private let trashUndoDuration: Duration
     private let errorPresenter: @MainActor (Error, String) -> Void
     private let multiRootOpenConfirmer: @MainActor (URL, Int) -> MultiRootOpenChoice
-    private let abandonDocumentPrompt: @MainActor (String) -> AbandonDocumentDecision
-    private let externalConflictPrompt: @MainActor () -> ExternalConflictDecision
+    private let abandonDocumentPrompt: @MainActor (String, ExternalDocumentState) -> AbandonDocumentDecision
+    private let externalConflictPrompt: @MainActor (ExternalDocumentState) -> ExternalConflictDecision
     private let watcher = FSEventsWatcher()
 
     init(
@@ -423,6 +478,7 @@ final class WorkspaceModel: ObservableObject {
         restoresPersistedRootsAtLaunch: Bool = true,
         recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
         documentIODelay: Duration? = nil,
+        documentFingerprintObserver: (@Sendable (URL) -> Void)? = nil,
         directoryScannerDelay: Duration? = nil,
         directoryScanDelay: Duration? = nil,
         directoryScanObserver: (@Sendable (Bool) -> Void)? = nil,
@@ -438,13 +494,16 @@ final class WorkspaceModel: ObservableObject {
         trashUndoDuration: Duration = .seconds(5),
         errorPresenter: @escaping @MainActor (Error, String) -> Void = WorkspaceModel.defaultPresentError,
         multiRootOpenConfirmer: @escaping @MainActor (URL, Int) -> MultiRootOpenChoice = WorkspaceModel.defaultConfirmMultiRootOpen,
-        abandonDocumentPrompt: (@MainActor (String) -> AbandonDocumentDecision)? = nil,
-        externalConflictPrompt: (@MainActor () -> ExternalConflictDecision)? = nil
+        abandonDocumentPrompt: (@MainActor (String, ExternalDocumentState) -> AbandonDocumentDecision)? = nil,
+        externalConflictPrompt: (@MainActor (ExternalDocumentState) -> ExternalConflictDecision)? = nil
     ) {
         self.windowID = windowID
         self.restoresPersistedRootsAtLaunch = restoresPersistedRootsAtLaunch
         self.recentFoldersStore = recentFoldersStore
-        self.documentIO = DocumentIOActor(testDelay: documentIODelay)
+        self.documentIO = DocumentIOActor(
+            testDelay: documentIODelay,
+            fingerprintObserver: documentFingerprintObserver
+        )
         self.directoryScanner = DirectoryScannerActor(
             testDelay: directoryScannerDelay ?? directoryScanDelay,
             scanObserver: directoryScanObserver,
@@ -479,6 +538,7 @@ final class WorkspaceModel: ObservableObject {
     func cleanupForWindowClose() {
         cancelPendingLoad()
         cancelTreeTasks()
+        cancelAllTabReconciliations()
         clearPendingTrashUndo()
         gitHistoryTask?.cancel()
         gitHistoryTask = nil
@@ -659,6 +719,7 @@ final class WorkspaceModel: ObservableObject {
         let previousRootURL = activeRootURL(for: treeSelectionURL)
         rootGeneration &+= 1
         cancelTreeTasks()
+        cancelAllTabReconciliations()
         roots = newRoots
         let rootURLs = newRoots.map(\.url)
         recentFoldersStore.saveRootFolderPaths(rootURLs.map(\.path))
@@ -935,7 +996,7 @@ final class WorkspaceModel: ObservableObject {
             cancelPendingLoad()
             if let existing = tab(for: standardizedURL) {
                 if existing.content != content {
-                    existing.reset(to: content)
+                    resetTab(existing, to: content)
                 }
                 activateTab(existing.id, in: focusedPane)
                 treeSelectionURL = content.url
@@ -951,7 +1012,7 @@ final class WorkspaceModel: ObservableObject {
             cancelPendingLoad()
             if let existing = tab(for: standardizedURL) {
                 if existing.content != content {
-                    existing.reset(to: content)
+                    resetTab(existing, to: content)
                 }
                 activateTab(existing.id, in: focusedPane)
                 reloadPreview(for: existing)
@@ -967,11 +1028,6 @@ final class WorkspaceModel: ObservableObject {
             recordRecentlyOpenedFile(content.url)
             return true
         }
-    }
-
-    func reloadActivePreview() {
-        guard let tab = activeTab else { return }
-        reloadPreview(for: tab)
     }
 
     func reloadPreview(for tab: WorkspaceTab) {
@@ -1007,6 +1063,7 @@ final class WorkspaceModel: ObservableObject {
                 return false
             }
             if let existing = tab(for: standardizedURL) {
+                cancelTabReconciliation(for: existing.id)
                 existing.applyLoadedDocument(
                     url: standardizedURL,
                     text: loaded.text,
@@ -1035,7 +1092,7 @@ final class WorkspaceModel: ObservableObject {
                 reason: error.localizedDescription
             )
             if let existing = tab(for: standardizedURL) {
-                existing.reset(to: unsupported)
+                resetTab(existing, to: unsupported)
                 activateTab(existing.id, in: focusedPane)
             } else {
                 let newTab = makeTab(content: unsupported)
@@ -1051,7 +1108,7 @@ final class WorkspaceModel: ObservableObject {
         cancelPendingLoad()
         let unsupported = WorkspaceContent.unsupportedFile(url, reason: error.localizedDescription)
         if let existing = tab(for: url) {
-            existing.reset(to: unsupported)
+            resetTab(existing, to: unsupported)
             activateTab(existing.id, in: focusedPane)
         } else {
             let newTab = makeTab(content: unsupported)
@@ -1198,18 +1255,6 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func toggleSplitMarkdownPreview() {
-        guard let primary = primaryTab, primary.isMarkdownPreviewable else { return }
-        if case .markdownPreview = splitMode {
-            splitMode = .single
-        } else {
-            splitMode = .markdownPreview(orientation: splitOrientation)
-            focusedPane = .primary
-        }
-        normalizePaneState()
-        syncActiveTabProjection()
-    }
-
     private func makeTab(content: WorkspaceContent) -> WorkspaceTab {
         let tab = WorkspaceTab(content: content)
         tab.onTextEdited = { [weak self] editedTab in
@@ -1267,6 +1312,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func closeAllTabsWithoutConfirmation() {
         cancelPendingLoad()
+        cancelAllTabReconciliations()
         for tab in tabs {
             tab.cancelAutomaticSave()
         }
@@ -1284,6 +1330,7 @@ final class WorkspaceModel: ObservableObject {
             previousTabs.firstIndex(where: { $0.id == id })
         }
         for tab in tabs where ids.contains(tab.id) {
+            cancelTabReconciliation(for: tab.id)
             tab.cancelAutomaticSave()
         }
         tabs.removeAll { ids.contains($0.id) }
@@ -1366,7 +1413,7 @@ final class WorkspaceModel: ObservableObject {
             if currentContent != nil { currentContent = nil }
             documentEditorKind = .source
             if isDirty { isDirty = false }
-            if hasExternalConflict { hasExternalConflict = false }
+            if externalDocumentState != .synced { externalDocumentState = .synced }
             if automaticSaveError != nil { automaticSaveError = nil }
             if !text.isEmpty {
                 isSyncingActiveTabText = true
@@ -1388,8 +1435,8 @@ final class WorkspaceModel: ObservableObject {
         if isDirty != tab.isDirty {
             isDirty = tab.isDirty
         }
-        if hasExternalConflict != tab.hasExternalConflict {
-            hasExternalConflict = tab.hasExternalConflict
+        if externalDocumentState != tab.externalDocumentState {
+            externalDocumentState = tab.externalDocumentState
         }
         if automaticSaveError != tab.automaticSaveError {
             automaticSaveError = tab.automaticSaveError
@@ -1437,9 +1484,10 @@ final class WorkspaceModel: ObservableObject {
         if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        guard tab.hasUnresolvedDocumentChanges, let documentURL = tab.documentURL else { return true }
-        if await detectExternalConflict(for: tab, at: documentURL) {
-            switch externalConflictPrompt() {
+        guard let documentURL = tab.documentURL, tab.isDirty || tab.externalDocumentState.hasIssue else { return true }
+        let state = await detectExternalState(for: tab, at: documentURL)
+        if state.hasIssue {
+            switch externalConflictPrompt(state) {
             case .overwrite:
                 break
             case .reload:
@@ -1484,6 +1532,16 @@ final class WorkspaceModel: ObservableObject {
         return await reloadDocument(for: tab, at: documentURL, presentsError: presentsError)
     }
 
+    func closeCurrentDocument() {
+        guard let tab = activeTab, tab.documentURL != nil else { return }
+        closeDocument(tab: tab)
+    }
+
+    func closeDocument(tab: WorkspaceTab) {
+        guard tab.documentURL != nil else { return }
+        removeTabsWithoutConfirmation(ids: [tab.id])
+    }
+
     func confirmCanAbandonCurrentDocument() async -> Bool {
         guard let tab = activeTab else { return true }
         return await confirmCanAbandon(tab: tab)
@@ -1511,10 +1569,17 @@ final class WorkspaceModel: ObservableObject {
             if !saved { break }
         }
         guard tab.hasUnresolvedDocumentChanges else { return true }
+        guard let documentURL = tab.documentURL else { return true }
 
-        switch abandonDocumentPrompt(tab.displayName) {
+        let state = await detectExternalState(for: tab, at: documentURL)
+        switch abandonDocumentPrompt(tab.displayName, state) {
         case .save:
-            return await save(tab: tab)
+            return state.hasIssue
+                ? await writeCurrentDocument(for: tab, at: documentURL, presentsError: true)
+                : await save(tab: tab)
+        case .reload:
+            _ = await reloadDocument(for: tab, at: documentURL, presentsError: true)
+            return false
         case .discard:
             return true
         case .cancel:
@@ -1547,41 +1612,107 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    private static func presentExternalConflictAlert() -> ExternalConflictDecision {
+    private static func presentExternalConflictAlert(for externalState: ExternalDocumentState) -> ExternalConflictDecision {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "磁盘内容已经变化"
-        alert.informativeText = "选择覆盖磁盘版本、重新载入磁盘内容，或取消。"
-        alert.addButton(withTitle: "覆盖磁盘")
-        alert.addButton(withTitle: "重新载入")
-        alert.addButton(withTitle: "取消")
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
+        switch externalState {
+        case .modifiedOnDisk:
+            alert.messageText = "磁盘内容已经变化"
+            alert.informativeText = "选择覆盖磁盘版本、重新载入磁盘内容，或取消。"
+            alert.addButton(withTitle: "覆盖磁盘")
+            alert.addButton(withTitle: "重新载入")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .overwrite
+            case .alertSecondButtonReturn:
+                return .reload
+            default:
+                return .cancel
+            }
+        case .deletedOrMoved:
+            alert.messageText = "文件已被外部删除或移动"
+            alert.informativeText = "选择重新创建文件以保存当前内容，或取消。"
+            alert.addButton(withTitle: "重新创建文件")
+            alert.addButton(withTitle: "取消")
+            return alert.runModal() == .alertFirstButtonReturn ? .overwrite : .cancel
+        case .unreadableOnDisk(let reason):
+            alert.messageText = "磁盘文件无法读取"
+            alert.informativeText = "\(reason)\n选择覆盖磁盘版本，或取消。"
+            alert.addButton(withTitle: "覆盖磁盘")
+            alert.addButton(withTitle: "取消")
+            return alert.runModal() == .alertFirstButtonReturn ? .overwrite : .cancel
+        case .synced:
             return .overwrite
-        case .alertSecondButtonReturn:
-            return .reload
-        default:
-            return .cancel
         }
     }
 
-    private static func presentAbandonDocumentAlert(documentDisplayName: String) -> AbandonDocumentDecision {
+    private static func presentAbandonDocumentAlert(
+        documentDisplayName: String,
+        externalState: ExternalDocumentState
+    ) -> AbandonDocumentDecision {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "保存对“\(documentDisplayName)”的修改吗？"
-        alert.informativeText = "不保存会丢失当前修改。"
-        alert.addButton(withTitle: "保存")
-        alert.addButton(withTitle: "不保存")
-        alert.addButton(withTitle: "取消")
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            return .save
-        case .alertSecondButtonReturn:
-            return .discard
-        default:
-            return .cancel
+        switch externalState {
+        case .synced:
+            alert.messageText = "保存对“\(documentDisplayName)”的修改吗？"
+            alert.informativeText = "不保存会丢失当前修改。"
+            alert.addButton(withTitle: "保存")
+            alert.addButton(withTitle: "不保存")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .save
+            case .alertSecondButtonReturn:
+                return .discard
+            default:
+                return .cancel
+            }
+        case .modifiedOnDisk:
+            alert.messageText = "“\(documentDisplayName)”在磁盘上已被修改"
+            alert.informativeText = "当前有未保存修改。选择覆盖磁盘、重新载入磁盘内容、放弃修改，或取消。"
+            alert.addButton(withTitle: "覆盖磁盘")
+            alert.addButton(withTitle: "重新载入")
+            alert.addButton(withTitle: "放弃修改")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .save
+            case .alertSecondButtonReturn:
+                return .reload
+            case .alertThirdButtonReturn:
+                return .discard
+            default:
+                return .cancel
+            }
+        case .deletedOrMoved:
+            alert.messageText = "“\(documentDisplayName)”已被外部删除或移动"
+            alert.informativeText = "当前有未保存修改。选择重新创建并继续、放弃修改，或取消。"
+            alert.addButton(withTitle: "重新创建并继续")
+            alert.addButton(withTitle: "放弃修改")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .save
+            case .alertSecondButtonReturn:
+                return .discard
+            default:
+                return .cancel
+            }
+        case .unreadableOnDisk(let reason):
+            alert.messageText = "“\(documentDisplayName)”的磁盘文件无法读取"
+            alert.informativeText = "\(reason)\n当前有未保存修改。选择覆盖磁盘、放弃修改，或取消。"
+            alert.addButton(withTitle: "覆盖磁盘")
+            alert.addButton(withTitle: "放弃修改")
+            alert.addButton(withTitle: "取消")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return .save
+            case .alertSecondButtonReturn:
+                return .discard
+            default:
+                return .cancel
+            }
         }
     }
 
@@ -1653,11 +1784,6 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func performRenameItem(at itemURL: URL, to newName: String, presentsError: Bool = true) async -> Bool {
-        await renameItem(at: itemURL, to: newName, presentsError: presentsError)
-    }
-
-    @discardableResult
     func renameItem(
         at url: URL,
         to newName: String,
@@ -1692,11 +1818,6 @@ final class WorkspaceModel: ObservableObject {
             return false
         }
         return await trashItem(at: selectedURL, presentsError: presentsError)
-    }
-
-    @discardableResult
-    func performTrashItem(at itemURL: URL, presentsError: Bool = true) async -> Bool {
-        await trashItem(at: itemURL, presentsError: presentsError)
     }
 
     @discardableResult
@@ -1798,9 +1919,7 @@ final class WorkspaceModel: ObservableObject {
         let activeAffectedTab = activeTab.flatMap { active in
             affectedTabs.contains(where: { $0.id == active.id }) ? active : nil
         } ?? affectedTabs.first
-        let capturedDirty = activeAffectedTab?.isDirty ?? false
         let capturedDocumentURL = activeAffectedTab?.documentURL
-        let capturedText = capturedDirty ? activeAffectedTab?.text : nil
         let restoredTabs = affectedTabs.map { tab in
             RestoredTabSnapshot(
                 url: tab.url,
@@ -1829,9 +1948,7 @@ final class WorkspaceModel: ObservableObject {
                     rootURL: root.url,
                     isDirectory: isDirectory,
                     itemName: targetURL.lastPathComponent,
-                    hadDirtyDocument: capturedDirty,
                     restoredDocumentURL: capturedDocumentURL,
-                    restoredText: capturedText,
                     restoredTabs: restoredTabs
                 )
                 showTrashUndoBanner(for: record)
@@ -1904,13 +2021,14 @@ final class WorkspaceModel: ObservableObject {
             guard let remappedContentURL = Self.remappedURL(tab.url, from: oldURL, to: newURL) else {
                 continue
             }
+            cancelTabReconciliation(for: tab.id)
             let existingContent = tab.content
             let updatedContent = WorkspaceContent(fileURL: remappedContentURL)
             switch (existingContent, updatedContent) {
             case (.document, .document(let newDocumentURL)):
                 tab.content = .document(newDocumentURL)
                 tab.fingerprint = try? FileFingerprint(url: newDocumentURL)
-                tab.hasExternalConflict = false
+                tab.externalDocumentState = .synced
                 tab.automaticSaveError = nil
                 if tab.isDirty {
                     scheduleAutomaticSave(for: tab)
@@ -1919,11 +2037,11 @@ final class WorkspaceModel: ObservableObject {
                 if tab.isDirty {
                     tab.content = .document(remappedContentURL)
                     tab.fingerprint = try? FileFingerprint(url: remappedContentURL)
-                    tab.hasExternalConflict = false
+                    tab.externalDocumentState = .synced
                     tab.automaticSaveError = nil
                     scheduleAutomaticSave(for: tab)
                 } else {
-                    tab.reset(to: updatedContent)
+                    resetTab(tab, to: updatedContent)
                 }
             case (.image, .image), (.image, .readOnlyPreview), (.image, .unsupportedFile),
                  (.readOnlyPreview, .image), (.readOnlyPreview, .readOnlyPreview), (.readOnlyPreview, .unsupportedFile),
@@ -1985,7 +2103,7 @@ final class WorkspaceModel: ObservableObject {
             _ = try await loadDocumentIntoTab(targetTab, at: url)
         } catch {
             if presentsError {
-                targetTab.reset(to: .unsupportedFile(url, reason: error.localizedDescription))
+                resetTab(targetTab, to: .unsupportedFile(url, reason: error.localizedDescription))
                 syncActiveTabProjection()
             } else {
                 removeTabsWithoutConfirmation(ids: [tabID])
@@ -2079,31 +2197,17 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func reopenRestoredDocumentIfNeeded(_ record: TrashedItemRecord) async {
-        if !record.restoredTabs.isEmpty {
-            for snapshot in record.restoredTabs where Self.url(snapshot.url, isSameOrDescendantOf: record.originalURL) {
-                let opened = await openFile(at: snapshot.url)
-                if opened, snapshot.hadDirtyDocument, let restoredText = snapshot.text,
-                   let tab = tab(for: snapshot.url) {
-                    tab.text = restoredText
-                }
+        guard !record.restoredTabs.isEmpty else { return }
+        for snapshot in record.restoredTabs where Self.url(snapshot.url, isSameOrDescendantOf: record.originalURL) {
+            let opened = await openFile(at: snapshot.url)
+            if opened, snapshot.hadDirtyDocument, let restoredText = snapshot.text,
+               let tab = tab(for: snapshot.url) {
+                tab.text = restoredText
             }
-            if let preferredURL = record.restoredDocumentURL, let preferredTab = tab(for: preferredURL) {
-                selectTab(id: preferredTab.id)
-            }
-            return
         }
-        guard let restoredDocumentURL = record.restoredDocumentURL,
-              Self.url(restoredDocumentURL, isSameOrDescendantOf: record.originalURL) else {
-            return
+        if let preferredURL = record.restoredDocumentURL, let preferredTab = tab(for: preferredURL) {
+            selectTab(id: preferredTab.id)
         }
-        let opened = await openFile(at: restoredDocumentURL)
-        if opened, record.hadDirtyDocument, let restoredText = record.restoredText, documentURL == restoredDocumentURL {
-            text = restoredText
-        }
-    }
-
-    nonisolated static func renameSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
-        FilenameStemSelection.range(for: name, isDirectory: isDirectory)
     }
 
     nonisolated static func moveItem(from sourceURL: URL, to destinationURL: URL) throws {
@@ -2221,7 +2325,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func scheduleAutomaticSave(for tab: WorkspaceTab) {
         tab.cancelAutomaticSave()
-        guard tab.isDirty, !tab.hasExternalConflict else { return }
+        guard tab.isDirty, tab.externalDocumentState == .synced else { return }
 
         tab.pendingAutomaticSave = Task { [weak self, weak tab] in
             try? await Task.sleep(for: .milliseconds(600))
@@ -2242,7 +2346,7 @@ final class WorkspaceModel: ObservableObject {
         if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        guard tab.isDirty, let url = tab.documentURL, !tab.hasExternalConflict else { return false }
+        guard tab.isDirty, let url = tab.documentURL, tab.externalDocumentState == .synced else { return false }
         let textSnapshot = tab.text
         let expectedFingerprint = tab.fingerprint
         let writeTask = Task<Bool, Never> {
@@ -2261,9 +2365,9 @@ final class WorkspaceModel: ObservableObject {
                         updatedFingerprint: updatedFingerprint
                     )
                     return true
-                case .conflict:
+                case .conflict(let externalState):
                     if tab.documentURL == url {
-                        tab.hasExternalConflict = true
+                        tab.externalDocumentState = externalState
                         if tab.id == activeTab?.id {
                             syncActiveTabProjection()
                         }
@@ -2291,16 +2395,16 @@ final class WorkspaceModel: ObservableObject {
         return succeeded
     }
 
-    private func detectExternalConflict(for tab: WorkspaceTab, at url: URL) async -> Bool {
-        let currentFingerprint = try? await documentIO.fingerprint(at: url)
-        guard tab.documentURL == url else { return false }
-        if currentFingerprint != tab.fingerprint {
-            tab.hasExternalConflict = true
+    private func detectExternalState(for tab: WorkspaceTab, at url: URL) async -> ExternalDocumentState {
+        let detectedState = await documentIO.inspectExternalState(at: url, expectedFingerprint: tab.fingerprint)
+        guard tab.documentURL == url else { return .synced }
+        if tab.externalDocumentState != detectedState {
+            tab.externalDocumentState = detectedState
             if tab.id == activeTab?.id {
                 syncActiveTabProjection()
             }
         }
-        return tab.hasExternalConflict
+        return detectedState
     }
 
     private func writeDocument(for tab: WorkspaceTab, at url: URL) async throws {
@@ -2344,7 +2448,7 @@ final class WorkspaceModel: ObservableObject {
         if tab.isDirty != nextDirty {
             tab.isDirty = nextDirty
         }
-        tab.hasExternalConflict = false
+        tab.externalDocumentState = .synced
         tab.automaticSaveError = nil
         if tab.id == activeTab?.id {
             syncActiveTabProjection()
@@ -2394,7 +2498,7 @@ final class WorkspaceModel: ObservableObject {
         if requiresCleanMatchingDocument {
             guard tab.documentURL == url else { return false }
             if tab.isDirty {
-                tab.hasExternalConflict = true
+                tab.externalDocumentState = .modifiedOnDisk
                 if tab.id == activeTab?.id {
                     syncActiveTabProjection()
                 }
@@ -2412,7 +2516,6 @@ final class WorkspaceModel: ObservableObject {
         }
         return true
     }
-
     func directoryForNewItem(from selectedURL: URL, rootURL: URL) throws -> URL {
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: selectedURL.path, isDirectory: &isDirectory)
@@ -2431,16 +2534,13 @@ final class WorkspaceModel: ObservableObject {
 
     func handleFileSystemChange(_ changes: DirectoryChanges, watchedURLs: [URL]) {
         let openTabsSnapshot = tabs
-        for tab in openTabsSnapshot {
-            if let documentURL = tab.documentURL {
-                Task { [weak self, weak tab] in
-                    guard let self, let tab else { return }
-                    await self.reconcileExternalDocumentChange(for: tab, at: documentURL)
-                }
-            } else if let previewURL = tab.previewURL {
-                Task { [weak self, weak tab] in
-                    guard let self, let tab else { return }
-                    await self.reconcileExternalPreviewChange(for: tab, at: previewURL)
+        if !openTabsSnapshot.isEmpty {
+            let matcher = changes.makeFileMatcher()
+            for tab in openTabsSnapshot {
+                if let documentURL = tab.documentURL, matcher.matches(fileURL: documentURL) {
+                    scheduleExternalReconciliation(for: tab)
+                } else if let previewURL = tab.previewURL, matcher.matches(fileURL: previewURL) {
+                    scheduleExternalReconciliation(for: tab)
                 }
             }
         }
@@ -2565,10 +2665,87 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    private func scheduleExternalReconciliation(for tab: WorkspaceTab) {
+        let tabID = tab.id
+        if var state = tabReconciliationStates[tabID] {
+            state.hasPendingPass = true
+            tabReconciliationStates[tabID] = state
+            return
+        }
+
+        tabReconciliationGeneration &+= 1
+        let token = tabReconciliationGeneration
+        let task = Task { @MainActor [weak self, weak tab] in
+            defer {
+                if let self, self.tabReconciliationStates[tabID]?.token == token {
+                    self.tabReconciliationStates[tabID] = nil
+                }
+            }
+            while true {
+                guard !Task.isCancelled,
+                      let self,
+                      let tab,
+                      self.tabReconciliationStates[tabID]?.token == token,
+                      self.tabs.contains(where: { $0.id == tabID }) else {
+                    return
+                }
+                if let documentURL = tab.documentURL {
+                    await self.reconcileExternalDocumentChange(for: tab, at: documentURL)
+                } else if let previewURL = tab.previewURL {
+                    await self.reconcileExternalPreviewChange(for: tab, at: previewURL)
+                } else {
+                    return
+                }
+                guard !Task.isCancelled,
+                      self.tabReconciliationStates[tabID]?.token == token,
+                      self.tabs.contains(where: { $0.id == tabID }) else {
+                    return
+                }
+                guard var state = self.tabReconciliationStates[tabID], state.hasPendingPass else {
+                    return
+                }
+                state.hasPendingPass = false
+                self.tabReconciliationStates[tabID] = state
+            }
+        }
+        tabReconciliationStates[tabID] = TabReconciliationState(
+            token: token,
+            task: task,
+            hasPendingPass: false
+        )
+    }
+
+    private func resetTab(_ tab: WorkspaceTab, to content: WorkspaceContent) {
+        cancelTabReconciliation(for: tab.id)
+        tab.reset(to: content)
+    }
+
+    private func cancelTabReconciliation(for tabID: UUID) {
+        guard let state = tabReconciliationStates.removeValue(forKey: tabID) else { return }
+        state.task.cancel()
+    }
+
+    private func cancelAllTabReconciliations() {
+        let states = tabReconciliationStates.values
+        tabReconciliationStates.removeAll()
+        for state in states {
+            state.task.cancel()
+        }
+    }
+
+    func waitForTabReconciliationIdle() async {
+        while !tabReconciliationStates.isEmpty {
+            let tasks = tabReconciliationStates.values.map(\.task)
+            for task in tasks {
+                await task.value
+            }
+        }
+    }
+
     private func reconcileExternalPreviewChange(for tab: WorkspaceTab, at url: URL) async {
-        guard tab.previewURL == url else { return }
+        guard !Task.isCancelled, tab.previewURL == url else { return }
         let currentFingerprint = try? await documentIO.fingerprint(at: url)
-        guard tab.previewURL == url else { return }
+        guard !Task.isCancelled, tab.previewURL == url else { return }
         if currentFingerprint != tab.previewFingerprint {
             tab.previewFingerprint = currentFingerprint
             tab.previewRevision += 1
@@ -2586,25 +2763,41 @@ final class WorkspaceModel: ObservableObject {
         if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        guard tab.documentURL == url else { return }
+        guard !Task.isCancelled, tab.documentURL == url else { return }
+        if tab.isDirty {
+            let state = await documentIO.inspectExternalState(at: url, expectedFingerprint: tab.fingerprint)
+            guard !Task.isCancelled, tab.documentURL == url else { return }
+            if tab.externalDocumentState != state {
+                tab.externalDocumentState = state
+                if tab.id == activeTab?.id {
+                    syncActiveTabProjection()
+                }
+            }
+            if state.hasIssue {
+                tab.cancelAutomaticSave()
+            }
+            return
+        }
         do {
             let currentFingerprint = try await documentIO.fingerprint(at: url)
-            guard tab.documentURL == url else { return }
-            guard currentFingerprint != tab.fingerprint else { return }
-            if tab.isDirty {
-                tab.hasExternalConflict = true
-                if tab.id == activeTab?.id {
-                    syncActiveTabProjection()
+            guard !Task.isCancelled, tab.documentURL == url else { return }
+            guard currentFingerprint != tab.fingerprint else {
+                if tab.externalDocumentState != .synced {
+                    tab.externalDocumentState = .synced
+                    if tab.id == activeTab?.id {
+                        syncActiveTabProjection()
+                    }
                 }
-            } else {
-                _ = try await loadDocumentIntoTab(tab, at: url, requiresCleanMatchingDocument: true)
+                return
             }
+            _ = try await loadDocumentIntoTab(tab, at: url, requiresCleanMatchingDocument: true)
+        } catch is CancellationError {
+            return
         } catch {
-            if tab.documentURL == url {
-                tab.hasExternalConflict = true
-                if tab.id == activeTab?.id {
-                    syncActiveTabProjection()
-                }
+            guard !Task.isCancelled, tab.documentURL == url else { return }
+            tab.externalDocumentState = DocumentIO.classifyExternalError(error)
+            if tab.id == activeTab?.id {
+                syncActiveTabProjection()
             }
         }
     }
@@ -2769,18 +2962,42 @@ private struct DocumentLoadResult: Sendable {
 
 private enum ConditionalWriteResult: Sendable {
     case written(FileFingerprint)
-    case conflict
+    case conflict(ExternalDocumentState)
 }
 
 private actor DocumentIOActor {
     private let testDelay: Duration?
+    private let fingerprintObserver: (@Sendable (URL) -> Void)?
 
-    init(testDelay: Duration? = nil) {
+    init(
+        testDelay: Duration? = nil,
+        fingerprintObserver: (@Sendable (URL) -> Void)? = nil
+    ) {
         self.testDelay = testDelay
+        self.fingerprintObserver = fingerprintObserver
     }
 
     func fingerprint(at url: URL) throws -> FileFingerprint {
-        try FileFingerprint(url: url)
+        fingerprintObserver?(url)
+        return try FileFingerprint(url: url)
+    }
+
+    func inspectExternalState(at url: URL, expectedFingerprint: FileFingerprint?) -> ExternalDocumentState {
+        let currentFingerprint: FileFingerprint
+        do {
+            currentFingerprint = try fingerprint(at: url)
+        } catch {
+            return DocumentIO.classifyExternalError(error)
+        }
+        guard currentFingerprint != expectedFingerprint else {
+            return .synced
+        }
+        do {
+            _ = try DocumentIO.readUTF8Text(at: url)
+            return .modifiedOnDisk
+        } catch {
+            return DocumentIO.classifyExternalError(error)
+        }
     }
 
     func load(at url: URL, maximumBytes: Int = DocumentIO.maximumDocumentBytes) async throws -> DocumentLoadResult {
@@ -2814,9 +3031,9 @@ private actor DocumentIOActor {
         if let testDelay {
             try? await Task.sleep(for: testDelay)
         }
-        let currentFingerprint = try? FileFingerprint(url: url)
-        guard currentFingerprint == expectedFingerprint else {
-            return .conflict
+        let externalState = inspectExternalState(at: url, expectedFingerprint: expectedFingerprint)
+        guard externalState == .synced else {
+            return .conflict(externalState)
         }
         try Data(text.utf8).write(to: url, options: .atomic)
         let updatedFingerprint = try FileFingerprint(url: url)
