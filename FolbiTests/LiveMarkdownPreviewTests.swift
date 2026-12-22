@@ -262,7 +262,8 @@ final class LiveMarkdownPreviewTests: XCTestCase {
 
     @MainActor
     func testRendererCancelsInFlightChunkingTaskWhenNewerEditArrives() async {
-        let startedFirst = DispatchSemaphore(value: 0)
+        let startedFirst = TestAsyncSignal()
+        let finishedFirst = TestAsyncSignal()
         let firstObservedCancellation = TestLockedBox(false)
         let invocations = TestLockedBox(0)
 
@@ -272,6 +273,7 @@ final class LiveMarkdownPreviewTests: XCTestCase {
                 return value
             }
             if currentCall == 1 {
+                defer { finishedFirst.signal() }
                 startedFirst.signal()
                 let deadline = Date().addingTimeInterval(2.0)
                 while !Task.isCancelled && Date() < deadline {
@@ -284,12 +286,11 @@ final class LiveMarkdownPreviewTests: XCTestCase {
         }
 
         renderer.render(text: "First pass content")
-        await Task.detached {
-            startedFirst.wait()
-        }.value
+        await startedFirst.wait()
 
         renderer.render(text: "Second pass content")
         await renderer.waitForCurrentRender()
+        await finishedFirst.wait()
 
         XCTAssertTrue(firstObservedCancellation.value)
         XCTAssertEqual(renderer.chunks?.map(\.text), ["Second pass content"])
@@ -574,5 +575,42 @@ private final class TestLockedBox<Value>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return body(&storage)
+    }
+}
+
+private final class TestAsyncSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var signaled = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func signal() {
+        let pending: CheckedContinuation<Void, Never>? = withLock {
+            signaled = true
+            let next = continuation
+            continuation = nil
+            return next
+        }
+        pending?.resume()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let shouldResume: Bool = withLock {
+                if signaled {
+                    return true
+                }
+                self.continuation = continuation
+                return false
+            }
+            if shouldResume {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func withLock<Result>(_ body: () -> Result) -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }
