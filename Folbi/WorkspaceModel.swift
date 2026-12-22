@@ -379,9 +379,17 @@ final class WorkspaceModel: ObservableObject {
     private var hasAttemptedLaunchRestoration = false
     private var treeUpdateHistory: [TreeUpdate] = []
     private let maxTreeUpdateHistory = 64
+    private struct TabReconciliationState {
+        let token: UInt64
+        let task: Task<Void, Never>
+        var hasPendingPass: Bool
+    }
+
     private var rootGeneration: UInt64 = 0
     private var refreshGeneration: UInt64 = 0
     private var childLoadToken: UInt64 = 0
+    private var tabReconciliationGeneration: UInt64 = 0
+    private var tabReconciliationStates: [UUID: TabReconciliationState] = [:]
     private var activeTreeRefreshTask: Task<Void, Never>?
     private var activeTreeRefreshIsAllRoots = false
     private var pendingDirectoryChanges: DirectoryChanges?
@@ -404,6 +412,7 @@ final class WorkspaceModel: ObservableObject {
         restoresPersistedRootsAtLaunch: Bool = true,
         recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
         documentIODelay: Duration? = nil,
+        documentFingerprintObserver: (@Sendable (URL) -> Void)? = nil,
         directoryScannerDelay: Duration? = nil,
         directoryScanDelay: Duration? = nil,
         directoryScanObserver: (@Sendable (Bool) -> Void)? = nil,
@@ -423,7 +432,10 @@ final class WorkspaceModel: ObservableObject {
         self.windowID = windowID
         self.restoresPersistedRootsAtLaunch = restoresPersistedRootsAtLaunch
         self.recentFoldersStore = recentFoldersStore
-        self.documentIO = DocumentIOActor(testDelay: documentIODelay)
+        self.documentIO = DocumentIOActor(
+            testDelay: documentIODelay,
+            fingerprintObserver: documentFingerprintObserver
+        )
         self.directoryScanner = DirectoryScannerActor(
             testDelay: directoryScannerDelay ?? directoryScanDelay,
             scanObserver: directoryScanObserver,
@@ -454,6 +466,7 @@ final class WorkspaceModel: ObservableObject {
     func cleanupForWindowClose() {
         cancelPendingLoad()
         cancelTreeTasks()
+        cancelAllTabReconciliations()
         clearPendingTrashUndo()
         gitHistoryTask?.cancel()
         gitHistoryTask = nil
@@ -634,6 +647,7 @@ final class WorkspaceModel: ObservableObject {
         let previousRootURL = activeRootURL(for: treeSelectionURL)
         rootGeneration &+= 1
         cancelTreeTasks()
+        cancelAllTabReconciliations()
         roots = newRoots
         let rootURLs = newRoots.map(\.url)
         recentFoldersStore.saveRootFolderPaths(rootURLs.map(\.path))
@@ -868,7 +882,7 @@ final class WorkspaceModel: ObservableObject {
             cancelPendingLoad()
             if let existing = tab(for: standardizedURL) {
                 if existing.content != content {
-                    existing.reset(to: content)
+                    resetTab(existing, to: content)
                 }
                 activateTab(existing.id, in: focusedPane)
                 treeSelectionURL = content.url
@@ -882,7 +896,7 @@ final class WorkspaceModel: ObservableObject {
             cancelPendingLoad()
             if let existing = tab(for: standardizedURL) {
                 if existing.content != content {
-                    existing.reset(to: content)
+                    resetTab(existing, to: content)
                 }
                 activateTab(existing.id, in: focusedPane)
                 reloadPreview(for: existing)
@@ -931,6 +945,7 @@ final class WorkspaceModel: ObservableObject {
                 return false
             }
             if let existing = tab(for: standardizedURL) {
+                cancelTabReconciliation(for: existing.id)
                 existing.applyLoadedDocument(
                     url: standardizedURL,
                     text: loaded.text,
@@ -959,7 +974,7 @@ final class WorkspaceModel: ObservableObject {
                 reason: error.localizedDescription
             )
             if let existing = tab(for: standardizedURL) {
-                existing.reset(to: unsupported)
+                resetTab(existing, to: unsupported)
                 activateTab(existing.id, in: focusedPane)
             } else {
                 let newTab = makeTab(content: unsupported)
@@ -975,7 +990,7 @@ final class WorkspaceModel: ObservableObject {
         cancelPendingLoad()
         let unsupported = WorkspaceContent.unsupportedFile(url, reason: error.localizedDescription)
         if let existing = tab(for: url) {
-            existing.reset(to: unsupported)
+            resetTab(existing, to: unsupported)
             activateTab(existing.id, in: focusedPane)
         } else {
             let newTab = makeTab(content: unsupported)
@@ -1179,6 +1194,7 @@ final class WorkspaceModel: ObservableObject {
 
     private func closeAllTabsWithoutConfirmation() {
         cancelPendingLoad()
+        cancelAllTabReconciliations()
         for tab in tabs {
             tab.cancelAutomaticSave()
         }
@@ -1196,6 +1212,7 @@ final class WorkspaceModel: ObservableObject {
             previousTabs.firstIndex(where: { $0.id == id })
         }
         for tab in tabs where ids.contains(tab.id) {
+            cancelTabReconciliation(for: tab.id)
             tab.cancelAutomaticSave()
         }
         tabs.removeAll { ids.contains($0.id) }
@@ -1802,6 +1819,7 @@ final class WorkspaceModel: ObservableObject {
             guard let remappedContentURL = Self.remappedURL(tab.url, from: oldURL, to: newURL) else {
                 continue
             }
+            cancelTabReconciliation(for: tab.id)
             let existingContent = tab.content
             let updatedContent = WorkspaceContent(fileURL: remappedContentURL)
             switch (existingContent, updatedContent) {
@@ -1821,7 +1839,7 @@ final class WorkspaceModel: ObservableObject {
                     tab.automaticSaveError = nil
                     scheduleAutomaticSave(for: tab)
                 } else {
-                    tab.reset(to: updatedContent)
+                    resetTab(tab, to: updatedContent)
                 }
             case (.image, .image), (.image, .readOnlyPreview), (.image, .unsupportedFile),
                  (.readOnlyPreview, .image), (.readOnlyPreview, .readOnlyPreview), (.readOnlyPreview, .unsupportedFile),
@@ -1883,7 +1901,7 @@ final class WorkspaceModel: ObservableObject {
             _ = try await loadDocumentIntoTab(targetTab, at: url)
         } catch {
             if presentsError {
-                targetTab.reset(to: .unsupportedFile(url, reason: error.localizedDescription))
+                resetTab(targetTab, to: .unsupportedFile(url, reason: error.localizedDescription))
                 syncActiveTabProjection()
             } else {
                 removeTabsWithoutConfirmation(ids: [tabID])
@@ -2315,26 +2333,100 @@ final class WorkspaceModel: ObservableObject {
 
     func handleFileSystemChange(_ changes: DirectoryChanges, watchedURLs: [URL]) {
         let openTabsSnapshot = tabs
-        for tab in openTabsSnapshot {
-            if let documentURL = tab.documentURL {
-                Task { [weak self, weak tab] in
-                    guard let self, let tab else { return }
-                    await self.reconcileExternalDocumentChange(for: tab, at: documentURL)
-                }
-            } else if let previewURL = tab.previewURL {
-                Task { [weak self, weak tab] in
-                    guard let self, let tab else { return }
-                    await self.reconcileExternalPreviewChange(for: tab, at: previewURL)
+        if !openTabsSnapshot.isEmpty {
+            let matcher = changes.makeFileMatcher()
+            for tab in openTabsSnapshot {
+                if let documentURL = tab.documentURL, matcher.matches(fileURL: documentURL) {
+                    scheduleExternalReconciliation(for: tab)
+                } else if let previewURL = tab.previewURL, matcher.matches(fileURL: previewURL) {
+                    scheduleExternalReconciliation(for: tab)
                 }
             }
         }
         enqueueFileSystemRefresh(changes, watchedURLs: watchedURLs)
     }
 
+    private func scheduleExternalReconciliation(for tab: WorkspaceTab) {
+        let tabID = tab.id
+        if var state = tabReconciliationStates[tabID] {
+            state.hasPendingPass = true
+            tabReconciliationStates[tabID] = state
+            return
+        }
+
+        tabReconciliationGeneration &+= 1
+        let token = tabReconciliationGeneration
+        let task = Task { @MainActor [weak self, weak tab] in
+            defer {
+                if let self, self.tabReconciliationStates[tabID]?.token == token {
+                    self.tabReconciliationStates[tabID] = nil
+                }
+            }
+            while true {
+                guard !Task.isCancelled,
+                      let self,
+                      let tab,
+                      self.tabReconciliationStates[tabID]?.token == token,
+                      self.tabs.contains(where: { $0.id == tabID }) else {
+                    return
+                }
+                if let documentURL = tab.documentURL {
+                    await self.reconcileExternalDocumentChange(for: tab, at: documentURL)
+                } else if let previewURL = tab.previewURL {
+                    await self.reconcileExternalPreviewChange(for: tab, at: previewURL)
+                } else {
+                    return
+                }
+                guard !Task.isCancelled,
+                      self.tabReconciliationStates[tabID]?.token == token,
+                      self.tabs.contains(where: { $0.id == tabID }) else {
+                    return
+                }
+                guard var state = self.tabReconciliationStates[tabID], state.hasPendingPass else {
+                    return
+                }
+                state.hasPendingPass = false
+                self.tabReconciliationStates[tabID] = state
+            }
+        }
+        tabReconciliationStates[tabID] = TabReconciliationState(
+            token: token,
+            task: task,
+            hasPendingPass: false
+        )
+    }
+
+    private func resetTab(_ tab: WorkspaceTab, to content: WorkspaceContent) {
+        cancelTabReconciliation(for: tab.id)
+        tab.reset(to: content)
+    }
+
+    private func cancelTabReconciliation(for tabID: UUID) {
+        guard let state = tabReconciliationStates.removeValue(forKey: tabID) else { return }
+        state.task.cancel()
+    }
+
+    private func cancelAllTabReconciliations() {
+        let states = tabReconciliationStates.values
+        tabReconciliationStates.removeAll()
+        for state in states {
+            state.task.cancel()
+        }
+    }
+
+    func waitForTabReconciliationIdle() async {
+        while !tabReconciliationStates.isEmpty {
+            let tasks = tabReconciliationStates.values.map(\.task)
+            for task in tasks {
+                await task.value
+            }
+        }
+    }
+
     private func reconcileExternalPreviewChange(for tab: WorkspaceTab, at url: URL) async {
-        guard tab.previewURL == url else { return }
+        guard !Task.isCancelled, tab.previewURL == url else { return }
         let currentFingerprint = try? await documentIO.fingerprint(at: url)
-        guard tab.previewURL == url else { return }
+        guard !Task.isCancelled, tab.previewURL == url else { return }
         if currentFingerprint != tab.previewFingerprint {
             tab.previewFingerprint = currentFingerprint
             tab.previewRevision += 1
@@ -2352,10 +2444,10 @@ final class WorkspaceModel: ObservableObject {
         if let activeWrite = tab.inFlightWriteTask {
             await activeWrite.value
         }
-        guard tab.documentURL == url else { return }
+        guard !Task.isCancelled, tab.documentURL == url else { return }
         do {
             let currentFingerprint = try await documentIO.fingerprint(at: url)
-            guard tab.documentURL == url else { return }
+            guard !Task.isCancelled, tab.documentURL == url else { return }
             guard currentFingerprint != tab.fingerprint else { return }
             if tab.isDirty {
                 tab.hasExternalConflict = true
@@ -2365,12 +2457,13 @@ final class WorkspaceModel: ObservableObject {
             } else {
                 _ = try await loadDocumentIntoTab(tab, at: url, requiresCleanMatchingDocument: true)
             }
+        } catch is CancellationError {
+            return
         } catch {
-            if tab.documentURL == url {
-                tab.hasExternalConflict = true
-                if tab.id == activeTab?.id {
-                    syncActiveTabProjection()
-                }
+            guard !Task.isCancelled, tab.documentURL == url else { return }
+            tab.hasExternalConflict = true
+            if tab.id == activeTab?.id {
+                syncActiveTabProjection()
             }
         }
     }
@@ -2540,13 +2633,19 @@ private enum ConditionalWriteResult: Sendable {
 
 private actor DocumentIOActor {
     private let testDelay: Duration?
+    private let fingerprintObserver: (@Sendable (URL) -> Void)?
 
-    init(testDelay: Duration? = nil) {
+    init(
+        testDelay: Duration? = nil,
+        fingerprintObserver: (@Sendable (URL) -> Void)? = nil
+    ) {
         self.testDelay = testDelay
+        self.fingerprintObserver = fingerprintObserver
     }
 
     func fingerprint(at url: URL) throws -> FileFingerprint {
-        try FileFingerprint(url: url)
+        fingerprintObserver?(url)
+        return try FileFingerprint(url: url)
     }
 
     func load(at url: URL, maximumBytes: Int = DocumentIO.maximumDocumentBytes) async throws -> DocumentLoadResult {
