@@ -258,6 +258,227 @@ final class FSEventsTreeRefreshTests: XCTestCase {
         XCTAssertLessThan(allRootsBlock.maxRunLoopStall, .milliseconds(16))
     }
 
+    func testDirectoryChangesChildrenMatchesSiblingsAndSkipsUnrelatedAndNestedSubdirectories() throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirA = root.appendingPathComponent("DirA", isDirectory: true)
+        let dirAPrefix = root.appendingPathComponent("DirAExtra", isDirectory: true)
+        let dirB = root.appendingPathComponent("DirB", isDirectory: true)
+        let nested = dirA.appendingPathComponent("Nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirAPrefix, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: false)
+
+        let fileA1 = dirA.appendingPathComponent("a1.md")
+        let fileA2 = dirA.appendingPathComponent("a2.md")
+        let filePrefix = dirAPrefix.appendingPathComponent("prefix.md")
+        let fileB = dirB.appendingPathComponent("b.md")
+        let fileNested = nested.appendingPathComponent("deep.md")
+        for url in [fileA1, fileA2, filePrefix, fileB, fileNested] {
+            try Data("x".utf8).write(to: url)
+        }
+
+        let canonicalDirA = dirA.resolvingSymlinksInPath()
+        let changes = DirectoryChanges.directories([canonicalDirA.path: .children])
+
+        XCTAssertTrue(changes.matches(fileURL: fileA1))
+        XCTAssertTrue(changes.matches(fileURL: fileA2))
+        XCTAssertFalse(changes.matches(fileURL: fileB))
+        XCTAssertFalse(changes.matches(fileURL: filePrefix))
+        XCTAssertFalse(changes.matches(fileURL: fileNested))
+        XCTAssertFalse(DirectoryChanges.directories([:]).matches(fileURL: fileA1))
+    }
+
+    func testDirectoryChangesSubtreeAndAllRootsMatchNestedSubdirectoriesSymlinksAndMultipleRoots() throws {
+        let rootA = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        let rootB = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: rootA)
+            try? FileManager.default.removeItem(at: rootB)
+        }
+
+        let nested = rootA
+            .appendingPathComponent("Alpha", isDirectory: true)
+            .appendingPathComponent("Beta", isDirectory: true)
+        let siblingPrefix = rootA.appendingPathComponent("AlphaExtra", isDirectory: true)
+        let otherRootNested = rootB.appendingPathComponent("Sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: siblingPrefix, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: otherRootNested, withIntermediateDirectories: true)
+
+        let alphaDir = rootA.appendingPathComponent("Alpha", isDirectory: true)
+        let symlinkedAlpha = rootA.appendingPathComponent("AlphaLink", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkedAlpha, withDestinationURL: alphaDir)
+
+        let deepFile = nested.appendingPathComponent("deep.md")
+        let symlinkedDeepFile = symlinkedAlpha
+            .appendingPathComponent("Beta", isDirectory: true)
+            .appendingPathComponent("deep.md")
+        let siblingPrefixFile = siblingPrefix.appendingPathComponent("other.md")
+        let otherRootFile = otherRootNested.appendingPathComponent("second.md")
+        for url in [deepFile, siblingPrefixFile, otherRootFile] {
+            try Data("x".utf8).write(to: url)
+        }
+
+        let subtreeChanges = DirectoryChanges.directories([alphaDir.resolvingSymlinksInPath().path: .subtree])
+        XCTAssertTrue(subtreeChanges.matches(fileURL: deepFile))
+        XCTAssertTrue(subtreeChanges.matches(fileURL: symlinkedDeepFile))
+        XCTAssertFalse(subtreeChanges.matches(fileURL: siblingPrefixFile))
+        XCTAssertFalse(subtreeChanges.matches(fileURL: otherRootFile))
+
+        let allRootsChanges = DirectoryChanges.allRoots
+        XCTAssertTrue(allRootsChanges.matches(fileURL: deepFile))
+        XCTAssertTrue(allRootsChanges.matches(fileURL: symlinkedDeepFile))
+        XCTAssertTrue(allRootsChanges.matches(fileURL: otherRootFile))
+    }
+
+    func testOverlappingFSEventsBatchesCoalescePerTabReconciliationToOneActiveAndOnePendingPass() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("notes.md")
+        try "initial".write(to: file, atomically: true, encoding: .utf8)
+
+        let recorder = FingerprintRecorder()
+        let model = makeModel(
+            documentIODelay: .milliseconds(80),
+            documentFingerprintObserver: { url in
+                recorder.record(url)
+            }
+        )
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        let openedDoc = await model.openDocument(at: file)
+        XCTAssertTrue(openedDoc)
+
+        try "version 1".write(to: file, atomically: false, encoding: .utf8)
+        model.handleFileSystemChange(.directories([root.path: .children]), watchedURLs: [root])
+
+        try await Task.sleep(for: .milliseconds(15))
+        for version in 2...6 {
+            try "version \(version)".write(to: file, atomically: false, encoding: .utf8)
+            model.handleFileSystemChange(.directories([root.path: .children]), watchedURLs: [root])
+        }
+
+        await model.waitForTabReconciliationIdle()
+        await model.waitForTreeRefreshIdle()
+
+        let fingerprintCalls = recorder.snapshot().filter { $0 == file.standardizedFileURL }.count
+        XCTAssertGreaterThanOrEqual(fingerprintCalls, 1)
+        XCTAssertLessThanOrEqual(fingerprintCalls, 2)
+        XCTAssertEqual(model.text, "version 6")
+    }
+
+    func testClosingTabAndReplacingRootsCancelsInFlightAndPendingTabReconciliation() async throws {
+        let rootA = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        let rootB = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer {
+            try? FileManager.default.removeItem(at: rootA)
+            try? FileManager.default.removeItem(at: rootB)
+        }
+        let fileA = rootA.appendingPathComponent("a.md")
+        let fileB = rootA.appendingPathComponent("b.md")
+        try "initial a".write(to: fileA, atomically: true, encoding: .utf8)
+        try "initial b".write(to: fileB, atomically: true, encoding: .utf8)
+
+        let recorder = FingerprintRecorder()
+        let model = makeModel(
+            documentIODelay: .milliseconds(100),
+            documentFingerprintObserver: { url in
+                recorder.record(url)
+            }
+        )
+        let openedA = await model.openRootFolder(rootA, presentsError: false)
+        XCTAssertTrue(openedA)
+        let openedDocA = await model.openDocument(at: fileA)
+        let openedDocB = await model.openDocument(at: fileB)
+        XCTAssertTrue(openedDocA)
+        XCTAssertTrue(openedDocB)
+
+        let tabAID = try XCTUnwrap(model.tab(for: fileA)?.id)
+
+        try "updated a 1".write(to: fileA, atomically: false, encoding: .utf8)
+        try "updated b 1".write(to: fileB, atomically: false, encoding: .utf8)
+        model.handleFileSystemChange(.directories([rootA.path: .children]), watchedURLs: [rootA])
+        try await Task.sleep(for: .milliseconds(15))
+        try "updated a 2".write(to: fileA, atomically: false, encoding: .utf8)
+        try "updated b 2".write(to: fileB, atomically: false, encoding: .utf8)
+        model.handleFileSystemChange(.directories([rootA.path: .children]), watchedURLs: [rootA])
+
+        let closedA = await model.closeTab(id: tabAID)
+        XCTAssertTrue(closedA)
+        let switchedToRootB = await model.openRootFolder(rootB, presentsError: false)
+        XCTAssertTrue(switchedToRootB)
+
+        await model.waitForTabReconciliationIdle()
+        await model.waitForTreeRefreshIdle()
+
+        let callsForA = recorder.snapshot().filter { $0 == fileA.standardizedFileURL }.count
+        let callsForB = recorder.snapshot().filter { $0 == fileB.standardizedFileURL }.count
+        XCTAssertLessThanOrEqual(callsForA, 1)
+        XCTAssertLessThanOrEqual(callsForB, 1)
+    }
+
+    func testUnrelatedDirectoryBurstSkipsFingerprintsAndPreservesInteractiveOpenLatency() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let docsDir = root.appendingPathComponent("Docs", isDirectory: true)
+        let unrelatedDir = root.appendingPathComponent("BuildOutput", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: unrelatedDir, withIntermediateDirectories: false)
+
+        var openFiles: [URL] = []
+        openFiles.reserveCapacity(20)
+        for index in 0..<20 {
+            let fileURL = docsDir.appendingPathComponent(String(format: "doc_%02d.md", index))
+            try "document \(index)".write(to: fileURL, atomically: true, encoding: .utf8)
+            openFiles.append(fileURL)
+        }
+        let idleOpenFile = docsDir.appendingPathComponent("interactive_idle.md")
+        let burstOpenFile = docsDir.appendingPathComponent("interactive_burst.md")
+        try "idle target".write(to: idleOpenFile, atomically: true, encoding: .utf8)
+        try "burst target".write(to: burstOpenFile, atomically: true, encoding: .utf8)
+
+        let recorder = FingerprintRecorder()
+        let model = makeModel(
+            documentIODelay: .milliseconds(30),
+            documentFingerprintObserver: { url in
+                recorder.record(url)
+            }
+        )
+        let openedRoot = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(openedRoot)
+        for fileURL in openFiles {
+            let opened = await model.openDocument(at: fileURL)
+            XCTAssertTrue(opened)
+        }
+
+        let clock = ContinuousClock()
+        let idleStart = clock.now
+        let openedIdle = await model.openDocument(at: idleOpenFile)
+        let idleOpenDuration = idleStart.duration(to: clock.now)
+        XCTAssertTrue(openedIdle)
+
+        for batch in 0..<25 {
+            let artifact = unrelatedDir.appendingPathComponent("artifact_\(batch).tmp")
+            try Data("batch \(batch)".utf8).write(to: artifact)
+            model.handleFileSystemChange(.directories([unrelatedDir.path: .children]), watchedURLs: [root])
+        }
+
+        let burstStart = clock.now
+        let openedDuringBurst = await model.openDocument(at: burstOpenFile)
+        let burstOpenDuration = burstStart.duration(to: clock.now)
+        XCTAssertTrue(openedDuringBurst)
+
+        await model.waitForTabReconciliationIdle()
+        await model.waitForTreeRefreshIdle()
+
+        XCTAssertEqual(recorder.snapshot().count, 0)
+        XCTAssertEqual(model.text, "burst target")
+        XCTAssertLessThan(burstOpenDuration, idleOpenDuration + .milliseconds(150))
+    }
+
     private func measureMainActorBlockingDuration(
         for model: WorkspaceModel,
         trigger: () -> Void
@@ -295,6 +516,8 @@ final class FSEventsTreeRefreshTests: XCTestCase {
     }
 
     private func makeModel(
+        documentIODelay: Duration? = nil,
+        documentFingerprintObserver: (@Sendable (URL) -> Void)? = nil,
         directoryScanDelay: Duration? = nil,
         directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
             try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
@@ -307,9 +530,28 @@ final class FSEventsTreeRefreshTests: XCTestCase {
         }
         return WorkspaceModel(
             recentFoldersStore: RecentFoldersStore(userDefaults: defaults),
+            documentIODelay: documentIODelay,
+            documentFingerprintObserver: documentFingerprintObserver,
             directoryScanDelay: directoryScanDelay,
             directoryEntryReader: directoryEntryReader
         )
+    }
+}
+
+private final class FingerprintRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = []
+
+    func record(_ url: URL) {
+        lock.lock()
+        urls.append(url.standardizedFileURL)
+        lock.unlock()
+    }
+
+    func snapshot() -> [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return urls
     }
 }
 

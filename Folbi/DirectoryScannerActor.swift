@@ -76,6 +76,91 @@ enum DirectoryChanges: Equatable, Sendable {
         self = .directories(directories)
     }
 
+    struct FileMatcher: Sendable {
+        private struct Entry: Sendable {
+            let components: [String]
+            let scope: Scope
+        }
+
+        private let isAllRoots: Bool
+        private let entries: [Entry]
+
+        fileprivate init(changes: DirectoryChanges) {
+            switch changes {
+            case .allRoots:
+                isAllRoots = true
+                entries = []
+            case .directories(let directories):
+                isAllRoots = false
+                entries = directories.map { path, scope in
+                    let components = URL(fileURLWithPath: path, isDirectory: true)
+                        .standardizedFileURL
+                        .resolvingSymlinksInPath()
+                        .pathComponents
+                    return Entry(components: components, scope: scope)
+                }
+            }
+        }
+
+        func matches(fileURL: URL) -> Bool {
+            if isAllRoots {
+                return true
+            }
+            guard !entries.isEmpty else {
+                return false
+            }
+            let standardized = fileURL.standardizedFileURL
+            let parentComponents = standardized
+                .deletingLastPathComponent()
+                .resolvingSymlinksInPath()
+                .pathComponents
+            if matches(parentComponents: parentComponents) {
+                return true
+            }
+            let resolvedParentComponents = standardized
+                .resolvingSymlinksInPath()
+                .deletingLastPathComponent()
+                .pathComponents
+            if resolvedParentComponents != parentComponents,
+               matches(parentComponents: resolvedParentComponents) {
+                return true
+            }
+            let rawParentComponents = standardized
+                .deletingLastPathComponent()
+                .pathComponents
+            if rawParentComponents != parentComponents,
+               rawParentComponents != resolvedParentComponents,
+               matches(parentComponents: rawParentComponents) {
+                return true
+            }
+            return false
+        }
+
+        private func matches(parentComponents: [String]) -> Bool {
+            for entry in entries {
+                switch entry.scope {
+                case .children:
+                    if parentComponents == entry.components {
+                        return true
+                    }
+                case .subtree:
+                    if parentComponents.starts(with: entry.components) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+    }
+
+    func makeFileMatcher() -> FileMatcher {
+        FileMatcher(changes: self)
+    }
+
+    func matches(fileURL: URL) -> Bool {
+        makeFileMatcher().matches(fileURL: fileURL)
+    }
+
     mutating func merge(_ other: DirectoryChanges) {
         switch (self, other) {
         case (.allRoots, _), (_, .allRoots):
