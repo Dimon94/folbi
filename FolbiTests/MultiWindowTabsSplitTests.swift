@@ -281,9 +281,12 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         try "# C".write(to: fileC, atomically: true, encoding: .utf8)
 
         let model = WorkspaceModel(restoresPersistedRootsAtLaunch: false)
-        XCTAssertTrue(await model.openFile(at: fileA))
-        XCTAssertTrue(await model.openFile(at: fileB))
-        XCTAssertTrue(await model.openFile(at: fileC))
+        let openedA = await model.openFile(at: fileA)
+        let openedB = await model.openFile(at: fileB)
+        let openedC = await model.openFile(at: fileC)
+        XCTAssertTrue(openedA)
+        XCTAssertTrue(openedB)
+        XCTAssertTrue(openedC)
 
         let tabA = try XCTUnwrap(model.tab(for: fileA))
         let tabB = try XCTUnwrap(model.tab(for: fileB))
