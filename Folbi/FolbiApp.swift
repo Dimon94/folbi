@@ -278,6 +278,18 @@ private struct FolbiCommands: Commands {
                 ActiveSaveAndCloseCommands(model: model)
             }
         }
+
+        CommandGroup(replacing: .printItem) {
+            if let model = activeModel {
+                ActiveQuickOpenCommands(model: model)
+            }
+        }
+
+        CommandGroup(after: .textEditing) {
+            if let model = activeModel {
+                ActiveProjectSearchCommands(model: model)
+            }
+        }
     }
 }
 
@@ -419,6 +431,40 @@ private struct ActiveSaveAndCloseCommands: View {
                 }
             }
             .keyboardShortcut("w", modifiers: .command)
+        }
+    }
+}
+
+private struct ActiveQuickOpenCommands: View {
+    @ObservedObject var model: WorkspaceModel
+
+    var body: some View {
+        Button("快速打开…") {
+            NotificationCenter.default.post(
+                name: .openQuickOpen,
+                object: model.windowID
+            )
+        }
+        .keyboardShortcut("p", modifiers: .command)
+        .disabled(model.roots.isEmpty)
+    }
+}
+
+private struct ActiveProjectSearchCommands: View {
+    @ObservedObject var model: WorkspaceModel
+
+    var body: some View {
+        Group {
+            Divider()
+
+            Button("在文件夹中查找…") {
+                NotificationCenter.default.post(
+                    name: .focusProjectSearch,
+                    object: model.windowID
+                )
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(model.roots.isEmpty)
         }
     }
 }

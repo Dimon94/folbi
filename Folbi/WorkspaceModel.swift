@@ -337,6 +337,10 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var externalDocumentState: ExternalDocumentState = .synced
     @Published private(set) var automaticSaveError: String?
     @Published private(set) var pendingTrashUndo: TrashedItemRecord?
+    @Published private(set) var indexedFiles: [IndexedWorkspaceFile] = []
+    @Published private(set) var isIndexingFiles = false
+    @Published private(set) var recentlyOpenedFileURLs: [URL] = []
+    @Published private(set) var pendingEditorNavigation: EditorNavigationTarget?
     @Published var selectedTheme = EditorThemeName.default
     @UnobservedPublished var text = "" {
         didSet {
@@ -450,11 +454,16 @@ final class WorkspaceModel: ObservableObject {
     private var activeTreeRefreshTask: Task<Void, Never>?
     private var activeTreeRefreshIsAllRoots = false
     private var pendingDirectoryChanges: DirectoryChanges?
+    private var fileIndexGeneration: UInt64 = 0
+    private var activeFileIndexTask: Task<Void, Never>?
+    private var activeFileIndexIsAllRoots = false
+    private var pendingFileIndexChanges: DirectoryChanges?
     private var loadingNodeTasks: [ObjectIdentifier: (token: UInt64, task: Task<Void, Never>)] = [:]
     private var recentFoldersObserver: AnyCancellable?
     private let recentFoldersStore: RecentFoldersStore
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
+    private let fileIndex: WorkspaceFileIndexActor
     private let gitRepositoryReader: GitRepositoryReader
     private let trashItemHandler: (URL) throws -> URL?
     private let trashUndoDuration: Duration
@@ -476,6 +485,8 @@ final class WorkspaceModel: ObservableObject {
         directoryEntryReader: @escaping @Sendable (URL) throws -> [DirectoryEntrySnapshot] = {
             try FileNode.readEntrySnapshots(of: $0, fileManager: .default)
         },
+        fileIndexDelay: Duration? = nil,
+        fileIndexObserver: (@Sendable (Bool) -> Void)? = nil,
         gitRepositoryReader: GitRepositoryReader = GitRepositoryReader(),
         trashItemHandler: @escaping (URL) throws -> URL? = { url in
             try WorkspaceModel.moveItemToTrash(at: url)
@@ -497,6 +508,10 @@ final class WorkspaceModel: ObservableObject {
             testDelay: directoryScannerDelay ?? directoryScanDelay,
             scanObserver: directoryScanObserver,
             readEntries: directoryEntryReader
+        )
+        self.fileIndex = WorkspaceFileIndexActor(
+            testDelay: fileIndexDelay,
+            scanObserver: fileIndexObserver
         )
         self.gitRepositoryReader = gitRepositoryReader
         self.trashItemHandler = trashItemHandler
@@ -716,6 +731,7 @@ final class WorkspaceModel: ObservableObject {
             guard let self, self.rootGeneration == generation else { return }
             self.handleFileSystemChange(changes, watchedURLs: watchedURLs)
         }
+        rebuildFileIndex(for: rootURLs)
     }
 
     func treeUpdateKind(since lastRevision: Int) -> TreeUpdate.Kind? {
@@ -841,6 +857,7 @@ final class WorkspaceModel: ObservableObject {
         activeTreeRefreshTask = nil
         activeTreeRefreshIsAllRoots = false
         pendingDirectoryChanges = nil
+        cancelFileIndexTasks()
         for entry in loadingNodeTasks.values {
             entry.task.cancel()
         }
@@ -923,6 +940,42 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
+    func openFile(
+        at url: URL,
+        targetLine: Int,
+        targetColumn: Int = 1,
+        targetLength: Int = 0,
+        presentsError: Bool = true
+    ) async -> Bool {
+        let opened = await openFile(at: url, presentsError: presentsError)
+        guard opened, documentURL == url.standardizedFileURL else {
+            return opened
+        }
+        pendingEditorNavigation = EditorNavigationTarget(
+            fileURL: url,
+            line: targetLine,
+            column: targetColumn,
+            length: targetLength
+        )
+        return true
+    }
+
+    func consumePendingEditorNavigation(id: UUID) {
+        if pendingEditorNavigation?.id == id {
+            pendingEditorNavigation = nil
+        }
+    }
+
+    private func recordRecentlyOpenedFile(_ url: URL) {
+        let standardized = url.standardizedFileURL
+        recentlyOpenedFileURLs.removeAll { $0 == standardized }
+        recentlyOpenedFileURLs.insert(standardized, at: 0)
+        if recentlyOpenedFileURLs.count > 50 {
+            recentlyOpenedFileURLs.removeLast(recentlyOpenedFileURLs.count - 50)
+        }
+    }
+
+    @discardableResult
     func openFile(at url: URL, presentsError: Bool = true) async -> Bool {
         let standardizedURL = url.standardizedFileURL
         do {
@@ -934,7 +987,11 @@ final class WorkspaceModel: ObservableObject {
         let content = WorkspaceContent(fileURL: standardizedURL)
         switch content {
         case .document(let url):
-            return await openValidatedDocument(at: url, presentsError: presentsError)
+            let opened = await openValidatedDocument(at: url, presentsError: presentsError)
+            if opened {
+                recordRecentlyOpenedFile(url)
+            }
+            return opened
         case .image, .unsupportedFile:
             cancelPendingLoad()
             if let existing = tab(for: standardizedURL) {
@@ -943,11 +1000,13 @@ final class WorkspaceModel: ObservableObject {
                 }
                 activateTab(existing.id, in: focusedPane)
                 treeSelectionURL = content.url
+                recordRecentlyOpenedFile(content.url)
                 return true
             }
             let newTab = makeTab(content: content)
             appendAndActivateTab(newTab)
             treeSelectionURL = content.url
+            recordRecentlyOpenedFile(content.url)
             return true
         case .readOnlyPreview(let previewURL, _):
             cancelPendingLoad()
@@ -958,6 +1017,7 @@ final class WorkspaceModel: ObservableObject {
                 activateTab(existing.id, in: focusedPane)
                 reloadPreview(for: existing)
                 treeSelectionURL = content.url
+                recordRecentlyOpenedFile(content.url)
                 return true
             }
             let newTab = makeTab(content: content)
@@ -965,6 +1025,7 @@ final class WorkspaceModel: ObservableObject {
             newTab.previewRevision += 1
             appendAndActivateTab(newTab)
             treeSelectionURL = content.url
+            recordRecentlyOpenedFile(content.url)
             return true
         }
     }
@@ -2484,6 +2545,129 @@ final class WorkspaceModel: ObservableObject {
             }
         }
         enqueueFileSystemRefresh(changes, watchedURLs: watchedURLs)
+        enqueueFileIndexUpdate(changes, watchedURLs: watchedURLs)
+    }
+
+    func waitForFileIndexIdle() async {
+        while let task = activeFileIndexTask {
+            await task.value
+        }
+    }
+
+    private func cancelFileIndexTasks() {
+        fileIndexGeneration &+= 1
+        activeFileIndexTask?.cancel()
+        activeFileIndexTask = nil
+        activeFileIndexIsAllRoots = false
+        pendingFileIndexChanges = nil
+        isIndexingFiles = false
+    }
+
+    private func rebuildFileIndex(for rootURLs: [URL]) {
+        cancelFileIndexTasks()
+        indexedFiles = []
+        guard !rootURLs.isEmpty else {
+            recentlyOpenedFileURLs = []
+            return
+        }
+        let activeRootComponents = rootURLs.map { $0.resolvingSymlinksInPath().pathComponents }
+        recentlyOpenedFileURLs.removeAll { url in
+            let components = url.resolvingSymlinksInPath().pathComponents
+            return !activeRootComponents.contains { components.starts(with: $0) }
+        }
+
+        let generation = rootGeneration
+        fileIndexGeneration &+= 1
+        let currentIndexGeneration = fileIndexGeneration
+        activeFileIndexIsAllRoots = true
+        isIndexingFiles = true
+        let indexActor = fileIndex
+
+        activeFileIndexTask = Task { @MainActor [weak self] in
+            let files = try? await indexActor.rebuild(roots: rootURLs)
+            guard let self,
+                  !Task.isCancelled,
+                  self.rootGeneration == generation,
+                  self.fileIndexGeneration == currentIndexGeneration else {
+                return
+            }
+            if let files {
+                self.indexedFiles = files
+            }
+            let pending = self.pendingFileIndexChanges
+            self.pendingFileIndexChanges = nil
+            self.activeFileIndexTask = nil
+            self.activeFileIndexIsAllRoots = false
+            if let pending {
+                self.startFileIndexUpdate(pending, watchedURLs: rootURLs.map { $0.resolvingSymlinksInPath() })
+            } else {
+                self.isIndexingFiles = false
+            }
+        }
+    }
+
+    private func enqueueFileIndexUpdate(_ changes: DirectoryChanges, watchedURLs: [URL]) {
+        guard !roots.isEmpty else { return }
+        if activeFileIndexTask != nil {
+            if changes.isAllRoots && !activeFileIndexIsAllRoots {
+                fileIndexGeneration &+= 1
+                activeFileIndexTask?.cancel()
+                activeFileIndexTask = nil
+                activeFileIndexIsAllRoots = false
+                pendingFileIndexChanges = nil
+            } else {
+                if pendingFileIndexChanges != nil {
+                    pendingFileIndexChanges?.merge(changes)
+                } else {
+                    pendingFileIndexChanges = changes
+                }
+                return
+            }
+        }
+
+        startFileIndexUpdate(changes, watchedURLs: watchedURLs)
+    }
+
+    private func startFileIndexUpdate(_ initialChanges: DirectoryChanges, watchedURLs: [URL]) {
+        let generation = rootGeneration
+        fileIndexGeneration &+= 1
+        let currentIndexGeneration = fileIndexGeneration
+        activeFileIndexIsAllRoots = initialChanges.isAllRoots
+        isIndexingFiles = true
+        let indexActor = fileIndex
+
+        activeFileIndexTask = Task { @MainActor [weak self] in
+            var nextChanges: DirectoryChanges? = initialChanges
+            while let changesToApply = nextChanges {
+                guard !Task.isCancelled,
+                      let self,
+                      self.rootGeneration == generation,
+                      self.fileIndexGeneration == currentIndexGeneration else {
+                    return
+                }
+                self.activeFileIndexIsAllRoots = changesToApply.isAllRoots
+                let currentRoots = self.roots.map(\.url)
+                let updatedFiles = try? await indexActor.applyChanges(
+                    changesToApply,
+                    roots: currentRoots,
+                    watchedRootURLs: watchedURLs
+                )
+                guard !Task.isCancelled,
+                      self.rootGeneration == generation,
+                      self.fileIndexGeneration == currentIndexGeneration else {
+                    return
+                }
+                if let updatedFiles {
+                    self.indexedFiles = updatedFiles
+                }
+                nextChanges = self.pendingFileIndexChanges
+                self.pendingFileIndexChanges = nil
+            }
+            guard let self, self.fileIndexGeneration == currentIndexGeneration else { return }
+            self.activeFileIndexTask = nil
+            self.activeFileIndexIsAllRoots = false
+            self.isIndexingFiles = false
+        }
     }
 
     private func scheduleExternalReconciliation(for tab: WorkspaceTab) {
