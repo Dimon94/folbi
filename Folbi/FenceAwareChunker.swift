@@ -13,12 +13,16 @@ enum FenceAwareChunker {
     /// 默认 8 KiB（容量默认值，L5）：#8 实测 release 构建下 8 KiB 混合块单次构建约 250 ms，
     /// 分块懒渲染首帧与文档大小解耦；调整前需重测进入预览首帧与滚动顿挫。
     static func split(_ source: String, targetBytes: Int = 8 * 1024) -> [String] {
+        guard !Task.isCancelled else { return [] }
         var chunks: [String] = []
         var current = ""
         var openFence: (marker: Character, length: Int)?
 
         var lineStart = source.startIndex
         while lineStart < source.endIndex {
+            if Task.isCancelled {
+                return []
+            }
             let newline = source[lineStart...].firstIndex(where: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" })
             let lineEnd = newline ?? source.endIndex
             let pieceEnd = newline.map { source.index(after: $0) } ?? source.endIndex
@@ -46,6 +50,9 @@ enum FenceAwareChunker {
                 current = ""
             }
             lineStart = pieceEnd
+        }
+        if Task.isCancelled {
+            return []
         }
         if !current.isEmpty {
             chunks.append(current)

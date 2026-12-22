@@ -1,4 +1,5 @@
 import CodeEditLanguages
+import Combine
 import Foundation
 import MarkdownUI
 import SwiftUI
@@ -35,12 +36,264 @@ enum MarkdownPreviewability {
 /// 图片（#16）：imageBaseURL = 当前文档 URL，相对路径按文档所在目录解析；
 /// 加载走 PreviewImageProvider——本地限根文件夹边界内（fail closed 占位），
 /// 远程 http(s) 由 MarkdownUI 默认网络加载；相对文件链接不做 app 内跳转（死点击已知）。
-struct MarkdownPreviewView: View {
-    private struct RenderChunk: Identifiable {
-        let id: UUID
-        let text: String
+struct MarkdownRenderChunk: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let text: String
+
+    init(id: UUID = UUID(), text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
+enum MarkdownChunkReconciler {
+    static func reconcile(
+        previous: [MarkdownRenderChunk],
+        nextTexts: [String],
+        idGenerator: () -> UUID = UUID.init
+    ) -> [MarkdownRenderChunk] {
+        guard !nextTexts.isEmpty else { return [] }
+        guard !previous.isEmpty else {
+            return nextTexts.map { MarkdownRenderChunk(id: idGenerator(), text: $0) }
+        }
+
+        let minCount = min(previous.count, nextTexts.count)
+        var prefixCount = 0
+        while prefixCount < minCount && previous[prefixCount].text == nextTexts[prefixCount] {
+            prefixCount += 1
+        }
+
+        let maxSuffixCount = min(previous.count - prefixCount, nextTexts.count - prefixCount)
+        var suffixCount = 0
+        while suffixCount < maxSuffixCount
+            && previous[previous.count - 1 - suffixCount].text == nextTexts[nextTexts.count - 1 - suffixCount]
+        {
+            suffixCount += 1
+        }
+
+        var result: [MarkdownRenderChunk] = []
+        result.reserveCapacity(nextTexts.count)
+
+        if prefixCount > 0 {
+            result.append(contentsOf: previous[0..<prefixCount])
+        }
+
+        let oldInnerEnd = previous.count - suffixCount
+        let newInnerEnd = nextTexts.count - suffixCount
+
+        if prefixCount < newInnerEnd {
+            var reusableIDsByText: [String: [UUID]] = [:]
+            if prefixCount < oldInnerEnd {
+                reusableIDsByText.reserveCapacity(oldInnerEnd - prefixCount)
+                for chunk in previous[prefixCount..<oldInnerEnd] {
+                    reusableIDsByText[chunk.text, default: []].append(chunk.id)
+                }
+            }
+
+            var cursorsByText: [String: Int] = [:]
+            cursorsByText.reserveCapacity(reusableIDsByText.count)
+
+            for text in nextTexts[prefixCount..<newInnerEnd] {
+                if let ids = reusableIDsByText[text] {
+                    let cursor = cursorsByText[text, default: 0]
+                    if cursor < ids.count {
+                        cursorsByText[text] = cursor + 1
+                        result.append(MarkdownRenderChunk(id: ids[cursor], text: text))
+                        continue
+                    }
+                }
+                result.append(MarkdownRenderChunk(id: idGenerator(), text: text))
+            }
+        }
+
+        if suffixCount > 0 {
+            result.append(contentsOf: previous[oldInnerEnd..<previous.count])
+        }
+
+        return result
+    }
+}
+
+@MainActor
+final class LiveMarkdownPreviewController: ObservableObject {
+    static let defaultDebounceDuration: Duration = .milliseconds(180)
+
+    @Published private(set) var renderedText: String
+
+    private var subscribedTabID: UUID?
+    private var subscribedDocumentURL: URL?
+    private var textCancellable: AnyCancellable?
+    private var debounceTask: Task<Void, Never>?
+    private let debounceDuration: Duration
+    private let onDeliver: ((String) -> Void)?
+
+    init(
+        initialText: String = "",
+        debounceDuration: Duration = defaultDebounceDuration,
+        onDeliver: ((String) -> Void)? = nil
+    ) {
+        self.renderedText = initialText
+        self.debounceDuration = debounceDuration
+        self.onDeliver = onDeliver
     }
 
+    func bind(tab: WorkspaceTab, documentURL: URL) {
+        guard subscribedTabID != tab.id || subscribedDocumentURL != documentURL else {
+            return
+        }
+        debounceTask?.cancel()
+        debounceTask = nil
+        textCancellable?.cancel()
+
+        subscribedTabID = tab.id
+        subscribedDocumentURL = documentURL
+
+        let immediateText = tab.text
+        renderedText = immediateText
+        onDeliver?(immediateText)
+
+        textCancellable = tab.$text
+            .dropFirst()
+            .sink { [weak self] updatedText in
+                self?.scheduleDebouncedUpdate(updatedText)
+            }
+    }
+
+    func cancel() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        textCancellable?.cancel()
+        textCancellable = nil
+        subscribedTabID = nil
+        subscribedDocumentURL = nil
+    }
+
+    func waitForPendingDebounce() async {
+        await debounceTask?.value
+    }
+
+    private func scheduleDebouncedUpdate(_ updatedText: String) {
+        debounceTask?.cancel()
+        let delay = debounceDuration
+        debounceTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.renderedText = updatedText
+            self.debounceTask = nil
+            self.onDeliver?(updatedText)
+        }
+    }
+}
+
+@MainActor
+final class MarkdownPreviewRenderer: ObservableObject {
+    @Published private(set) var chunks: [MarkdownRenderChunk]?
+    let imageCache: PreviewImageCache
+
+    private var renderSequence = 0
+    private var renderTask: Task<Void, Never>?
+    private var currentDocumentURL: URL?
+    private var currentRootURL: URL?
+    private let chunker: @Sendable (String) -> [String]
+
+    init(
+        imageCache: PreviewImageCache = PreviewImageCache(),
+        chunker: @escaping @Sendable (String) -> [String] = { FenceAwareChunker.split($0) }
+    ) {
+        self.imageCache = imageCache
+        self.chunker = chunker
+    }
+
+    func updateContext(documentURL: URL, rootURL: URL?) {
+        let hasPreviousContext = currentDocumentURL != nil
+        let contextChanged = hasPreviousContext
+            && (currentDocumentURL != documentURL || currentRootURL != rootURL)
+        currentDocumentURL = documentURL
+        currentRootURL = rootURL
+        if contextChanged {
+            imageCache.removeAll()
+        }
+    }
+
+    func render(text: String) {
+        renderTask?.cancel()
+        renderSequence &+= 1
+        let sequence = renderSequence
+        let chunker = self.chunker
+        renderTask = Task { @MainActor [weak self] in
+            let worker = Task.detached(priority: .userInitiated) {
+                chunker(text)
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, let self, sequence == self.renderSequence else {
+                return
+            }
+            self.chunks = MarkdownChunkReconciler.reconcile(
+                previous: self.chunks ?? [],
+                nextTexts: result
+            )
+            self.renderTask = nil
+        }
+    }
+
+    func cancelAndClearCache() {
+        renderTask?.cancel()
+        renderTask = nil
+        renderSequence &+= 1
+        imageCache.removeAll()
+    }
+
+    func waitForCurrentRender() async {
+        await renderTask?.value
+    }
+}
+
+struct MarkdownChunkRowView: View, Equatable {
+    let text: String
+    let themeTokens: SurfaceTheme.MarkdownTokens
+    let documentURL: URL
+    let rootURL: URL?
+    let allowRemoteImages: Bool
+    let imageCache: PreviewImageCache
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text
+            && lhs.themeTokens == rhs.themeTokens
+            && lhs.documentURL == rhs.documentURL
+            && lhs.rootURL == rhs.rootURL
+            && lhs.allowRemoteImages == rhs.allowRemoteImages
+            && lhs.imageCache === rhs.imageCache
+    }
+
+    var body: some View {
+        Markdown(text, imageBaseURL: documentURL)
+            .markdownTheme(Theme.surface(themeTokens))
+            .markdownImageProvider(
+                PreviewImageProvider(
+                    documentURL: documentURL,
+                    rootURL: rootURL,
+                    allowRemoteImages: allowRemoteImages,
+                    cache: imageCache
+                )
+            )
+            .markdownTextStyle {
+                BackgroundColor(nil)
+            }
+            .textSelection(.enabled)
+            .padding(.horizontal)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct MarkdownPreviewView: View {
     /// 内容源 = 编辑缓冲区文本。
     let text: String
     /// 图片解析基准（#16）：相对路径以其所在目录为基准（GitHub 惯例）。
@@ -49,15 +302,10 @@ struct MarkdownPreviewView: View {
     let rootURL: URL?
 
     @Environment(\.surfaceTheme) private var surfaceTheme
-    @State private var chunks: [RenderChunk]?
-    /// 渲染序号：切分在后台线程，外部修改连发时晚到的旧结果不得覆盖新结果。
-    /// 读写在主线程，经 @State 存储，跨任务捕获比较的是最新值。
-    @State private var renderSequence = 0
+    @StateObject private var renderer = MarkdownPreviewRenderer()
     @State private var allowRemoteImages = false
-    @State private var imageCache = PreviewImageCache()
 
     var body: some View {
-        let markdownTheme = Theme.surface(surfaceTheme.markdown)
         VStack(spacing: 0) {
             HStack {
                 Spacer()
@@ -75,25 +323,18 @@ struct MarkdownPreviewView: View {
                 .overlay(surfaceTheme.divider)
 
             ScrollView {
-                if let chunks {
+                if let chunks = renderer.chunks {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(chunks) { chunk in
-                            Markdown(chunk.text, imageBaseURL: documentURL)
-                                .markdownTheme(markdownTheme)
-                                .markdownImageProvider(
-                                    PreviewImageProvider(
-                                        documentURL: documentURL,
-                                        rootURL: rootURL,
-                                        allowRemoteImages: allowRemoteImages,
-                                        cache: imageCache
-                                    )
-                                )
-                                .markdownTextStyle {
-                                    BackgroundColor(nil)
-                                }
-                                .textSelection(.enabled)
-                                .padding(.horizontal)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            MarkdownChunkRowView(
+                                text: chunk.text,
+                                themeTokens: surfaceTheme.markdown,
+                                documentURL: documentURL,
+                                rootURL: rootURL,
+                                allowRemoteImages: allowRemoteImages,
+                                imageCache: renderer.imageCache
+                            )
+                            .equatable()
                         }
                     }
                     .padding(.vertical)
@@ -101,25 +342,22 @@ struct MarkdownPreviewView: View {
             }
         }
         .background(surfaceTheme.markdown.background)
-        .onAppear(perform: startRender)
-        .onChange(of: text) { _ in startRender() }
-        .onChange(of: documentURL) { _ in allowRemoteImages = false }
-    }
-
-    /// 启动一次渲染流程：全文切分放后台线程，块结果回主线程一次性换上；
-    /// 块的 Markdown 解析在各块视图首次构建时懒执行（Markdown(String) init 内解析）。
-    /// 被取代的旧任务不取消（单次切分 ≤ 约 102 ms、成本低），跑完即被序号守卫丢弃。
-    private func startRender() {
-        imageCache.removeAll()
-        renderSequence += 1
-        let sequence = renderSequence
-        let source = text
-        Task.detached(priority: .userInitiated) {
-            let result = FenceAwareChunker.split(source)
-            await MainActor.run {
-                guard sequence == renderSequence else { return }
-                chunks = result.map { RenderChunk(id: UUID(), text: $0) }
-            }
+        .onAppear {
+            renderer.updateContext(documentURL: documentURL, rootURL: rootURL)
+            renderer.render(text: text)
+        }
+        .onChange(of: text) { newText in
+            renderer.render(text: newText)
+        }
+        .onChange(of: documentURL) { newDocumentURL in
+            allowRemoteImages = false
+            renderer.updateContext(documentURL: newDocumentURL, rootURL: rootURL)
+        }
+        .onChange(of: rootURL) { newRootURL in
+            renderer.updateContext(documentURL: documentURL, rootURL: newRootURL)
+        }
+        .onDisappear {
+            renderer.cancelAndClearCache()
         }
     }
 }
