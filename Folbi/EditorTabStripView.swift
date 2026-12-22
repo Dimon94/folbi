@@ -270,7 +270,7 @@ private struct EditorTabItemView: View {
                         .truncationMode(.middle)
                         .foregroundStyle(titleColor)
 
-                    if tab.hasExternalConflict || tab.automaticSaveError != nil {
+                    if tab.externalDocumentState.hasIssue || tab.automaticSaveError != nil {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 10))
                             .foregroundStyle(.orange)
@@ -468,7 +468,7 @@ private struct EditorTabSwitcherRowView: View {
                         )
                 }
 
-                if tab.hasExternalConflict || tab.automaticSaveError != nil {
+                if tab.externalDocumentState.hasIssue || tab.automaticSaveError != nil {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(.orange)

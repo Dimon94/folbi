@@ -76,7 +76,7 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         var windowBPrompted = 0
         let windowB = WorkspaceModel(
             documentIODelay: .milliseconds(30),
-            abandonDocumentPrompt: { _ in
+            abandonDocumentPrompt: { _, _ in
                 windowBPrompted += 1
                 return .cancel
             }
@@ -101,7 +101,7 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         windowB.text = "local B"
         try "external B".write(to: fileB, atomically: true, encoding: .utf8)
         let conflictExpectation = expectation(description: "window B detects external conflict")
-        let conflictCancellable = windowB.$hasExternalConflict.dropFirst().filter { $0 }.prefix(1).sink { _ in
+        let conflictCancellable = windowB.$externalDocumentState.dropFirst().filter { $0.hasIssue }.prefix(1).sink { _ in
             conflictExpectation.fulfill()
         }
         await fulfillment(of: [conflictExpectation], timeout: 2)
@@ -136,7 +136,7 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         try "# C\n".write(to: fileC, atomically: true, encoding: .utf8)
 
         var promptCount = 0
-        let model = WorkspaceModel(abandonDocumentPrompt: { _ in
+        let model = WorkspaceModel(abandonDocumentPrompt: { _, _ in
             promptCount += 1
             return .discard
         })
