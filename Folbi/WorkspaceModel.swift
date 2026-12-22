@@ -189,9 +189,7 @@ struct TrashedItemRecord: Equatable, Identifiable {
     let rootURL: URL
     let isDirectory: Bool
     let itemName: String
-    let hadDirtyDocument: Bool
     let restoredDocumentURL: URL?
-    let restoredText: String?
     let restoredTabs: [RestoredTabSnapshot]
 
     init(
@@ -201,9 +199,7 @@ struct TrashedItemRecord: Equatable, Identifiable {
         rootURL: URL,
         isDirectory: Bool,
         itemName: String,
-        hadDirtyDocument: Bool,
         restoredDocumentURL: URL?,
-        restoredText: String?,
         restoredTabs: [RestoredTabSnapshot] = []
     ) {
         self.id = id
@@ -212,9 +208,7 @@ struct TrashedItemRecord: Equatable, Identifiable {
         self.rootURL = rootURL
         self.isDirectory = isDirectory
         self.itemName = itemName
-        self.hadDirtyDocument = hadDirtyDocument
         self.restoredDocumentURL = restoredDocumentURL
-        self.restoredText = restoredText
         self.restoredTabs = restoredTabs
     }
 }
@@ -348,10 +342,6 @@ final class WorkspaceModel: ObservableObject {
     var previewURL: URL? {
         guard case .readOnlyPreview(let url, _) = currentContent else { return nil }
         return url
-    }
-
-    var documentDisplayName: String {
-        documentURL?.lastPathComponent ?? "未选择文件"
     }
 
     var hasActiveWrite: Bool {
@@ -908,11 +898,6 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
-    func reloadActivePreview() {
-        guard let tab = activeTab else { return }
-        reloadPreview(for: tab)
-    }
-
     func reloadPreview(for tab: WorkspaceTab) {
         guard case .readOnlyPreview(let url, _) = tab.content else { return }
         tab.previewFingerprint = try? FileFingerprint(url: url)
@@ -1135,18 +1120,6 @@ final class WorkspaceModel: ObservableObject {
         case .markdownPreview:
             splitMode = .markdownPreview(orientation: splitOrientation)
         }
-    }
-
-    func toggleSplitMarkdownPreview() {
-        guard let primary = primaryTab, primary.isMarkdownPreviewable else { return }
-        if case .markdownPreview = splitMode {
-            splitMode = .single
-        } else {
-            splitMode = .markdownPreview(orientation: splitOrientation)
-            focusedPane = .primary
-        }
-        normalizePaneState()
-        syncActiveTabProjection()
     }
 
     private func makeTab(content: WorkspaceContent) -> WorkspaceTab {
@@ -1592,11 +1565,6 @@ final class WorkspaceModel: ObservableObject {
     }
 
     @discardableResult
-    func performRenameItem(at itemURL: URL, to newName: String, presentsError: Bool = true) async -> Bool {
-        await renameItem(at: itemURL, to: newName, presentsError: presentsError)
-    }
-
-    @discardableResult
     func renameItem(
         at url: URL,
         to newName: String,
@@ -1631,11 +1599,6 @@ final class WorkspaceModel: ObservableObject {
             return false
         }
         return await trashItem(at: selectedURL, presentsError: presentsError)
-    }
-
-    @discardableResult
-    func performTrashItem(at itemURL: URL, presentsError: Bool = true) async -> Bool {
-        await trashItem(at: itemURL, presentsError: presentsError)
     }
 
     @discardableResult
@@ -1737,9 +1700,7 @@ final class WorkspaceModel: ObservableObject {
         let activeAffectedTab = activeTab.flatMap { active in
             affectedTabs.contains(where: { $0.id == active.id }) ? active : nil
         } ?? affectedTabs.first
-        let capturedDirty = activeAffectedTab?.isDirty ?? false
         let capturedDocumentURL = activeAffectedTab?.documentURL
-        let capturedText = capturedDirty ? activeAffectedTab?.text : nil
         let restoredTabs = affectedTabs.map { tab in
             RestoredTabSnapshot(
                 url: tab.url,
@@ -1768,9 +1729,7 @@ final class WorkspaceModel: ObservableObject {
                     rootURL: root.url,
                     isDirectory: isDirectory,
                     itemName: targetURL.lastPathComponent,
-                    hadDirtyDocument: capturedDirty,
                     restoredDocumentURL: capturedDocumentURL,
-                    restoredText: capturedText,
                     restoredTabs: restoredTabs
                 )
                 showTrashUndoBanner(for: record)
@@ -2018,31 +1977,17 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func reopenRestoredDocumentIfNeeded(_ record: TrashedItemRecord) async {
-        if !record.restoredTabs.isEmpty {
-            for snapshot in record.restoredTabs where Self.url(snapshot.url, isSameOrDescendantOf: record.originalURL) {
-                let opened = await openFile(at: snapshot.url)
-                if opened, snapshot.hadDirtyDocument, let restoredText = snapshot.text,
-                   let tab = tab(for: snapshot.url) {
-                    tab.text = restoredText
-                }
+        guard !record.restoredTabs.isEmpty else { return }
+        for snapshot in record.restoredTabs where Self.url(snapshot.url, isSameOrDescendantOf: record.originalURL) {
+            let opened = await openFile(at: snapshot.url)
+            if opened, snapshot.hadDirtyDocument, let restoredText = snapshot.text,
+               let tab = tab(for: snapshot.url) {
+                tab.text = restoredText
             }
-            if let preferredURL = record.restoredDocumentURL, let preferredTab = tab(for: preferredURL) {
-                selectTab(id: preferredTab.id)
-            }
-            return
         }
-        guard let restoredDocumentURL = record.restoredDocumentURL,
-              Self.url(restoredDocumentURL, isSameOrDescendantOf: record.originalURL) else {
-            return
+        if let preferredURL = record.restoredDocumentURL, let preferredTab = tab(for: preferredURL) {
+            selectTab(id: preferredTab.id)
         }
-        let opened = await openFile(at: restoredDocumentURL)
-        if opened, record.hadDirtyDocument, let restoredText = record.restoredText, documentURL == restoredDocumentURL {
-            text = restoredText
-        }
-    }
-
-    nonisolated static func renameSelectionRange(for name: String, isDirectory: Bool) -> NSRange {
-        FilenameStemSelection.range(for: name, isDirectory: isDirectory)
     }
 
     nonisolated static func moveItem(from sourceURL: URL, to destinationURL: URL) throws {
