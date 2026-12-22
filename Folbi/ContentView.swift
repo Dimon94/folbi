@@ -162,7 +162,7 @@ struct ContentView: View {
             ZStack {
                 VStack(spacing: 0) {
                     if !model.tabs.isEmpty {
-                        EditorTabStripView(model: model) { tabID in
+                        EditorTabStripView(model: model, isPreviewing: isPreviewing) { tabID in
                             detailMode = .content
                             model.selectTab(id: tabID)
                         }

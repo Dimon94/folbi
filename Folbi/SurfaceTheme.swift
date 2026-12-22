@@ -37,6 +37,8 @@ struct SurfaceTheme: Equatable {
     let layeredSurface: Color
     let headerSurface: Color
     let sidebarSurface: Color
+    let tabStripSurface: Color
+    let activeTabSurface: Color
     let floatingSurface: Color
     let primaryText: Color
     let secondaryText: Color
@@ -75,6 +77,8 @@ struct SurfaceTheme: Equatable {
                 layeredSurface: BrandPalette.layeredSurface,
                 headerSurface: BrandPalette.layeredSurface,
                 sidebarSurface: BrandPalette.layeredSurface,
+                tabStripSurface: BrandPalette.layeredSurface,
+                activeTabSurface: BrandPalette.surface,
                 floatingSurface: BrandPalette.surface,
                 primaryText: BrandPalette.primaryText,
                 secondaryText: BrandPalette.secondaryText,
@@ -111,6 +115,8 @@ struct SurfaceTheme: Equatable {
         let effectiveColorScheme = appearanceMode.colorScheme ?? colorScheme
         let usesGlass = !reduceTransparency
         let sidebarSurface: Color = reduceTransparency ? Color(nsColor: .controlBackgroundColor) : .clear
+        let tabStripSurface: Color = reduceTransparency ? Color(nsColor: .windowBackgroundColor) : .clear
+        let activeTabSurface = Color(nsColor: .controlBackgroundColor)
         let floatingSurface: Color = (reduceTransparency || isHighContrast)
             ? Color(nsColor: .controlBackgroundColor)
             : Color(nsColor: .windowBackgroundColor)
@@ -131,6 +137,8 @@ struct SurfaceTheme: Equatable {
             layeredSurface: Color(nsColor: .controlBackgroundColor),
             headerSurface: Color(nsColor: .controlBackgroundColor),
             sidebarSurface: sidebarSurface,
+            tabStripSurface: tabStripSurface,
+            activeTabSurface: activeTabSurface,
             floatingSurface: floatingSurface,
             primaryText: .primary,
             secondaryText: .secondary,

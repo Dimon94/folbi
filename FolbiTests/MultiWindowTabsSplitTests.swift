@@ -269,4 +269,69 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         XCTAssertEqual(model.tabs.map(\.url), [outside.standardizedFileURL])
         XCTAssertEqual(model.splitMode, .single)
     }
+
+    func testEditorTabStripSplitVisibilityAndPreviewSuppression() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileA = root.appendingPathComponent("README.md")
+        let fileB = root.appendingPathComponent("Architecture.md")
+        let fileC = root.appendingPathComponent("Notes.md")
+        try "# A".write(to: fileA, atomically: true, encoding: .utf8)
+        try "# B".write(to: fileB, atomically: true, encoding: .utf8)
+        try "# C".write(to: fileC, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(restoresPersistedRootsAtLaunch: false)
+        XCTAssertTrue(await model.openFile(at: fileA))
+        XCTAssertTrue(await model.openFile(at: fileB))
+        XCTAssertTrue(await model.openFile(at: fileC))
+
+        let tabA = try XCTUnwrap(model.tab(for: fileA))
+        let tabB = try XCTUnwrap(model.tab(for: fileB))
+        let tabC = try XCTUnwrap(model.tab(for: fileC))
+
+        model.selectTab(id: tabA.id)
+        model.openTabInSecondaryPane(id: tabB.id)
+        model.focusPane(.primary)
+
+        XCTAssertEqual(model.activeTabID, tabA.id)
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabA.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+        XCTAssertTrue(EditorTabStripView.isTabSplitVisible(tabID: tabB.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabC.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+
+        model.focusPane(.secondary)
+        XCTAssertEqual(model.activeTabID, tabB.id)
+        XCTAssertTrue(EditorTabStripView.isTabSplitVisible(tabID: tabA.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabB.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabC.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: false))
+
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabA.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: true))
+        XCTAssertFalse(EditorTabStripView.isTabSplitVisible(tabID: tabB.id, activeTabID: model.activeTabID, visibleTabIDs: model.visibleTabIDs, isPreviewing: true))
+    }
+
+    func testEditorTabStripCloseTooltipAccessibilityAndOverflowState() {
+        XCTAssertEqual(EditorTabStripView.closeButtonHelpText(isActive: true), "关闭标签页（⌘W）")
+        XCTAssertEqual(EditorTabStripView.closeButtonHelpText(isActive: false), "关闭标签页")
+
+        XCTAssertEqual(EditorTabStripView.tabAccessibilityValue(isActive: true, isSplitVisible: false), "当前标签页")
+        XCTAssertEqual(EditorTabStripView.tabAccessibilityValue(isActive: false, isSplitVisible: true), "分栏可见")
+        XCTAssertEqual(EditorTabStripView.tabAccessibilityValue(isActive: false, isSplitVisible: false), "")
+        XCTAssertFalse(EditorTabStripView.tabAccessibilityHint(isActive: false, isSplitVisible: true).isEmpty)
+
+        XCTAssertEqual(
+            TabStripOverflowState.resolve(contentMinX: 0, contentMaxX: 300, viewportWidth: 400),
+            TabStripOverflowState(hasLeadingOverflow: false, hasTrailingOverflow: false)
+        )
+        XCTAssertEqual(
+            TabStripOverflowState.resolve(contentMinX: 0, contentMaxX: 520, viewportWidth: 400),
+            TabStripOverflowState(hasLeadingOverflow: false, hasTrailingOverflow: true)
+        )
+        XCTAssertEqual(
+            TabStripOverflowState.resolve(contentMinX: -40, contentMaxX: 480, viewportWidth: 400),
+            TabStripOverflowState(hasLeadingOverflow: true, hasTrailingOverflow: true)
+        )
+        XCTAssertEqual(
+            TabStripOverflowState.resolve(contentMinX: -120, contentMaxX: 400, viewportWidth: 400),
+            TabStripOverflowState(hasLeadingOverflow: true, hasTrailingOverflow: false)
+        )
+    }
 }
