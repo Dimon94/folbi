@@ -17,6 +17,16 @@ struct SurfaceTheme: Equatable {
         let thematicBreak: Color
     }
 
+    struct InlineControlTokens: Equatable {
+        let cornerRadius: CGFloat
+        let primaryForeground: Color
+        let primaryBackground: Color
+        let secondaryForeground: Color
+        let secondaryBackground: Color
+        let border: Color
+        let copiedForeground: Color
+    }
+
     let isBrandSkin: Bool
     let reduceTransparency: Bool
     let isHighContrast: Bool
@@ -34,7 +44,15 @@ struct SurfaceTheme: Equatable {
     let chromeBorder: Color
     let selection: Color
     let accent: Color
+    let inlineControl: InlineControlTokens
     let markdown: MarkdownTokens
+
+    var sidebarOutlineBackgroundColor: NSColor {
+        if isBrandSkin {
+            return NSColor(layeredSurface)
+        }
+        return usesTranslucentSidebar ? .clear : .controlBackgroundColor
+    }
 
     static func resolve(
         appearanceMode: AppearanceMode,
@@ -64,6 +82,15 @@ struct SurfaceTheme: Equatable {
                 chromeBorder: border,
                 selection: BrandPalette.selection,
                 accent: BrandPalette.primaryAction,
+                inlineControl: InlineControlTokens(
+                    cornerRadius: 5,
+                    primaryForeground: BrandPalette.primaryAction,
+                    primaryBackground: BrandPalette.primaryAction.opacity(0.14),
+                    secondaryForeground: BrandPalette.primaryText,
+                    secondaryBackground: BrandPalette.surface,
+                    border: border,
+                    copiedForeground: BrandPalette.folderGreen
+                ),
                 markdown: MarkdownTokens(
                     background: BrandPalette.surface,
                     text: BrandPalette.primaryText,
@@ -111,6 +138,15 @@ struct SurfaceTheme: Equatable {
             chromeBorder: chromeBorder,
             selection: Color(nsColor: .selectedContentBackgroundColor),
             accent: .accentColor,
+            inlineControl: InlineControlTokens(
+                cornerRadius: 5,
+                primaryForeground: .accentColor,
+                primaryBackground: Color.accentColor.opacity(0.14),
+                secondaryForeground: .primary,
+                secondaryBackground: Color(nsColor: .controlBackgroundColor),
+                border: divider,
+                copiedForeground: Color(nsColor: .systemGreen)
+            ),
             markdown: resolveMarkdown(selectedTheme: selectedTheme, colorScheme: effectiveColorScheme)
         )
     }
