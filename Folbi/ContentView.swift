@@ -749,7 +749,9 @@ private struct DocumentStatusBar: View {
                         }
                     }
                     InlineActionButton(title: "关闭文件", style: .secondary) {
-                        model.closeDocument(tab: tab)
+                        Task {
+                            _ = await model.closeTab(id: tab.id)
+                        }
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -792,7 +794,9 @@ private struct DocumentStatusBar: View {
                     }
                     InlineActionButton(title: "关闭文件", style: .secondary) {
                         isShowingUnreadablePopover = false
-                        model.closeDocument(tab: tab)
+                        Task {
+                            _ = await model.closeTab(id: tab.id)
+                        }
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)

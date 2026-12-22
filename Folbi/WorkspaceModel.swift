@@ -52,7 +52,9 @@ enum DocumentIO {
     static let maximumDocumentBytes = 5 * 1_024 * 1_024
 
     static func readUTF8Text(at url: URL, maximumBytes: Int = maximumDocumentBytes) throws -> String {
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        var freshURL = url
+        freshURL.removeAllCachedResourceValues()
+        let values = try freshURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true else {
             throw FolbiError.notRegularFile
         }
@@ -1511,7 +1513,9 @@ final class WorkspaceModel: ObservableObject {
         let state = await detectExternalState(for: tab, at: documentURL)
         switch abandonDocumentPrompt(tab.displayName, state) {
         case .save:
-            return await writeCurrentDocument(for: tab, at: documentURL, presentsError: true)
+            return state.hasIssue
+                ? await writeCurrentDocument(for: tab, at: documentURL, presentsError: true)
+                : await save(tab: tab)
         case .reload:
             _ = await reloadDocument(for: tab, at: documentURL, presentsError: true)
             return false
@@ -2802,7 +2806,7 @@ private actor DocumentIOActor {
     func inspectExternalState(at url: URL, expectedFingerprint: FileFingerprint?) -> ExternalDocumentState {
         let currentFingerprint: FileFingerprint
         do {
-            currentFingerprint = try FileFingerprint(url: url)
+            currentFingerprint = try fingerprint(at: url)
         } catch {
             return DocumentIO.classifyExternalError(error)
         }
