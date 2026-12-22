@@ -65,14 +65,14 @@ struct MarkdownPreviewView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.caption)
-                    .foregroundStyle(surfaceTheme.markdown.secondaryText)
+                    .foregroundStyle(surfaceTheme.secondaryText)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(surfaceTheme.isBrandSkin ? surfaceTheme.layeredSurface : Color.clear)
+            .background(surfaceTheme.headerSurface)
 
             Divider()
-                .overlay(surfaceTheme.isBrandSkin ? surfaceTheme.divider : Color.clear)
+                .overlay(surfaceTheme.divider)
 
             ScrollView {
                 if let chunks {

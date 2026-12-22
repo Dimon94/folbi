@@ -97,7 +97,6 @@ final class HistoryListSelectionBackgroundView: NSView {
 struct GitHistoryView: View {
     @ObservedObject var model: GitHistoryModel
     @Environment(\.surfaceTheme) private var surfaceTheme
-    @State private var copiedCommitHash: String?
 
     /// 列表日期格式：短日期加短时间，配合等宽数字在提交行行尾右对齐（#47 排版打磨）。
     private static let dateFormatter: DateFormatter = {
@@ -191,26 +190,12 @@ struct GitHistoryView: View {
                         )
                         .frame(maxWidth: 260, alignment: .trailing)
 
-                    Button {
-                        copyCommitHash(commit.hash)
-                    } label: {
-                        Image(systemName: copiedCommitHash == commit.hash ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 12))
-                            .foregroundStyle(surfaceTheme.secondaryText)
-                            .frame(width: 24, height: 24)
-                            .background(surfaceTheme.isBrandSkin ? surfaceTheme.primarySurface : Color(nsColor: .textBackgroundColor))
-                            .clipShape(RoundedRectangle(cornerRadius: 5))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5)
-                                    .strokeBorder(
-                                        surfaceTheme.divider,
-                                        lineWidth: 1
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("复制完整 Hash")
-                    .accessibilityLabel("复制完整 Hash")
+                    InlineCopyButton(
+                        value: commit.hash,
+                        helpText: "复制完整 Hash",
+                        accessibilityLabel: "复制完整 Hash",
+                        onCopy: copyToPasteboard
+                    )
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -503,7 +488,13 @@ struct GitHistoryView: View {
                     .help(title)
                 if let patchText {
                     Spacer(minLength: 4)
-                    CopyPatchButton(text: patchText, usesBrandSkin: surfaceTheme.isBrandSkin, onCopy: copyToPasteboard)
+                    InlineCopyButton(
+                        value: patchText,
+                        title: "复制补丁",
+                        copiedTitle: "已复制",
+                        helpText: "复制完整补丁",
+                        onCopy: copyToPasteboard
+                    )
                 }
             }
             .padding(.horizontal, 10)
@@ -561,7 +552,7 @@ struct GitHistoryView: View {
                     .font(.caption)
                     .foregroundStyle(surfaceTheme.secondaryText)
                 Spacer()
-                Button("重试", action: retry)
+                InlineActionButton(title: "重试", style: .primary, action: retry)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -583,82 +574,10 @@ struct GitHistoryView: View {
         "\(commit.subject)\n\(authorDisplayText(for: commit))\n\(commit.hash)"
     }
 
-    private func copyCommitHash(_ hash: String) {
-        copyToPasteboard(hash)
-        copiedCommitHash = hash
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if copiedCommitHash == hash {
-                copiedCommitHash = nil
-            }
-        }
-    }
-
     /// 右键菜单共用的剪贴板写入。只读查看能力，不触碰 .git 或工作区。
     private func copyToPasteboard(_ string: String) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(string, forType: .string)
-    }
-}
-
-private struct CopyPatchButton: View {
-    let text: String
-    let usesBrandSkin: Bool
-    let onCopy: (String) -> Void
-    @State private var isCopied = false
-    @State private var resetTask: Task<Void, Never>?
-
-    var body: some View {
-        Button {
-            onCopy(text)
-            isCopied = true
-            resetTask?.cancel()
-            resetTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard !Task.isCancelled else { return }
-                isCopied = false
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                    .font(.caption2)
-                Text(isCopied ? "已复制" : "复制补丁")
-                    .font(.caption)
-            }
-            .foregroundStyle(foregroundColor)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(backgroundColor)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(borderColor, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .help("复制完整补丁")
-        .onChange(of: text) { _ in
-            resetTask?.cancel()
-            isCopied = false
-        }
-        .onDisappear {
-            resetTask?.cancel()
-        }
-    }
-
-    private var foregroundColor: Color {
-        if isCopied {
-            return usesBrandSkin ? BrandPalette.folderGreen : Color(nsColor: .systemGreen)
-        }
-        return usesBrandSkin ? BrandPalette.primaryText : Color.primary
-    }
-
-    private var backgroundColor: Color {
-        usesBrandSkin ? BrandPalette.surface : Color(nsColor: .controlBackgroundColor)
-    }
-
-    private var borderColor: Color {
-        usesBrandSkin ? BrandPalette.divider : Color.secondary.opacity(0.3)
     }
 }
