@@ -4,28 +4,57 @@ import SwiftUI
 @main
 struct FolbiApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var model = WorkspaceModel.shared
     @AppStorage("appearanceMode") private var appearanceMode: AppearanceMode = .system
 
     var body: some Scene {
-        Window("Folbi", id: "main") {
-            ContentView(model: model)
-                .frame(minWidth: 720, minHeight: 480)
-                .preferredColorScheme(appearanceMode.colorScheme)
-                .environment(\.appearanceMode, appearanceMode)
-                .background(WindowSurfaceBridge(appearanceMode: appearanceMode))
+        WindowGroup("Folbi", id: "workspace") {
+            WorkspaceWindowView(appearanceMode: appearanceMode)
         }
         .defaultSize(width: 1_100, height: 720)
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
         .commands {
-            FolbiCommands(model: model, appearanceMode: $appearanceMode)
+            FolbiCommands(appearanceMode: $appearanceMode)
         }
+    }
+}
+
+private struct WorkspaceWindowView: View {
+    let appearanceMode: AppearanceMode
+    @StateObject private var model: WorkspaceModel = {
+        let shouldRestoreRoots = WorkspaceWindowRegistry.shared.claimLaunchRestoration()
+        let workspace = WorkspaceModel(restoresPersistedRootsAtLaunch: shouldRestoreRoots)
+        WorkspaceWindowRegistry.shared.register(workspace)
+        return workspace
+    }()
+
+    var body: some View {
+        ContentView(model: model)
+            .frame(minWidth: 720, minHeight: 480)
+            .preferredColorScheme(appearanceMode.colorScheme)
+            .environment(\.appearanceMode, appearanceMode)
+            .focusedSceneValue(\.workspaceModel, model)
+            .background(
+                WindowSurfaceBridge(
+                    appearanceMode: appearanceMode,
+                    model: model
+                )
+            )
     }
 }
 
 struct WindowSurfaceBridge: NSViewRepresentable {
     let appearanceMode: AppearanceMode
+    let model: WorkspaceModel?
+
+    init(appearanceMode: AppearanceMode, model: WorkspaceModel? = nil) {
+        self.appearanceMode = appearanceMode
+        self.model = model
+    }
+
+    func makeCoordinator() -> WindowLifecycleCoordinator {
+        WindowLifecycleCoordinator()
+    }
 
     func makeNSView(context: Context) -> NSView {
         NSView()
@@ -35,6 +64,9 @@ struct WindowSurfaceBridge: NSViewRepresentable {
         DispatchQueue.main.async {
             guard let window = nsView.window else { return }
             Self.update(window: window, for: appearanceMode)
+            if let model {
+                context.coordinator.attach(window: window, model: model)
+            }
         }
     }
 
@@ -45,57 +77,153 @@ struct WindowSurfaceBridge: NSViewRepresentable {
             : .windowBackgroundColor
         window.titlebarAppearsTransparent = usesBrandSkin
     }
+
+    @MainActor
+    final class WindowLifecycleCoordinator: NSObject, NSWindowDelegate {
+        private weak var attachedWindow: NSWindow?
+        private weak var originalDelegate: NSWindowDelegate?
+        private weak var model: WorkspaceModel?
+        private var isConfirmingClose = false
+        private var allowClose = false
+
+        func attach(window: NSWindow, model: WorkspaceModel) {
+            self.model = model
+            WorkspaceWindowRegistry.shared.attach(window: window, to: model)
+            guard attachedWindow !== window else { return }
+            attachedWindow = window
+            if window.delegate !== self {
+                originalDelegate = window.delegate
+                window.delegate = self
+            }
+        }
+
+        override func responds(to aSelector: Selector!) -> Bool {
+            if super.responds(to: aSelector) {
+                return true
+            }
+            return originalDelegate?.responds(to: aSelector) ?? false
+        }
+
+        override func forwardingTarget(for aSelector: Selector!) -> Any? {
+            if super.responds(to: aSelector) {
+                return self
+            }
+            return originalDelegate
+        }
+
+        func windowDidBecomeKey(_ notification: Notification) {
+            originalDelegate?.windowDidBecomeKey?(notification)
+            if let model, let window = notification.object as? NSWindow ?? attachedWindow {
+                WorkspaceWindowRegistry.shared.markActive(model, window: window)
+            }
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if allowClose {
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            }
+            guard let model else {
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            }
+            guard model.hasUnresolvedDocumentChanges || model.hasActiveWrite else {
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            }
+            if !isConfirmingClose {
+                isConfirmingClose = true
+                Task { @MainActor [weak self, weak model, weak sender] in
+                    guard let self, let model, let sender else { return }
+                    let canClose = await model.confirmCanAbandonAllDocuments()
+                    self.isConfirmingClose = false
+                    if canClose {
+                        self.allowClose = true
+                        sender.close()
+                    }
+                }
+            }
+            return false
+        }
+
+        func windowWillClose(_ notification: Notification) {
+            originalDelegate?.windowWillClose?(notification)
+            if let model {
+                model.cleanupForWindowClose()
+                WorkspaceWindowRegistry.shared.unregister(model)
+            }
+        }
+    }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
-    @MainActor
+    private let registry: WorkspaceWindowRegistry
+
+    override init() {
+        self.registry = .shared
+        super.init()
+    }
+
+    init(registry: WorkspaceWindowRegistry) {
+        self.registry = registry
+        super.init()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        handleTermination(for: WorkspaceModel.shared) { shouldTerminate in
+        handleTermination(for: registry.openWorkspaces) { shouldTerminate in
             sender.reply(toApplicationShouldTerminate: shouldTerminate)
         }
     }
 
-    @MainActor
     func handleTermination(
         for model: WorkspaceModel,
         reply: @escaping @MainActor (Bool) -> Void
     ) -> NSApplication.TerminateReply {
-        guard model.hasUnresolvedDocumentChanges || model.hasActiveWrite else {
+        handleTermination(for: [model], reply: reply)
+    }
+
+    func handleTermination(
+        for models: [WorkspaceModel],
+        reply: @escaping @MainActor (Bool) -> Void
+    ) -> NSApplication.TerminateReply {
+        let pendingModels = models.filter { $0.hasUnresolvedDocumentChanges || $0.hasActiveWrite }
+        guard !pendingModels.isEmpty else {
             return .terminateNow
         }
         Task { @MainActor in
-            let shouldTerminate = await model.confirmCanAbandonCurrentDocument()
-            reply(shouldTerminate)
+            for model in pendingModels {
+                let canAbandon = await model.confirmCanAbandonAllDocuments()
+                if !canAbandon {
+                    reply(false)
+                    return
+                }
+            }
+            reply(true)
         }
         return .terminateLater
     }
 
-    @MainActor
     @objc func undo(_ sender: Any?) {
-        performUndo(for: WorkspaceModel.shared)
+        guard let model = registry.activeWorkspace else { return }
+        performUndo(for: model)
     }
 
-    @MainActor
     @objc func redo(_ sender: Any?) {
-        performRedo(for: WorkspaceModel.shared)
+        guard let model = registry.activeWorkspace else { return }
+        performRedo(for: model)
     }
 
-    @MainActor
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        validateMenuItem(menuItem, for: WorkspaceModel.shared)
+        guard let model = registry.activeWorkspace else { return false }
+        return validateMenuItem(menuItem, for: model)
     }
 
-    @MainActor
     func performUndo(for model: WorkspaceModel) {
         model.sidebarUndoManager.undo()
     }
 
-    @MainActor
     func performRedo(for model: WorkspaceModel) {
         model.sidebarUndoManager.redo()
     }
 
-    @MainActor
     func validateMenuItem(_ menuItem: NSMenuItem, for model: WorkspaceModel) -> Bool {
         if menuItem.action == #selector(undo(_:)) {
             menuItem.title = model.sidebarUndoManager.undoMenuItemTitle
@@ -110,19 +238,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 }
 
 private struct FolbiCommands: Commands {
-    @ObservedObject var model: WorkspaceModel
+    @FocusedValue(\.workspaceModel) private var focusedModel
+    @ObservedObject private var registry = WorkspaceWindowRegistry.shared
+    @Environment(\.openWindow) private var openWindow
     @Binding var appearanceMode: AppearanceMode
+
+    private var activeModel: WorkspaceModel? {
+        focusedModel ?? registry.activeWorkspace
+    }
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
-            // 快捷键 ⌘⇧V 单一绑定在菜单项上；非 Markdown 文档（含无文档）时菜单项隐藏。
-            if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
-                Button("切换预览") {
-                    NotificationCenter.default.post(name: .toggleMarkdownPreview, object: nil)
-                }
-                .keyboardShortcut("v", modifiers: [.command, .shift])
-
-                Divider()
+            if let model = activeModel {
+                ActiveViewCommands(model: model)
             }
 
             Picker("外观", selection: $appearanceMode) {
@@ -133,6 +261,91 @@ private struct FolbiCommands: Commands {
         }
 
         CommandGroup(replacing: .newItem) {
+            Button("新建窗口") {
+                openWindow(id: "workspace")
+            }
+            .keyboardShortcut("n", modifiers: [.command, .option])
+
+            Divider()
+
+            if let model = activeModel {
+                ActiveFileCommands(model: model)
+            }
+        }
+
+        CommandGroup(replacing: .saveItem) {
+            if let model = activeModel {
+                ActiveSaveAndCloseCommands(model: model)
+            }
+        }
+
+        CommandGroup(replacing: .printItem) {
+            if let model = activeModel {
+                ActiveQuickOpenCommands(model: model)
+            }
+        }
+
+        CommandGroup(after: .textEditing) {
+            if let model = activeModel {
+                ActiveProjectSearchCommands(model: model)
+            }
+        }
+    }
+}
+
+private struct ActiveViewCommands: View {
+    @ObservedObject var model: WorkspaceModel
+
+    var body: some View {
+        Group {
+            if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
+                Button("切换预览") {
+                    NotificationCenter.default.post(
+                        name: .toggleMarkdownPreview,
+                        object: model.windowID
+                    )
+                }
+                .keyboardShortcut("v", modifiers: [.command, .shift])
+
+                Divider()
+            }
+
+            Button(model.splitMode.isSplit ? "关闭分栏" : "切换分栏") {
+                model.toggleSplitPane()
+            }
+            .keyboardShortcut("\\", modifiers: .command)
+            .disabled(!model.canSplitPane)
+
+            Button("切换分栏方向") {
+                model.toggleSplitOrientation()
+            }
+            .keyboardShortcut("\\", modifiers: [.command, .option])
+            .disabled(model.tabs.isEmpty)
+
+            Divider()
+
+            Button("上一个标签页") {
+                model.selectPreviousTab()
+            }
+            .keyboardShortcut("[", modifiers: [.command, .shift])
+            .disabled(model.tabs.count < 2)
+
+            Button("下一个标签页") {
+                model.selectNextTab()
+            }
+            .keyboardShortcut("]", modifiers: [.command, .shift])
+            .disabled(model.tabs.count < 2)
+
+            Divider()
+        }
+    }
+}
+
+private struct ActiveFileCommands: View {
+    @ObservedObject var model: WorkspaceModel
+
+    var body: some View {
+        Group {
             Button(model.roots.isEmpty ? "打开文件夹…" : "替换根文件夹…") {
                 model.chooseFolder()
             }
@@ -143,7 +356,6 @@ private struct FolbiCommands: Commands {
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
 
-            // 「打开最近」子菜单：条目与置灰由工作区模型发布状态驱动，无第二真相源（spec #38 §5）。
             Menu("打开最近") {
                 ForEach(model.recentFolders.menuItems) { folder in
                     Button(folder.displayName) {
@@ -179,7 +391,10 @@ private struct FolbiCommands: Commands {
             Divider()
 
             Button("重命名") {
-                NotificationCenter.default.post(name: .renameSelectedSidebarItem, object: nil)
+                NotificationCenter.default.post(
+                    name: .renameSelectedSidebarItem,
+                    object: model.windowID
+                )
             }
             .disabled(!model.canModifySelectedTreeItem)
 
@@ -190,8 +405,14 @@ private struct FolbiCommands: Commands {
             }
             .disabled(!model.canModifySelectedTreeItem)
         }
+    }
+}
 
-        CommandGroup(replacing: .saveItem) {
+private struct ActiveSaveAndCloseCommands: View {
+    @ObservedObject var model: WorkspaceModel
+
+    var body: some View {
+        Group {
             Button("保存") {
                 Task {
                     _ = await model.save()
@@ -199,6 +420,51 @@ private struct FolbiCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: .command)
             .disabled(!model.canSave)
+
+            Button(model.tabs.isEmpty ? "关闭窗口" : "关闭标签页") {
+                if model.tabs.isEmpty {
+                    (WorkspaceWindowRegistry.shared.window(for: model) ?? NSApp?.keyWindow)?.performClose(nil)
+                } else {
+                    Task {
+                        _ = await model.closeActiveTab()
+                    }
+                }
+            }
+            .keyboardShortcut("w", modifiers: .command)
+        }
+    }
+}
+
+private struct ActiveQuickOpenCommands: View {
+    @ObservedObject var model: WorkspaceModel
+
+    var body: some View {
+        Button("快速打开…") {
+            NotificationCenter.default.post(
+                name: .openQuickOpen,
+                object: model.windowID
+            )
+        }
+        .keyboardShortcut("p", modifiers: .command)
+        .disabled(model.roots.isEmpty)
+    }
+}
+
+private struct ActiveProjectSearchCommands: View {
+    @ObservedObject var model: WorkspaceModel
+
+    var body: some View {
+        Group {
+            Divider()
+
+            Button("在文件夹中查找…") {
+                NotificationCenter.default.post(
+                    name: .focusProjectSearch,
+                    object: model.windowID
+                )
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(model.roots.isEmpty)
         }
     }
 }

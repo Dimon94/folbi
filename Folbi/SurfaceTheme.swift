@@ -17,6 +17,16 @@ struct SurfaceTheme: Equatable {
         let thematicBreak: Color
     }
 
+    struct InlineControlTokens: Equatable {
+        let cornerRadius: CGFloat
+        let primaryForeground: Color
+        let primaryBackground: Color
+        let secondaryForeground: Color
+        let secondaryBackground: Color
+        let border: Color
+        let copiedForeground: Color
+    }
+
     let isBrandSkin: Bool
     let reduceTransparency: Bool
     let isHighContrast: Bool
@@ -27,6 +37,8 @@ struct SurfaceTheme: Equatable {
     let layeredSurface: Color
     let headerSurface: Color
     let sidebarSurface: Color
+    let tabStripSurface: Color
+    let activeTabSurface: Color
     let floatingSurface: Color
     let primaryText: Color
     let secondaryText: Color
@@ -34,7 +46,15 @@ struct SurfaceTheme: Equatable {
     let chromeBorder: Color
     let selection: Color
     let accent: Color
+    let inlineControl: InlineControlTokens
     let markdown: MarkdownTokens
+
+    var sidebarOutlineBackgroundColor: NSColor {
+        if isBrandSkin {
+            return NSColor(layeredSurface)
+        }
+        return usesTranslucentSidebar ? .clear : .controlBackgroundColor
+    }
 
     static func resolve(
         appearanceMode: AppearanceMode,
@@ -57,6 +77,8 @@ struct SurfaceTheme: Equatable {
                 layeredSurface: BrandPalette.layeredSurface,
                 headerSurface: BrandPalette.layeredSurface,
                 sidebarSurface: BrandPalette.layeredSurface,
+                tabStripSurface: BrandPalette.layeredSurface,
+                activeTabSurface: BrandPalette.surface,
                 floatingSurface: BrandPalette.surface,
                 primaryText: BrandPalette.primaryText,
                 secondaryText: BrandPalette.secondaryText,
@@ -64,6 +86,15 @@ struct SurfaceTheme: Equatable {
                 chromeBorder: border,
                 selection: BrandPalette.selection,
                 accent: BrandPalette.primaryAction,
+                inlineControl: InlineControlTokens(
+                    cornerRadius: 5,
+                    primaryForeground: BrandPalette.primaryAction,
+                    primaryBackground: BrandPalette.primaryAction.opacity(0.14),
+                    secondaryForeground: BrandPalette.primaryText,
+                    secondaryBackground: BrandPalette.surface,
+                    border: border,
+                    copiedForeground: BrandPalette.folderGreen
+                ),
                 markdown: MarkdownTokens(
                     background: BrandPalette.surface,
                     text: BrandPalette.primaryText,
@@ -84,6 +115,8 @@ struct SurfaceTheme: Equatable {
         let effectiveColorScheme = appearanceMode.colorScheme ?? colorScheme
         let usesGlass = !reduceTransparency
         let sidebarSurface: Color = reduceTransparency ? Color(nsColor: .controlBackgroundColor) : .clear
+        let tabStripSurface: Color = reduceTransparency ? Color(nsColor: .windowBackgroundColor) : .clear
+        let activeTabSurface = Color(nsColor: .controlBackgroundColor)
         let floatingSurface: Color = (reduceTransparency || isHighContrast)
             ? Color(nsColor: .controlBackgroundColor)
             : Color(nsColor: .windowBackgroundColor)
@@ -104,6 +137,8 @@ struct SurfaceTheme: Equatable {
             layeredSurface: Color(nsColor: .controlBackgroundColor),
             headerSurface: Color(nsColor: .controlBackgroundColor),
             sidebarSurface: sidebarSurface,
+            tabStripSurface: tabStripSurface,
+            activeTabSurface: activeTabSurface,
             floatingSurface: floatingSurface,
             primaryText: .primary,
             secondaryText: .secondary,
@@ -111,6 +146,15 @@ struct SurfaceTheme: Equatable {
             chromeBorder: chromeBorder,
             selection: Color(nsColor: .selectedContentBackgroundColor),
             accent: .accentColor,
+            inlineControl: InlineControlTokens(
+                cornerRadius: 5,
+                primaryForeground: .accentColor,
+                primaryBackground: Color.accentColor.opacity(0.14),
+                secondaryForeground: .primary,
+                secondaryBackground: Color(nsColor: .controlBackgroundColor),
+                border: divider,
+                copiedForeground: Color(nsColor: .systemGreen)
+            ),
             markdown: resolveMarkdown(selectedTheme: selectedTheme, colorScheme: effectiveColorScheme)
         )
     }

@@ -52,11 +52,11 @@ final class FileRenameAndTrashTests: XCTestCase {
         XCTAssertEqual(env.model.treeSelectionURL, renamedURL)
         XCTAssertEqual(env.model.text, "# Unsaved edit\n")
         XCTAssertTrue(env.model.isDirty)
-        XCTAssertFalse(env.model.hasExternalConflict)
+        XCTAssertEqual(env.model.externalDocumentState, .synced)
 
         let saved = await env.model.save()
         XCTAssertTrue(saved)
-        XCTAssertFalse(env.model.hasExternalConflict)
+        XCTAssertEqual(env.model.externalDocumentState, .synced)
         XCTAssertEqual(try String(contentsOf: renamedURL, encoding: .utf8), "# Unsaved edit\n")
     }
 
@@ -104,7 +104,7 @@ final class FileRenameAndTrashTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         XCTAssertNil(env.model.documentURL)
         XCTAssertFalse(env.model.isDirty)
-        XCTAssertFalse(env.model.hasExternalConflict)
+        XCTAssertEqual(env.model.externalDocumentState, .synced)
         XCTAssertEqual(env.model.treeSelectionURL, env.root)
 
         let record = try XCTUnwrap(env.model.pendingTrashUndo)
@@ -139,7 +139,7 @@ final class FileRenameAndTrashTests: XCTestCase {
         XCTAssertEqual(env.model.documentURL, file.standardizedFileURL)
         XCTAssertEqual(env.model.text, "unsaved buffer")
         XCTAssertTrue(env.model.isDirty)
-        XCTAssertFalse(env.model.hasExternalConflict)
+        XCTAssertEqual(env.model.externalDocumentState, .synced)
     }
 
     func testUndoTrashFolderReopensDescendantDocumentAndRestoresDirtyBuffer() async throws {
@@ -172,7 +172,7 @@ final class FileRenameAndTrashTests: XCTestCase {
         XCTAssertEqual(env.model.documentURL, file.standardizedFileURL)
         XCTAssertEqual(env.model.text, "unsaved folder edit")
         XCTAssertTrue(env.model.isDirty)
-        XCTAssertFalse(env.model.hasExternalConflict)
+        XCTAssertEqual(env.model.externalDocumentState, .synced)
 
         let trashedAgain = await env.model.trashItem(at: folder, presentsError: false)
         XCTAssertTrue(trashedAgain)
@@ -419,7 +419,7 @@ final class FileRenameAndTrashTests: XCTestCase {
 
     func testTrashRedoPromptsBeforeDiscardingUnsavedEditsOnRestoredFile() async throws {
         var promptCount = 0
-        let env = try makeEnvironment(abandonDocumentPrompt: { _ in
+        let env = try makeEnvironment(abandonDocumentPrompt: { _, _ in
             promptCount += 1
             return .cancel
         })
@@ -504,7 +504,7 @@ final class FileRenameAndTrashTests: XCTestCase {
 
     private func makeEnvironment(
         trashUndoDuration: Duration = .seconds(5),
-        abandonDocumentPrompt: @escaping @MainActor (String) -> AbandonDocumentDecision = { _ in .discard }
+        abandonDocumentPrompt: @escaping @MainActor (String, ExternalDocumentState) -> AbandonDocumentDecision = { _, _ in .discard }
     ) throws -> TestEnvironment {
         let baseDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("FolbiRenameTrashTests-\(UUID().uuidString)", isDirectory: true)

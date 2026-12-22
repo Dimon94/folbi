@@ -54,7 +54,14 @@ struct ImagePanel: View {
     private func view(for content: Content) -> some View {
         switch content {
         case .loading:
-            Color.clear
+            VStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.regular)
+                Text("正在载入图片…")
+                    .font(.callout)
+                    .foregroundStyle(surfaceTheme.secondaryText)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .image(let image, let pixelSize):
             // 适应窗口 = 缩小不放大：内层 frame 上限取自然点尺寸（像素 ÷ 显示缩放），
             // 小图停在原始像素尺寸、大图随面板收缩；外层撑满并居中；宽高比由 .fit 保持。

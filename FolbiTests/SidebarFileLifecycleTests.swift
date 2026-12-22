@@ -43,7 +43,7 @@ final class SidebarFileLifecycleTests: XCTestCase {
         await model.waitForTreeRefreshIdle()
         try await Task.sleep(for: .milliseconds(50))
 
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .synced)
         XCTAssertEqual(model.text, "# Unsaved local edit\n")
         XCTAssertTrue(model.isDirty)
     }
@@ -95,7 +95,7 @@ final class SidebarFileLifecycleTests: XCTestCase {
         XCTAssertEqual(model.treeSelectionURL, expectedDoc)
         XCTAssertEqual(model.text, "item 1\nitem 2")
         XCTAssertTrue(model.isDirty)
-        XCTAssertFalse(model.hasExternalConflict)
+        XCTAssertEqual(model.externalDocumentState, .synced)
     }
 
     func testRenameRejectsInvalidNamesSiblingCollisionsAndRootFolder() async throws {
