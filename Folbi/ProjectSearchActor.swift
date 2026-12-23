@@ -148,9 +148,9 @@ actor ProjectSearchActor {
                     return
                 }
 
-                let regex: NSRegularExpression
+                let matcher: SearchMatcher
                 do {
-                    regex = try Self.compileRegex(for: query)
+                    matcher = try Self.compileMatcher(for: query)
                 } catch {
                     continuation.yield(.invalidRegularExpression(error.localizedDescription))
                     continuation.finish()
@@ -188,7 +188,7 @@ actor ProjectSearchActor {
                             guard !Task.isCancelled else { return nil }
                             return Self.searchFile(
                                 file,
-                                regex: regex,
+                                matcher: matcher,
                                 maxDocumentBytes: maxBytes,
                                 maxMatchesPerFile: query.maxMatches
                             )
@@ -239,7 +239,7 @@ actor ProjectSearchActor {
                                 guard !Task.isCancelled else { return nil }
                                 return Self.searchFile(
                                     file,
-                                    regex: regex,
+                                    matcher: matcher,
                                     maxDocumentBytes: maxBytes,
                                     maxMatchesPerFile: query.maxMatches
                                 )
@@ -266,9 +266,27 @@ actor ProjectSearchActor {
         }
     }
 
+    private nonisolated static let binaryProbeByteCount = 8_192
+
+    private enum SearchMatcher: Sendable {
+        case literal(needle: String, options: NSString.CompareOptions, isWholeWord: Bool)
+        case regex(NSRegularExpression)
+    }
+
     private struct CompiledGlob: Sendable {
         let regex: NSRegularExpression
         let matchesPath: Bool
+    }
+
+    private nonisolated static func compileMatcher(for query: ProjectSearchQuery) throws -> SearchMatcher {
+        if !query.isRegularExpression {
+            var options: NSString.CompareOptions = [.literal]
+            if !query.isCaseSensitive {
+                options.insert(.caseInsensitive)
+            }
+            return .literal(needle: query.text, options: options, isWholeWord: query.isWholeWord)
+        }
+        return .regex(try compileRegex(for: query))
     }
 
     private nonisolated static func compileRegex(for query: ProjectSearchQuery) throws -> NSRegularExpression {
@@ -346,9 +364,68 @@ actor ProjectSearchActor {
         return false
     }
 
+    private struct LineCursor {
+        let nsText: NSString
+        let totalLength: Int
+        var currentLineNumber = 1
+        var scannedLocation = 0
+        var cachedLineRange = NSRange(location: NSNotFound, length: 0)
+        var cachedContentRange = NSRange(location: NSNotFound, length: 0)
+        var cachedLineNumber = 0
+        var cachedRawLine = ""
+
+        mutating func lineInfo(for location: Int) -> (lineNumber: Int, contentRange: NSRange, rawLine: String) {
+            if cachedLineRange.location != NSNotFound,
+               location >= cachedLineRange.location,
+               location < cachedLineRange.location + cachedLineRange.length {
+                return (cachedLineNumber, cachedContentRange, cachedRawLine)
+            }
+
+            while scannedLocation < location {
+                let ch = nsText.character(at: scannedLocation)
+                if ch == 0x000A || ch == 0x0085 || ch == 0x2028 || ch == 0x2029 {
+                    currentLineNumber += 1
+                    scannedLocation += 1
+                } else if ch == 0x000D {
+                    currentLineNumber += 1
+                    scannedLocation += 1
+                    if scannedLocation < totalLength && nsText.character(at: scannedLocation) == 0x000A {
+                        scannedLocation += 1
+                    }
+                } else {
+                    scannedLocation += 1
+                }
+            }
+
+            let lineRange = nsText.lineRange(for: NSRange(location: location, length: 0))
+            let contentRange = ProjectSearchActor.trimmedContentRange(for: lineRange, in: nsText)
+            let rawLine = nsText.substring(with: contentRange)
+
+            cachedLineRange = lineRange
+            cachedContentRange = contentRange
+            cachedLineNumber = currentLineNumber
+            cachedRawLine = rawLine
+
+            return (currentLineNumber, contentRange, rawLine)
+        }
+    }
+
+    private nonisolated static func trimmedContentRange(for lineRange: NSRange, in nsText: NSString) -> NSRange {
+        var contentLength = lineRange.length
+        while contentLength > 0 {
+            let tailChar = nsText.character(at: lineRange.location + contentLength - 1)
+            if tailChar == 0x000A || tailChar == 0x000D {
+                contentLength -= 1
+            } else {
+                break
+            }
+        }
+        return NSRange(location: lineRange.location, length: contentLength)
+    }
+
     private nonisolated static func searchFile(
         _ file: IndexedWorkspaceFile,
-        regex: NSRegularExpression,
+        matcher: SearchMatcher,
         maxDocumentBytes: Int,
         maxMatchesPerFile: Int
     ) -> ProjectSearchFileGroup? {
@@ -364,7 +441,7 @@ actor ProjectSearchActor {
 
             guard let data = try? Data(contentsOf: file.url, options: .mappedIfSafe),
                   data.count <= maxDocumentBytes,
-                  !data.contains(0),
+                  !data.prefix(binaryProbeByteCount).contains(0),
                   let text = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -373,60 +450,281 @@ actor ProjectSearchActor {
             let totalLength = nsText.length
             guard totalLength > 0 else { return nil }
 
-            var matches: [ProjectSearchLineMatch] = []
-            var lineNumber = 1
-            var cursor = 0
+            let matches: [ProjectSearchLineMatch]?
+            switch matcher {
+            case .literal(let needle, let options, let isWholeWord):
+                matches = searchLiteral(
+                    file: file,
+                    nsText: nsText,
+                    totalLength: totalLength,
+                    needle: needle,
+                    options: options,
+                    isWholeWord: isWholeWord,
+                    maxMatchesPerFile: maxMatchesPerFile
+                )
+            case .regex(let regex):
+                matches = searchRegex(
+                    file: file,
+                    text: text,
+                    nsText: nsText,
+                    totalLength: totalLength,
+                    regex: regex,
+                    maxMatchesPerFile: maxMatchesPerFile
+                )
+            }
 
-            while cursor < totalLength {
+            guard let matches, !matches.isEmpty else { return nil }
+            return ProjectSearchFileGroup(file: file, matches: matches)
+        }
+    }
+
+    private nonisolated static func searchLiteral(
+        file: IndexedWorkspaceFile,
+        nsText: NSString,
+        totalLength: Int,
+        needle: String,
+        options: NSString.CompareOptions,
+        isWholeWord: Bool,
+        maxMatchesPerFile: Int
+    ) -> [ProjectSearchLineMatch]? {
+        if needle.utf16.contains(where: { $0 == 0x000A || $0 == 0x000D }) {
+            return nil
+        }
+
+        var matches: [ProjectSearchLineMatch] = []
+        var lineCursor = LineCursor(nsText: nsText, totalLength: totalLength)
+        var searchLocation = 0
+
+        while searchLocation < totalLength {
+            if Task.isCancelled {
+                return nil
+            }
+            let searchRange = NSRange(location: searchLocation, length: totalLength - searchLocation)
+            let matchRange = nsText.range(of: needle, options: options, range: searchRange)
+            guard matchRange.location != NSNotFound else {
+                break
+            }
+            guard matchRange.length > 0 else {
+                searchLocation = matchRange.location + 1
+                continue
+            }
+
+            if isWholeWord && !hasWordBoundaries(in: nsText, range: matchRange, totalLength: totalLength) {
+                searchLocation = matchRange.location + 1
+                continue
+            }
+
+            appendMatch(
+                matchRange: matchRange,
+                file: file,
+                lineCursor: &lineCursor,
+                into: &matches
+            )
+            if matches.count >= maxMatchesPerFile {
+                break
+            }
+            searchLocation = matchRange.location + matchRange.length
+        }
+
+        return matches
+    }
+
+    private nonisolated static func searchRegex(
+        file: IndexedWorkspaceFile,
+        text: String,
+        nsText: NSString,
+        totalLength: Int,
+        regex: NSRegularExpression,
+        maxMatchesPerFile: Int
+    ) -> [ProjectSearchLineMatch]? {
+        var matches: [ProjectSearchLineMatch] = []
+        var lineCursor = LineCursor(nsText: nsText, totalLength: totalLength)
+        var recheckedUpTo = 0
+        var wasCancelled = false
+
+        func recheckLines(from startLocation: Int, through endLocation: Int, minMatchLocation: Int) {
+            var lineLocation = startLocation
+            while lineLocation < endLocation && lineLocation < totalLength {
                 if Task.isCancelled {
-                    return nil
+                    wasCancelled = true
+                    return
                 }
-                let lineRange = nsText.lineRange(for: NSRange(location: cursor, length: 0))
-                var contentLength = lineRange.length
-                while contentLength > 0 {
-                    let tailChar = nsText.character(at: lineRange.location + contentLength - 1)
-                    if tailChar == 0x000A || tailChar == 0x000D {
-                        contentLength -= 1
-                    } else {
-                        break
-                    }
-                }
-
-                let contentRange = NSRange(location: lineRange.location, length: contentLength)
-                if contentLength > 0 {
-                    let lineMatches = regex.matches(in: text, options: [], range: contentRange)
-                    for match in lineMatches {
-                        guard match.range.length > 0 else { continue }
-                        let column = (match.range.location - contentRange.location) + 1
-                        let rawLine = nsText.substring(with: contentRange)
-                        let snippet = buildSnippet(
-                            line: rawLine,
-                            matchOffset: match.range.location - contentRange.location,
-                            matchLength: match.range.length
-                        )
-                        matches.append(
-                            ProjectSearchLineMatch(
-                                id: "\(file.url.path):\(lineNumber):\(column):\(matches.count)",
-                                fileURL: file.url,
-                                lineNumber: lineNumber,
-                                column: column,
-                                matchUTF16Length: match.range.length,
-                                lineText: snippet.text,
-                                matchUTF16LocationInSnippet: snippet.matchLocation,
-                                matchUTF16LengthInSnippet: snippet.matchLength
-                            )
-                        )
+                let lineRange = nsText.lineRange(for: NSRange(location: lineLocation, length: 0))
+                let contentRange = trimmedContentRange(for: lineRange, in: nsText)
+                if contentRange.length > 0 {
+                    for lineMatch in regex.matches(in: text, options: [], range: contentRange) {
+                        let range = lineMatch.range
+                        guard range.length > 0, range.location >= minMatchLocation else { continue }
+                        appendMatch(matchRange: range, file: file, lineCursor: &lineCursor, into: &matches)
                         if matches.count >= maxMatchesPerFile {
-                            return ProjectSearchFileGroup(file: file, matches: matches)
+                            recheckedUpTo = max(recheckedUpTo, lineRange.location + lineRange.length)
+                            return
                         }
                     }
                 }
+                lineLocation = lineRange.location + lineRange.length
+                recheckedUpTo = max(recheckedUpTo, lineLocation)
+            }
+        }
 
-                cursor = lineRange.location + lineRange.length
-                lineNumber += 1
+        let fullRange = NSRange(location: 0, length: totalLength)
+        regex.enumerateMatches(in: text, options: [], range: fullRange) { result, _, stop in
+            if Task.isCancelled {
+                wasCancelled = true
+                stop.pointee = true
+                return
+            }
+            guard let matchRange = result?.range, matchRange.length > 0 else { return }
+
+            let matchEnd = matchRange.location + matchRange.length
+            if matchRange.location < recheckedUpTo {
+                if matchEnd <= recheckedUpTo { return }
+                recheckLines(from: recheckedUpTo, through: matchEnd, minMatchLocation: recheckedUpTo)
+                if wasCancelled || matches.count >= maxMatchesPerFile {
+                    stop.pointee = true
+                }
+                return
             }
 
-            return matches.isEmpty ? nil : ProjectSearchFileGroup(file: file, matches: matches)
+            if containsLineBreak(in: nsText, range: matchRange) {
+                recheckLines(from: matchRange.location, through: matchEnd, minMatchLocation: matchRange.location)
+                if wasCancelled || matches.count >= maxMatchesPerFile {
+                    stop.pointee = true
+                }
+                return
+            }
+
+            appendMatch(matchRange: matchRange, file: file, lineCursor: &lineCursor, into: &matches)
+            if matches.count >= maxMatchesPerFile {
+                stop.pointee = true
+            }
+        }
+
+        if wasCancelled || Task.isCancelled {
+            return nil
+        }
+        return matches
+    }
+
+    private nonisolated static func appendMatch(
+        matchRange: NSRange,
+        file: IndexedWorkspaceFile,
+        lineCursor: inout LineCursor,
+        into matches: inout [ProjectSearchLineMatch]
+    ) {
+        let info = lineCursor.lineInfo(for: matchRange.location)
+        let matchOffset = matchRange.location - info.contentRange.location
+        let column = matchOffset + 1
+        let snippet = buildSnippet(
+            line: info.rawLine,
+            matchOffset: matchOffset,
+            matchLength: matchRange.length
+        )
+        matches.append(
+            ProjectSearchLineMatch(
+                id: "\(file.url.path):\(info.lineNumber):\(column):\(matches.count)",
+                fileURL: file.url,
+                lineNumber: info.lineNumber,
+                column: column,
+                matchUTF16Length: matchRange.length,
+                lineText: snippet.text,
+                matchUTF16LocationInSnippet: snippet.matchLocation,
+                matchUTF16LengthInSnippet: snippet.matchLength
+            )
+        )
+    }
+
+    private nonisolated static func containsLineBreak(in nsText: NSString, range: NSRange) -> Bool {
+        let end = range.location + range.length
+        var index = range.location
+        while index < end {
+            let ch = nsText.character(at: index)
+            if ch == 0x000A || ch == 0x000D {
+                return true
+            }
+            index += 1
+        }
+        return false
+    }
+
+    private nonisolated static func hasWordBoundaries(
+        in nsText: NSString,
+        range: NSRange,
+        totalLength: Int
+    ) -> Bool {
+        if isWordCharacterBefore(range.location, in: nsText) {
+            return false
+        }
+        let endLocation = range.location + range.length
+        if isWordCharacterAt(endLocation, in: nsText, totalLength: totalLength) {
+            return false
+        }
+        return true
+    }
+
+    private nonisolated static func isWordCharacterBefore(_ index: Int, in nsText: NSString) -> Bool {
+        guard index > 0 else { return false }
+        let unit = nsText.character(at: index - 1)
+        if unit < 0x80 {
+            return isASCIIWordUnit(unit)
+        }
+        if UTF16.isTrailSurrogate(unit), index >= 2 {
+            let lead = nsText.character(at: index - 2)
+            if UTF16.isLeadSurrogate(lead) {
+                let scalarValue = 0x10000 + ((UInt32(lead - 0xD800) << 10) | UInt32(unit - 0xDC00))
+                if let scalar = Unicode.Scalar(scalarValue) {
+                    return isUnicodeWordScalar(scalar)
+                }
+            }
+        }
+        if let scalar = Unicode.Scalar(unit) {
+            return isUnicodeWordScalar(scalar)
+        }
+        return false
+    }
+
+    private nonisolated static func isWordCharacterAt(
+        _ index: Int,
+        in nsText: NSString,
+        totalLength: Int
+    ) -> Bool {
+        guard index < totalLength else { return false }
+        let unit = nsText.character(at: index)
+        if unit < 0x80 {
+            return isASCIIWordUnit(unit)
+        }
+        if UTF16.isLeadSurrogate(unit), index + 1 < totalLength {
+            let trail = nsText.character(at: index + 1)
+            if UTF16.isTrailSurrogate(trail) {
+                let scalarValue = 0x10000 + ((UInt32(unit - 0xD800) << 10) | UInt32(trail - 0xDC00))
+                if let scalar = Unicode.Scalar(scalarValue) {
+                    return isUnicodeWordScalar(scalar)
+                }
+            }
+        }
+        if let scalar = Unicode.Scalar(unit) {
+            return isUnicodeWordScalar(scalar)
+        }
+        return false
+    }
+
+    private nonisolated static func isASCIIWordUnit(_ unit: unichar) -> Bool {
+        (unit >= 0x30 && unit <= 0x39)
+            || (unit >= 0x41 && unit <= 0x5A)
+            || (unit >= 0x61 && unit <= 0x7A)
+            || unit == 0x5F
+    }
+
+    private nonisolated static func isUnicodeWordScalar(_ scalar: Unicode.Scalar) -> Bool {
+        let props = scalar.properties
+        if props.isAlphabetic || props.isJoinControl {
+            return true
+        }
+        switch props.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark, .decimalNumber, .connectorPunctuation:
+            return true
+        default:
+            return false
         }
     }
 
