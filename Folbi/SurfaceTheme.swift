@@ -27,6 +27,29 @@ struct SurfaceTheme: Equatable {
         let copiedForeground: Color
     }
 
+    struct DiscoveryTokens: Equatable {
+        let rowHoverFill: Color
+        let selectedRowFill: Color
+        let selectedRowBorder: Color
+        let selectedRowPrimaryText: Color
+        let selectedRowSecondaryText: Color
+        let matchedText: Color
+        let selectedMatchedText: Color
+        let snippetHighlightFill: Color
+        let snippetHighlightText: Color
+        let selectedSnippetHighlightFill: Color
+        let selectedSnippetHighlightText: Color
+        let activeToggleFill: Color
+        let activeToggleBorder: Color
+        let activeToggleForeground: Color
+        let inactiveToggleFill: Color
+        let inactiveToggleBorder: Color
+        let inactiveToggleForeground: Color
+        let errorBannerFill: Color
+        let errorBannerBorder: Color
+        let errorBannerText: Color
+    }
+
     let isBrandSkin: Bool
     let reduceTransparency: Bool
     let isHighContrast: Bool
@@ -47,6 +70,7 @@ struct SurfaceTheme: Equatable {
     let selection: Color
     let accent: Color
     let inlineControl: InlineControlTokens
+    let discovery: DiscoveryTokens
     let markdown: MarkdownTokens
 
     var sidebarOutlineBackgroundColor: NSColor {
@@ -94,6 +118,28 @@ struct SurfaceTheme: Equatable {
                     secondaryBackground: BrandPalette.surface,
                     border: border,
                     copiedForeground: BrandPalette.folderGreen
+                ),
+                discovery: DiscoveryTokens(
+                    rowHoverFill: BrandPalette.divider.opacity(isHighContrast ? 0.55 : 0.35),
+                    selectedRowFill: BrandPalette.selection,
+                    selectedRowBorder: isHighContrast ? BrandPalette.primaryText : BrandPalette.primaryAction.opacity(0.6),
+                    selectedRowPrimaryText: BrandPalette.primaryText,
+                    selectedRowSecondaryText: isHighContrast ? BrandPalette.primaryText : BrandPalette.secondaryText,
+                    matchedText: BrandPalette.primaryAction,
+                    selectedMatchedText: BrandPalette.primaryText,
+                    snippetHighlightFill: BrandPalette.primaryAction.opacity(isHighContrast ? 0.28 : 0.18),
+                    snippetHighlightText: BrandPalette.primaryText,
+                    selectedSnippetHighlightFill: BrandPalette.primaryAction,
+                    selectedSnippetHighlightText: BrandPalette.surface,
+                    activeToggleFill: BrandPalette.primaryAction.opacity(isHighContrast ? 0.24 : 0.15),
+                    activeToggleBorder: isHighContrast ? BrandPalette.primaryAction : BrandPalette.primaryAction.opacity(0.55),
+                    activeToggleForeground: BrandPalette.primaryAction,
+                    inactiveToggleFill: BrandPalette.surface,
+                    inactiveToggleBorder: border,
+                    inactiveToggleForeground: isHighContrast ? BrandPalette.primaryText : BrandPalette.secondaryText,
+                    errorBannerFill: Color(nsColor: .systemRed).opacity(isHighContrast ? 0.18 : 0.12),
+                    errorBannerBorder: Color(nsColor: .systemRed).opacity(isHighContrast ? 0.85 : 0.45),
+                    errorBannerText: BrandPalette.primaryText
                 ),
                 markdown: MarkdownTokens(
                     background: BrandPalette.surface,
@@ -154,6 +200,38 @@ struct SurfaceTheme: Equatable {
                 secondaryBackground: Color(nsColor: .controlBackgroundColor),
                 border: divider,
                 copiedForeground: Color(nsColor: .systemGreen)
+            ),
+            discovery: DiscoveryTokens(
+                rowHoverFill: Color.primary.opacity(isHighContrast ? 0.14 : (reduceTransparency ? 0.09 : 0.08)),
+                selectedRowFill: Color(nsColor: .selectedContentBackgroundColor),
+                selectedRowBorder: isHighContrast ? Color(nsColor: .alternateSelectedControlTextColor) : Color.clear,
+                selectedRowPrimaryText: Color(nsColor: .alternateSelectedControlTextColor),
+                selectedRowSecondaryText: isHighContrast
+                    ? Color(nsColor: .alternateSelectedControlTextColor)
+                    : Color(nsColor: .alternateSelectedControlTextColor).opacity(0.82),
+                matchedText: isHighContrast ? .primary : .accentColor,
+                selectedMatchedText: Color(nsColor: .alternateSelectedControlTextColor),
+                snippetHighlightFill: Color.accentColor.opacity(isHighContrast ? 0.34 : (reduceTransparency ? 0.24 : 0.22)),
+                snippetHighlightText: .primary,
+                selectedSnippetHighlightFill: Color(nsColor: .alternateSelectedControlTextColor).opacity(isHighContrast ? 0.28 : 0.22),
+                selectedSnippetHighlightText: Color(nsColor: .alternateSelectedControlTextColor),
+                activeToggleFill: isHighContrast
+                    ? Color(nsColor: .selectedContentBackgroundColor)
+                    : Color.accentColor.opacity(reduceTransparency ? 0.22 : 0.18),
+                activeToggleBorder: isHighContrast
+                    ? Color(nsColor: .alternateSelectedControlTextColor)
+                    : Color.accentColor.opacity(0.55),
+                activeToggleForeground: isHighContrast
+                    ? Color(nsColor: .alternateSelectedControlTextColor)
+                    : .accentColor,
+                inactiveToggleFill: reduceTransparency
+                    ? Color(nsColor: .controlBackgroundColor)
+                    : Color.primary.opacity(0.05),
+                inactiveToggleBorder: chromeBorder,
+                inactiveToggleForeground: isHighContrast ? .primary : .secondary,
+                errorBannerFill: Color(nsColor: .systemRed).opacity(isHighContrast ? 0.24 : 0.14),
+                errorBannerBorder: Color(nsColor: .systemRed).opacity(isHighContrast ? 0.85 : 0.45),
+                errorBannerText: .primary
             ),
             markdown: resolveMarkdown(selectedTheme: selectedTheme, colorScheme: effectiveColorScheme)
         )

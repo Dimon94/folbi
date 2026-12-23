@@ -177,6 +177,19 @@ final class QuickOpenAndIndexTests: XCTestCase {
         XCTAssertEqual(tabA.text, "let a = 999\n")
     }
 
+    func testOpenMissingFileReturnsFalseWithoutCrashing() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let model = try makeIsolatedModel()
+        _ = await model.openRootFolder(root, presentsError: false)
+        let missingFile = root.appendingPathComponent("does-not-exist.swift")
+
+        let opened = await model.openFile(at: missingFile, presentsError: false)
+        XCTAssertFalse(opened)
+        XCTAssertNil(model.documentURL)
+    }
+
     private func makeIsolatedModel(
         fileIndexDelay: Duration? = nil,
         abandonDocumentPrompt: (@MainActor (String, ExternalDocumentState) -> AbandonDocumentDecision)? = nil

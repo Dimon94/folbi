@@ -18,6 +18,7 @@ struct QuickOpenOverlayView: View {
     @State private var selectedIndex = 0
     @State private var keyMonitor: Any?
     @State private var results: [QuickOpenResult] = []
+    @State private var openErrorMessage: String?
 
     private func recomputeResults() {
         results = QuickOpenMatcher.rank(
@@ -78,6 +79,46 @@ struct QuickOpenOverlayView: View {
                 Divider()
                     .overlay(surfaceTheme.divider)
 
+                if let openErrorMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
+                            .accessibilityHidden(true)
+
+                        Text(openErrorMessage)
+                            .font(.caption)
+                            .foregroundStyle(surfaceTheme.discovery.errorBannerText)
+                            .lineLimit(2)
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            self.openErrorMessage = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(surfaceTheme.secondaryText)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("关闭错误提示")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(surfaceTheme.discovery.errorBannerFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(surfaceTheme.discovery.errorBannerBorder, lineWidth: 1)
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
+                    .accessibilityElement(children: .combine)
+                }
+
                 if results.isEmpty {
                     VStack(spacing: 6) {
                         Text(model.isIndexingFiles ? "正在索引文件…" : "没有匹配的文件")
@@ -94,7 +135,11 @@ struct QuickOpenOverlayView: View {
                                     QuickOpenRowView(
                                         result: result,
                                         includeRootName: model.roots.count > 1,
-                                        isSelected: index == clampedSelectedIndex
+                                        isSelected: index == clampedSelectedIndex,
+                                        onActivate: {
+                                            selectedIndex = index
+                                            openResult(result)
+                                        }
                                     )
                                     .id(result.id)
                                     .contentShape(Rectangle())
@@ -108,9 +153,11 @@ struct QuickOpenOverlayView: View {
                         }
                         .frame(maxHeight: 340)
                         .onChange(of: selectedIndex) { _ in
+                            openErrorMessage = nil
                             scrollSelectionIntoView(proxy: proxy)
                         }
                         .onChange(of: query) { _ in
+                            openErrorMessage = nil
                             selectedIndex = 0
                             scrollSelectionIntoView(proxy: proxy)
                         }
@@ -137,6 +184,7 @@ struct QuickOpenOverlayView: View {
             .padding(.top, 52)
             .padding(.horizontal, 20)
             .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: openErrorMessage)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("快速打开")
@@ -149,6 +197,7 @@ struct QuickOpenOverlayView: View {
             removeKeyMonitor()
         }
         .onChange(of: query) { _ in
+            openErrorMessage = nil
             recomputeResults()
         }
         .onChange(of: model.indexedFiles) { _ in
@@ -233,11 +282,14 @@ struct QuickOpenOverlayView: View {
     }
 
     private func openResult(_ result: QuickOpenResult) {
+        openErrorMessage = nil
         Task { @MainActor in
-            let opened = await model.openFile(at: result.file.url)
+            let opened = await model.openFile(at: result.file.url, presentsError: false)
             if opened {
                 onFileOpened()
                 onDismiss()
+            } else {
+                openErrorMessage = "无法打开“\(result.file.fileName)”，请检查文件是否存在或具有读取权限。"
             }
         }
     }
@@ -247,14 +299,17 @@ private struct QuickOpenRowView: View {
     let result: QuickOpenResult
     let includeRootName: Bool
     let isSelected: Bool
+    let onActivate: () -> Void
 
     @Environment(\.surfaceTheme) private var surfaceTheme
+    @State private var isHovered = false
 
     var body: some View {
+        let discovery = surfaceTheme.discovery
         HStack(spacing: 8) {
             Image(systemName: FileTreeIcon.symbolName(for: result.file.url, isDirectory: false))
                 .font(.system(size: 13))
-                .foregroundStyle(isSelected ? surfaceTheme.primaryText : surfaceTheme.secondaryText)
+                .foregroundStyle(isSelected ? discovery.selectedRowPrimaryText : surfaceTheme.secondaryText)
                 .frame(width: 16)
                 .accessibilityHidden(true)
 
@@ -263,7 +318,8 @@ private struct QuickOpenRowView: View {
                     result.file.fileName,
                     indices: result.matchedFileNameIndices,
                     baseSize: 13,
-                    baseColor: surfaceTheme.primaryText
+                    baseColor: isSelected ? discovery.selectedRowPrimaryText : surfaceTheme.primaryText,
+                    matchedColor: isSelected ? discovery.selectedMatchedText : discovery.matchedText
                 ))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -272,7 +328,8 @@ private struct QuickOpenRowView: View {
                     result.file.displayPath(includeRootName: includeRootName),
                     indices: result.matchedPathIndices,
                     baseSize: 11,
-                    baseColor: surfaceTheme.secondaryText
+                    baseColor: isSelected ? discovery.selectedRowSecondaryText : surfaceTheme.secondaryText,
+                    matchedColor: isSelected ? discovery.selectedMatchedText : discovery.matchedText
                 ))
                 .lineLimit(1)
                 .truncationMode(.head)
@@ -285,25 +342,33 @@ private struct QuickOpenRowView: View {
         .background {
             if isSelected {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(surfaceTheme.selection.opacity(surfaceTheme.isBrandSkin ? 1 : 0.28))
+                    .fill(discovery.selectedRowFill)
+            } else if isHovered {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(discovery.rowHoverFill)
             }
         }
         .overlay {
-            if isSelected && surfaceTheme.isHighContrast {
+            if isSelected && (surfaceTheme.isHighContrast || surfaceTheme.isBrandSkin) {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(surfaceTheme.chromeBorder, lineWidth: 1)
+                    .strokeBorder(discovery.selectedRowBorder, lineWidth: 1)
             }
         }
+        .onHover { isHovered = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(result.file.fileName)，\(result.file.displayPath(includeRootName: includeRootName))")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction {
+            onActivate()
+        }
     }
 
     private func highlightedText(
         _ string: String,
         indices: [Int],
         baseSize: CGFloat,
-        baseColor: Color
+        baseColor: Color,
+        matchedColor: Color
     ) -> AttributedString {
         guard !indices.isEmpty else {
             var plain = AttributedString(string)
@@ -312,12 +377,16 @@ private struct QuickOpenRowView: View {
             return plain
         }
         let matchSet = Set(indices)
+        let shouldUnderline = isSelected || surfaceTheme.isHighContrast
         var attributed = AttributedString()
         for (index, character) in Array(string).enumerated() {
             var segment = AttributedString(String(character))
             if matchSet.contains(index) {
                 segment.font = .system(size: baseSize, weight: .semibold)
-                segment.foregroundColor = surfaceTheme.accent
+                segment.foregroundColor = matchedColor
+                if shouldUnderline {
+                    segment[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
+                }
             } else {
                 segment.font = .system(size: baseSize)
                 segment.foregroundColor = baseColor

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Folbi
 
@@ -139,6 +140,126 @@ final class ProjectSearchTests: XCTestCase {
         let clampedRange = clampedTarget.utf16Range(in: text)
         XCTAssertEqual(clampedRange.location, (text as NSString).length)
         XCTAssertEqual(clampedRange.length, 0)
+    }
+
+    func testProjectSearchKeyboardNavigatorMovesCollapsesAndExpandsGroups() {
+        let root = URL(fileURLWithPath: "/tmp/project", isDirectory: true)
+        let fileA = IndexedWorkspaceFile(
+            url: root.appendingPathComponent("A.swift"),
+            rootURL: root,
+            relativePath: "A.swift",
+            fileSize: 64
+        )
+        let fileB = IndexedWorkspaceFile(
+            url: root.appendingPathComponent("B.swift"),
+            rootURL: root,
+            relativePath: "B.swift",
+            fileSize: 64
+        )
+        let matchA1 = ProjectSearchLineMatch(
+            id: "a1",
+            fileURL: fileA.url,
+            lineNumber: 10,
+            column: 5,
+            matchUTF16Length: 6,
+            lineText: "let symbol = 1",
+            matchUTF16LocationInSnippet: 4,
+            matchUTF16LengthInSnippet: 6
+        )
+        let matchB1 = ProjectSearchLineMatch(
+            id: "b1",
+            fileURL: fileB.url,
+            lineNumber: 20,
+            column: 5,
+            matchUTF16Length: 6,
+            lineText: "let symbol = 2",
+            matchUTF16LocationInSnippet: 4,
+            matchUTF16LengthInSnippet: 6
+        )
+        let groups = [
+            ProjectSearchFileGroup(file: fileA, matches: [matchA1]),
+            ProjectSearchFileGroup(file: fileB, matches: [matchB1])
+        ]
+
+        let allItems = ProjectSearchKeyboardNavigator.visibleItems(groups: groups, collapsedFileURLs: [])
+        XCTAssertEqual(allItems, [.fileGroup(fileA.url), .match(matchA1), .fileGroup(fileB.url), .match(matchB1)])
+
+        let first = ProjectSearchKeyboardNavigator.moveSelection(current: nil, delta: 1, items: allItems)
+        XCTAssertEqual(first, .fileGroup(fileA.url))
+
+        let second = ProjectSearchKeyboardNavigator.moveSelection(current: first, delta: 1, items: allItems)
+        XCTAssertEqual(second, .match(matchA1))
+
+        let leftFromMatch = ProjectSearchKeyboardNavigator.handleLeftArrow(current: second, collapsedFileURLs: [])
+        XCTAssertEqual(leftFromMatch.selected, .fileGroup(fileA.url))
+        XCTAssertTrue(leftFromMatch.collapsedFileURLs.isEmpty)
+
+        let leftFromGroup = ProjectSearchKeyboardNavigator.handleLeftArrow(
+            current: leftFromMatch.selected,
+            collapsedFileURLs: leftFromMatch.collapsedFileURLs
+        )
+        XCTAssertEqual(leftFromGroup.selected, .fileGroup(fileA.url))
+        XCTAssertTrue(leftFromGroup.collapsedFileURLs.contains(fileA.url))
+
+        let collapsedItems = ProjectSearchKeyboardNavigator.visibleItems(
+            groups: groups,
+            collapsedFileURLs: leftFromGroup.collapsedFileURLs
+        )
+        XCTAssertEqual(collapsedItems, [.fileGroup(fileA.url), .fileGroup(fileB.url), .match(matchB1)])
+
+        let rightToExpand = ProjectSearchKeyboardNavigator.handleRightArrow(
+            current: .fileGroup(fileA.url),
+            groups: groups,
+            collapsedFileURLs: leftFromGroup.collapsedFileURLs
+        )
+        XCTAssertEqual(rightToExpand.selected, .fileGroup(fileA.url))
+        XCTAssertFalse(rightToExpand.collapsedFileURLs.contains(fileA.url))
+
+        let rightIntoMatch = ProjectSearchKeyboardNavigator.handleRightArrow(
+            current: rightToExpand.selected,
+            groups: groups,
+            collapsedFileURLs: rightToExpand.collapsedFileURLs
+        )
+        XCTAssertEqual(rightIntoMatch.selected, .match(matchA1))
+    }
+
+    func testProjectSearchEmptyStateDistinguishesIndexingHiddenFiltersAndNoMatches() {
+        XCTAssertEqual(
+            ProjectSearchEmptyState.resolve(isIndexingFiles: true, activeFilterCount: 1, showsFilterFields: false),
+            .indexing
+        )
+        XCTAssertEqual(
+            ProjectSearchEmptyState.resolve(isIndexingFiles: false, activeFilterCount: 2, showsFilterFields: false),
+            .filteredEmpty(activeFilterCount: 2, filtersHidden: true)
+        )
+        XCTAssertEqual(
+            ProjectSearchEmptyState.resolve(isIndexingFiles: false, activeFilterCount: 1, showsFilterFields: true),
+            .filteredEmpty(activeFilterCount: 1, filtersHidden: false)
+        )
+        XCTAssertEqual(
+            ProjectSearchEmptyState.resolve(isIndexingFiles: false, activeFilterCount: 0, showsFilterFields: false),
+            .noMatches
+        )
+    }
+
+    func testDiscoveryFocusStateRevealsCollapsedSidebarAndTogglesQuickOpen() {
+        var focusState = DiscoveryFocusState(
+            columnVisibility: .detailOnly,
+            sidebarMode: .files,
+            isQuickOpenPresented: true,
+            projectSearchFocusTrigger: 0
+        )
+
+        focusState.revealProjectSearch()
+        XCTAssertEqual(focusState.columnVisibility, .all)
+        XCTAssertEqual(focusState.sidebarMode, .search)
+        XCTAssertFalse(focusState.isQuickOpenPresented)
+        XCTAssertEqual(focusState.projectSearchFocusTrigger, 1)
+
+        XCTAssertTrue(focusState.toggleQuickOpen())
+        XCTAssertTrue(focusState.isQuickOpenPresented)
+        XCTAssertFalse(focusState.toggleQuickOpen())
+        XCTAssertFalse(focusState.isQuickOpenPresented)
     }
 
     private struct SearchOutcome {

@@ -51,6 +51,30 @@ enum SidebarMode: Hashable, Identifiable {
     }
 }
 
+struct DiscoveryFocusState: Equatable {
+    var columnVisibility: NavigationSplitViewVisibility = .all
+    var sidebarMode: SidebarMode = .files
+    var isQuickOpenPresented = false
+    var projectSearchFocusTrigger = 0
+
+    mutating func revealProjectSearch() {
+        columnVisibility = .all
+        isQuickOpenPresented = false
+        sidebarMode = .search
+        projectSearchFocusTrigger &+= 1
+    }
+
+    @discardableResult
+    mutating func toggleQuickOpen() -> Bool {
+        isQuickOpenPresented.toggle()
+        return isQuickOpenPresented
+    }
+}
+
+private final class WeakResponderBox {
+    weak var responder: NSResponder?
+}
+
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
     private let historyToggle: AnyPublisher<Void, Never>
@@ -67,9 +91,8 @@ struct ContentView: View {
     }
 
     @State private var detailMode: DetailViewMode = .content
-    @State private var sidebarMode: SidebarMode = .files
-    @State private var isQuickOpenPresented = false
-    @State private var projectSearchFocusTrigger = 0
+    @State private var discoveryFocus = DiscoveryFocusState()
+    @State private var quickOpenPreviousResponder = WeakResponderBox()
     @StateObject private var projectSearchState = ProjectSearchState()
     @State private var editorStates: [UUID: SourceEditorState] = [:]
     @Environment(\.appearanceMode) private var appearanceMode
@@ -157,13 +180,13 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $discoveryFocus.columnVisibility) {
             Group {
                 if model.roots.isEmpty {
                     EmptySidebar(model: model)
                 } else {
                     VStack(spacing: 0) {
-                        Picker("侧边栏模式", selection: $sidebarMode) {
+                        Picker("侧边栏模式", selection: $discoveryFocus.sidebarMode) {
                             Text(SidebarMode.files.title).tag(SidebarMode.files)
                             Text(SidebarMode.search.title).tag(SidebarMode.search)
                         }
@@ -177,7 +200,7 @@ struct ContentView: View {
                         Divider()
                             .overlay(surfaceTheme.divider)
 
-                        if sidebarMode == .files {
+                        if discoveryFocus.sidebarMode == .files {
                             FolderTreeView(model: model) {
                                 detailMode = .content
                             }
@@ -192,7 +215,9 @@ struct ContentView: View {
                             ProjectSearchSidebarView(
                                 model: model,
                                 searchState: projectSearchState,
-                                focusTrigger: projectSearchFocusTrigger,
+                                focusTrigger: discoveryFocus.projectSearchFocusTrigger,
+                                hostWindow: focusWindow(),
+                                isKeyboardNavigationEnabled: !discoveryFocus.isQuickOpenPresented,
                                 onSelectMatch: { match in
                                     Task { @MainActor in
                                         let opened = await model.openFile(
@@ -203,6 +228,9 @@ struct ContentView: View {
                                         )
                                         if opened {
                                             detailMode = .content
+                                            if model.splitMode.isMarkdownPreviewSplit {
+                                                model.closeSplitPane()
+                                            }
                                         }
                                     }
                                 }
@@ -391,8 +419,12 @@ struct ContentView: View {
                 return
             }
             guard !model.roots.isEmpty else { return }
-            resignEditorFocus()
-            isQuickOpenPresented = true
+            if discoveryFocus.toggleQuickOpen() {
+                quickOpenPreviousResponder.responder = focusWindow()?.firstResponder
+                resignEditorFocus()
+            } else {
+                restoreQuickOpenPreviousResponder()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusProjectSearch)) { notification in
             if let targetID = notification.object as? UUID {
@@ -401,35 +433,46 @@ struct ContentView: View {
                 return
             }
             guard !model.roots.isEmpty else { return }
-            isQuickOpenPresented = false
-            sidebarMode = .search
-            projectSearchFocusTrigger &+= 1
+            quickOpenPreviousResponder.responder = nil
+            if reduceMotion {
+                discoveryFocus.revealProjectSearch()
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    discoveryFocus.revealProjectSearch()
+                }
+            }
         }
         .onChange(of: model.roots.map(\.url)) { rootURLs in
             projectSearchState.clearResults()
             if rootURLs.isEmpty {
-                isQuickOpenPresented = false
-                sidebarMode = .files
+                quickOpenPreviousResponder.responder = nil
+                discoveryFocus.isQuickOpenPresented = false
+                discoveryFocus.sidebarMode = .files
             }
         }
         .onDisappear {
             projectSearchState.clearResults()
         }
         .overlay {
-            if isQuickOpenPresented && !model.roots.isEmpty {
+            if discoveryFocus.isQuickOpenPresented && !model.roots.isEmpty {
                 QuickOpenOverlayView(
                     model: model,
                     hostWindow: focusWindow(),
                     onDismiss: {
-                        isQuickOpenPresented = false
+                        discoveryFocus.isQuickOpenPresented = false
+                        restoreQuickOpenPreviousResponder()
                     },
                     onFileOpened: {
+                        quickOpenPreviousResponder.responder = nil
                         detailMode = .content
+                        if model.splitMode.isMarkdownPreviewSplit {
+                            model.closeSplitPane()
+                        }
                     }
                 )
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isQuickOpenPresented)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: discoveryFocus.isQuickOpenPresented)
     }
 
     @ViewBuilder
@@ -516,6 +559,16 @@ struct ContentView: View {
     @MainActor
     private func resignEditorFocus() {
         Self.resignEditorFocus(in: focusWindow())
+    }
+
+    @MainActor
+    private func restoreQuickOpenPreviousResponder() {
+        let responder = quickOpenPreviousResponder.responder
+        quickOpenPreviousResponder.responder = nil
+        guard let responder, let window = focusWindow() else { return }
+        DispatchQueue.main.async {
+            window.makeFirstResponder(responder)
+        }
     }
 
     @MainActor
@@ -1043,6 +1096,12 @@ private struct EditorPane: View {
         let position = CursorPosition(range: range)
         editorState.cursorPositions = [position]
         controller.setCursorPositions([position], scrollToVisible: true)
+        if let textView = controller.textView {
+            textView.window?.makeFirstResponder(textView)
+            DispatchQueue.main.async {
+                textView.window?.makeFirstResponder(textView)
+            }
+        }
         model.consumePendingEditorNavigation(id: target.id)
     }
 
