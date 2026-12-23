@@ -100,45 +100,49 @@ final class DetailViewModeTests: XCTestCase {
 
         XCTAssertTrue(mode.showsDocumentToolbarItems)
         XCTAssertFalse(mode.isShowingHistory)
-        XCTAssertFalse(mode.isPreviewing(documentURL: markdownURL))
 
         mode.select(segment: .markdownPreview, content: content, gitHistory: history) {
             resignCount += 1
         }
-        XCTAssertEqual(resignCount, 1)
-        XCTAssertTrue(mode.isPreviewing(documentURL: markdownURL))
+        XCTAssertEqual(resignCount, 0)
         XCTAssertFalse(mode.isShowingHistory)
         XCTAssertTrue(mode.showsDocumentToolbarItems)
-        XCTAssertEqual(mode.activeSegment(content: content, hasGitHistory: true), .markdownPreview)
-
-        mode.select(segment: .markdownPreview, content: content, gitHistory: history) {
-            resignCount += 1
-        }
-        XCTAssertEqual(resignCount, 1)
+        XCTAssertEqual(
+            mode.activeSegment(content: content, hasGitHistory: true, isPreviewingMarkdown: true),
+            .markdownPreview
+        )
 
         mode.select(segment: .gitHistory, content: content, gitHistory: history) {
             resignCount += 1
         }
         await history.waitForPendingTasks()
-        XCTAssertEqual(resignCount, 2)
+        XCTAssertEqual(resignCount, 1)
         XCTAssertTrue(mode.isShowingHistory)
-        XCTAssertFalse(mode.isPreviewing(documentURL: markdownURL))
         XCTAssertFalse(mode.showsDocumentToolbarItems)
         XCTAssertTrue(mode.historyModel === history)
         XCTAssertEqual(history.commits.count, 1)
-        XCTAssertEqual(mode.activeSegment(content: content, hasGitHistory: true), .gitHistory)
+        XCTAssertEqual(
+            mode.activeSegment(content: content, hasGitHistory: true, isPreviewingMarkdown: true),
+            .gitHistory
+        )
 
         mode.select(segment: .gitHistory, content: content, gitHistory: history) {
             resignCount += 1
         }
-        XCTAssertEqual(resignCount, 2)
+        XCTAssertEqual(resignCount, 1)
+
+        mode.select(segment: .markdownPreview, content: content, gitHistory: history) {
+            resignCount += 1
+        }
+        XCTAssertEqual(resignCount, 1)
+        XCTAssertFalse(mode.isShowingHistory)
+        XCTAssertTrue(mode.showsDocumentToolbarItems)
 
         mode.select(segment: .content, content: content, gitHistory: history) {
             resignCount += 1
         }
-        XCTAssertEqual(resignCount, 2)
+        XCTAssertEqual(resignCount, 1)
         XCTAssertFalse(mode.isShowingHistory)
-        XCTAssertFalse(mode.isPreviewing(documentURL: markdownURL))
         XCTAssertTrue(mode.showsDocumentToolbarItems)
         XCTAssertEqual(mode.activeSegment(content: content, hasGitHistory: true), .content)
     }
@@ -166,45 +170,21 @@ final class DetailViewModeTests: XCTestCase {
         XCTAssertFalse(mode.isShowingHistory)
     }
 
-    func testToggleMarkdownPreviewSwitchesBetweenContentPreviewAndFromHistory() throws {
-        let repository = try GitTestSupport.makeRepository()
-        defer { try? FileManager.default.removeItem(at: repository) }
-        try GitTestSupport.commitText("# Hello\n", path: "README.md", subject: "initial", in: repository)
-        let history = try XCTUnwrap(GitHistoryModel(repositoryURL: repository))
-
-        let markdownContent: WorkspaceContent = .document(markdownURL)
-        var mode: DetailViewMode = .content
-        var resignCount = 0
-
-        mode.toggleMarkdownPreview(content: markdownContent) { resignCount += 1 }
-        XCTAssertEqual(resignCount, 1)
-        XCTAssertTrue(mode.isPreviewing(documentURL: markdownURL))
-
-        mode.toggleMarkdownPreview(content: markdownContent) { resignCount += 1 }
-        XCTAssertEqual(resignCount, 1)
-        XCTAssertEqual(mode.activeSegment(content: markdownContent, hasGitHistory: true), .content)
-
-        mode = .gitHistory(history)
-        mode.toggleMarkdownPreview(content: markdownContent) { resignCount += 1 }
-        XCTAssertEqual(resignCount, 2)
-        XCTAssertTrue(mode.isPreviewing(documentURL: markdownURL))
-        XCTAssertFalse(mode.isShowingHistory)
-
-        mode = .content
-        mode.toggleMarkdownPreview(content: .document(swiftURL)) { resignCount += 1 }
-        XCTAssertEqual(resignCount, 2)
-        XCTAssertFalse(mode.isPreviewing(documentURL: swiftURL))
-    }
-
     func testActiveSegmentClampsWhenContextNoLongerMatchesMode() throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
         try GitTestSupport.commitText("a\n", path: "a.txt", subject: "initial", in: repository)
         let history = try XCTUnwrap(GitHistoryModel(repositoryURL: repository))
 
-        let previewMode: DetailViewMode = .markdownPreview(markdownURL)
-        XCTAssertEqual(previewMode.activeSegment(content: .document(swiftURL), hasGitHistory: true), .content)
-        XCTAssertEqual(previewMode.activeSegment(content: nil, hasGitHistory: true), .content)
+        let contentMode: DetailViewMode = .content
+        XCTAssertEqual(
+            contentMode.activeSegment(content: .document(swiftURL), hasGitHistory: true, isPreviewingMarkdown: true),
+            .content
+        )
+        XCTAssertEqual(
+            contentMode.activeSegment(content: nil, hasGitHistory: true, isPreviewingMarkdown: true),
+            .content
+        )
 
         let historyMode: DetailViewMode = .gitHistory(history)
         XCTAssertEqual(historyMode.activeSegment(content: .document(markdownURL), hasGitHistory: false), .content)

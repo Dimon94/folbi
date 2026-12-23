@@ -1188,12 +1188,40 @@ final class WorkspaceModel: ObservableObject {
         selectTab(id: tabs[previousIndex].id)
     }
 
+    var canPreviewActiveTab: Bool {
+        activeTab?.isMarkdownPreviewable == true
+    }
+
+    var isPreviewingMarkdown: Bool {
+        splitMode.isMarkdownPreviewSplit && primaryTab?.isMarkdownPreviewable == true
+    }
+
     var canSplitPane: Bool {
         if splitMode.isSplit {
             return true
         }
         guard let primary = primaryTab else { return false }
         return tabs.count > 1 || primary.isMarkdownPreviewable
+    }
+
+    func openMarkdownPreview() {
+        guard let target = activeTab, target.isMarkdownPreviewable else { return }
+        if primaryTabID != target.id {
+            primaryTabID = target.id
+        }
+        splitMode = .markdownPreview(orientation: splitOrientation)
+        focusedPane = .primary
+        normalizePaneState()
+        syncActiveTabProjection()
+        treeSelectionURL = activeTab?.url
+    }
+
+    func toggleMarkdownPreview() {
+        if splitMode.isMarkdownPreviewSplit {
+            closeSplitPane()
+        } else {
+            openMarkdownPreview()
+        }
     }
 
     func toggleSplitPane() {
@@ -1212,6 +1240,12 @@ final class WorkspaceModel: ObservableObject {
         case .splitTabs, .markdownPreview:
             closeSplitPane()
         }
+    }
+
+    func openSplitPane(orientation: SplitOrientation) {
+        setSplitOrientation(orientation)
+        guard !splitMode.isSplit else { return }
+        toggleSplitPane()
     }
 
     func openTabInSecondaryPane(id: UUID) {
@@ -1243,16 +1277,20 @@ final class WorkspaceModel: ObservableObject {
         syncActiveTabProjection()
     }
 
-    func toggleSplitOrientation() {
-        splitOrientation = splitOrientation.toggled
+    func setSplitOrientation(_ orientation: SplitOrientation) {
+        splitOrientation = orientation
         switch splitMode {
         case .single:
             break
         case .splitTabs(let secondaryTabID, _):
-            splitMode = .splitTabs(secondaryTabID: secondaryTabID, orientation: splitOrientation)
+            splitMode = .splitTabs(secondaryTabID: secondaryTabID, orientation: orientation)
         case .markdownPreview:
-            splitMode = .markdownPreview(orientation: splitOrientation)
+            splitMode = .markdownPreview(orientation: orientation)
         }
+    }
+
+    func toggleSplitOrientation() {
+        setSplitOrientation(splitOrientation.toggled)
     }
 
     private func makeTab(content: WorkspaceContent) -> WorkspaceTab {

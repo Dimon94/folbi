@@ -79,17 +79,20 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var isPreviewing: Bool {
-        detailMode.isPreviewing(documentURL: model.primaryTab?.documentURL)
-            || model.splitMode.isMarkdownPreviewSplit
+        model.isPreviewingMarkdown
     }
 
     private var isShowingHistory: Bool {
         detailMode.isShowingHistory
     }
 
+    private var activeTabContent: WorkspaceContent? {
+        model.activeTab?.content ?? model.currentContent
+    }
+
     private var availableSegments: [DetailViewSegment] {
         DetailViewSegment.available(
-            content: model.primaryTab?.content ?? model.currentContent,
+            content: activeTabContent,
             hasGitHistory: model.gitHistory != nil
         )
     }
@@ -97,12 +100,10 @@ struct ContentView: View {
     private var detailSegmentBinding: Binding<DetailViewSegment> {
         Binding(
             get: {
-                if model.splitMode.isMarkdownPreviewSplit && !isShowingHistory {
-                    return .markdownPreview
-                }
-                return detailMode.activeSegment(
-                    content: model.primaryTab?.content ?? model.currentContent,
-                    hasGitHistory: model.gitHistory != nil
+                detailMode.activeSegment(
+                    content: activeTabContent,
+                    hasGitHistory: model.gitHistory != nil,
+                    isPreviewingMarkdown: isPreviewing
                 )
             },
             set: { segment in
@@ -113,22 +114,45 @@ struct ContentView: View {
                         model.closeSplitPane()
                     }
                 case .markdownPreview:
-                    detailMode.select(
-                        segment: .markdownPreview,
-                        content: model.primaryTab?.content ?? model.currentContent,
-                        gitHistory: model.gitHistory,
-                        resignFirstResponder: {}
-                    )
+                    guard model.canPreviewActiveTab else { return }
+                    detailMode = .content
+                    model.openMarkdownPreview()
                 case .gitHistory:
                     detailMode.select(
                         segment: .gitHistory,
-                        content: model.primaryTab?.content ?? model.currentContent,
+                        content: activeTabContent,
                         gitHistory: model.gitHistory,
                         resignFirstResponder: { resignEditorFocus() }
                     )
                 }
             }
         )
+    }
+
+    static func splitControlHelpText(isSplit: Bool) -> String {
+        isSplit ? "关闭分栏（⌘\\）" : "打开分栏（⌘\\）"
+    }
+
+    static func shouldShowPaneHeader(isSplit: Bool, content: WorkspaceContent) -> Bool {
+        if isSplit {
+            return true
+        }
+        switch content {
+        case .document:
+            return false
+        case .image, .readOnlyPreview, .unsupportedFile:
+            return true
+        }
+    }
+
+    static func panePreviewBadgeTitle(for content: WorkspaceContent, isMarkdownPreviewPane: Bool = false) -> String? {
+        if isMarkdownPreviewPane {
+            return "预览"
+        }
+        if case .readOnlyPreview = content {
+            return "预览"
+        }
+        return nil
     }
 
     private var modeSwitcherHelpText: String {
@@ -314,20 +338,38 @@ struct ContentView: View {
 
             if !model.tabs.isEmpty && detailMode.showsDocumentToolbarItems {
                 ToolbarItem(placement: .automatic) {
-                    Button {
-                        if isPreviewing && !model.splitMode.isSplit {
-                            detailMode = .content
-                        } else {
+                    Menu {
+                        ForEach(SplitOrientation.allCases) { orientation in
+                            Button {
+                                model.openSplitPane(orientation: orientation)
+                            } label: {
+                                if model.splitOrientation == orientation {
+                                    Label(orientation.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(orientation.displayName)
+                                }
+                            }
+                            .disabled(!model.canSplitPane && !model.splitMode.isSplit)
+                        }
+
+                        Divider()
+
+                        Button(model.splitMode.isSplit ? "关闭分栏" : "打开分栏") {
                             model.toggleSplitPane()
                         }
+                        .disabled(!model.canSplitPane)
                     } label: {
                         Label(
-                            model.splitMode.isSplit || isPreviewing ? "关闭分栏" : "切换分栏",
+                            model.splitMode.isSplit ? "关闭分栏" : "打开分栏",
                             systemImage: model.splitOrientation.symbolName
                         )
+                        .foregroundStyle(model.splitMode.isSplit ? surfaceTheme.accent : surfaceTheme.primaryText)
+                    } primaryAction: {
+                        model.toggleSplitPane()
                     }
-                    .disabled(!model.canSplitPane && !isPreviewing)
-                    .help("切换分栏（⌘\\）")
+                    .tint(model.splitMode.isSplit ? surfaceTheme.accent : nil)
+                    .disabled(!model.canSplitPane)
+                    .help(Self.splitControlHelpText(isSplit: model.splitMode.isSplit))
                 }
             }
 
@@ -335,7 +377,7 @@ struct ContentView: View {
                 ToolbarItem(placement: .automatic) {
                     Picker("视图模式", selection: detailSegmentBinding) {
                         ForEach(availableSegments) { segment in
-                            Text(segment.title(documentURL: model.primaryTab?.documentURL))
+                            Text(segment.title(documentURL: model.activeTab?.documentURL ?? model.documentURL))
                                 .tag(segment)
                         }
                     }
@@ -347,7 +389,7 @@ struct ContentView: View {
                 }
             }
         }
-        .onChange(of: model.primaryTabID) { _ in
+        .onChange(of: model.activeTabID) { _ in
             detailMode = .content
         }
         .onChange(of: model.tabs.map(\.id)) { tabIDs in
@@ -371,14 +413,14 @@ struct ContentView: View {
             } else if let window = focusWindow(), !window.isKeyWindow {
                 return
             }
-            if model.splitMode.isMarkdownPreviewSplit {
-                model.closeSplitPane()
+            guard model.canPreviewActiveTab || model.isPreviewingMarkdown else { return }
+            if detailMode.isShowingHistory {
                 detailMode = .content
+                if !model.isPreviewingMarkdown {
+                    model.openMarkdownPreview()
+                }
             } else {
-                detailMode.toggleMarkdownPreview(
-                    content: model.primaryTab?.content ?? model.currentContent,
-                    resignFirstResponder: {}
-                )
+                model.toggleMarkdownPreview()
             }
         }
         .onReceive(historyToggle) { _ in
@@ -435,21 +477,26 @@ struct ContentView: View {
     @ViewBuilder
     private var detailContentView: some View {
         if let primaryTab = model.primaryTab {
-            if isPreviewing, let documentURL = primaryTab.documentURL {
-                splitContainer(orientation: model.splitOrientation) {
+            if case .markdownPreview(let orientation) = model.splitMode,
+               let documentURL = primaryTab.documentURL {
+                splitContainer(orientation: orientation) {
                     DetailPaneView(
                         model: model,
                         tab: primaryTab,
                         pane: .primary,
                         isEditable: !isShowingHistory,
                         isFocusedPane: true,
-                        showsFocusIndicator: false,
+                        showsFocusIndicator: true,
+                        showsPaneHeader: true,
                         editorState: editorStateBinding(for: primaryTab.id)
                     )
                     LiveMarkdownPreviewPane(
                         tab: primaryTab,
                         documentURL: documentURL,
-                        rootURL: model.root(containing: documentURL)?.url
+                        rootURL: model.root(containing: documentURL)?.url,
+                        onClose: {
+                            model.closeSplitPane()
+                        }
                     )
                 }
             } else if case .splitTabs(_, let orientation) = model.splitMode,
@@ -462,6 +509,7 @@ struct ContentView: View {
                         isEditable: !isShowingHistory,
                         isFocusedPane: model.focusedPane == .primary,
                         showsFocusIndicator: true,
+                        showsPaneHeader: true,
                         editorState: editorStateBinding(for: primaryTab.id)
                     )
                     DetailPaneView(
@@ -471,6 +519,7 @@ struct ContentView: View {
                         isEditable: !isShowingHistory,
                         isFocusedPane: model.focusedPane == .secondary,
                         showsFocusIndicator: true,
+                        showsPaneHeader: true,
                         editorState: editorStateBinding(for: secondaryTab.id)
                     )
                 }
@@ -482,6 +531,7 @@ struct ContentView: View {
                     isEditable: !isShowingHistory,
                     isFocusedPane: true,
                     showsFocusIndicator: false,
+                    showsPaneHeader: Self.shouldShowPaneHeader(isSplit: false, content: primaryTab.content),
                     editorState: editorStateBinding(for: primaryTab.id)
                 )
             }
@@ -689,6 +739,98 @@ private struct EmptyEditor: View {
     }
 }
 
+private struct DetailPaneHeaderView: View {
+    let title: String
+    let symbolName: String
+    let pathHelpText: String
+    let isFocusedPane: Bool
+    let showsFocusIndicator: Bool
+    let showsDirtyIndicator: Bool
+    let showsIssueIndicator: Bool
+    let previewBadgeTitle: String?
+    let closeHelpText: String
+    let closeAccessibilityLabel: String
+    let onClose: () -> Void
+
+    @Environment(\.surfaceTheme) private var surfaceTheme
+    @State private var isCloseHovering = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                if showsIssueIndicator {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("存在冲突或保存错误")
+                } else if showsDirtyIndicator {
+                    Circle()
+                        .fill(surfaceTheme.accent)
+                        .frame(width: 6, height: 6)
+                        .accessibilityLabel("未保存")
+                }
+
+                Image(systemName: symbolName)
+                    .font(.system(size: 11))
+                    .foregroundStyle(isFocusedPane ? surfaceTheme.primaryText : surfaceTheme.secondaryText)
+                    .accessibilityHidden(true)
+
+                Text(title)
+                    .font(.system(size: 12, weight: isFocusedPane ? .medium : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(isFocusedPane ? surfaceTheme.primaryText : surfaceTheme.secondaryText)
+
+                if let previewBadgeTitle {
+                    Text(previewBadgeTitle)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(surfaceTheme.accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(surfaceTheme.accent.opacity(0.12))
+                        )
+                }
+
+                Spacer(minLength: 4)
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(isCloseHovering ? surfaceTheme.primaryText : surfaceTheme.secondaryText)
+                        .frame(width: 18, height: 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(isCloseHovering ? surfaceTheme.primaryText.opacity(0.08) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    isCloseHovering = hovering
+                }
+                .help(closeHelpText)
+                .accessibilityLabel(closeAccessibilityLabel)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
+            .background(surfaceTheme.headerSurface)
+            .overlay(alignment: .top) {
+                if showsFocusIndicator {
+                    Rectangle()
+                        .fill(isFocusedPane ? surfaceTheme.accent : Color.clear)
+                        .frame(height: 2)
+                }
+            }
+            .help(pathHelpText)
+
+            Divider()
+                .overlay(surfaceTheme.divider)
+        }
+    }
+}
+
 private struct DetailPaneView: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var tab: WorkspaceTab
@@ -696,12 +838,31 @@ private struct DetailPaneView: View {
     let isEditable: Bool
     let isFocusedPane: Bool
     let showsFocusIndicator: Bool
+    let showsPaneHeader: Bool
     let editorState: Binding<SourceEditorState>
     @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
         VStack(spacing: 0) {
-            if showsFocusIndicator {
+            if showsPaneHeader {
+                DetailPaneHeaderView(
+                    title: tab.displayName,
+                    symbolName: FileTreeIcon.symbolName(for: tab.url, isDirectory: false),
+                    pathHelpText: tab.url.path,
+                    isFocusedPane: isFocusedPane,
+                    showsFocusIndicator: showsFocusIndicator,
+                    showsDirtyIndicator: tab.isDirty,
+                    showsIssueIndicator: tab.externalDocumentState.hasIssue || tab.automaticSaveError != nil,
+                    previewBadgeTitle: ContentView.panePreviewBadgeTitle(for: tab.content),
+                    closeHelpText: "关闭 \(tab.displayName)",
+                    closeAccessibilityLabel: "关闭 \(tab.displayName)",
+                    onClose: {
+                        Task {
+                            _ = await model.closeTab(id: tab.id)
+                        }
+                    }
+                )
+            } else if showsFocusIndicator {
                 Rectangle()
                     .fill(isFocusedPane ? surfaceTheme.accent : surfaceTheme.divider)
                     .frame(height: 2)
@@ -767,23 +928,42 @@ private struct LiveMarkdownPreviewPane: View {
     @ObservedObject var tab: WorkspaceTab
     let documentURL: URL
     let rootURL: URL?
+    let onClose: () -> Void
     @StateObject private var controller: LiveMarkdownPreviewController
 
-    init(tab: WorkspaceTab, documentURL: URL, rootURL: URL?) {
+    init(tab: WorkspaceTab, documentURL: URL, rootURL: URL?, onClose: @escaping () -> Void) {
         self.tab = tab
         self.documentURL = documentURL
         self.rootURL = rootURL
+        self.onClose = onClose
         _controller = StateObject(
             wrappedValue: LiveMarkdownPreviewController(initialText: tab.text)
         )
     }
 
     var body: some View {
-        MarkdownPreviewView(
-            text: controller.renderedText,
-            documentURL: documentURL,
-            rootURL: rootURL
-        )
+        VStack(spacing: 0) {
+            DetailPaneHeaderView(
+                title: tab.displayName,
+                symbolName: FileTreeIcon.symbolName(for: documentURL, isDirectory: false),
+                pathHelpText: documentURL.path,
+                isFocusedPane: false,
+                showsFocusIndicator: true,
+                showsDirtyIndicator: false,
+                showsIssueIndicator: false,
+                previewBadgeTitle: ContentView.panePreviewBadgeTitle(for: tab.content, isMarkdownPreviewPane: true),
+                closeHelpText: "关闭预览（⌘\\）",
+                closeAccessibilityLabel: "关闭预览",
+                onClose: onClose
+            )
+
+            MarkdownPreviewView(
+                text: controller.renderedText,
+                documentURL: documentURL,
+                rootURL: rootURL
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             controller.bind(tab: tab, documentURL: documentURL)
@@ -1005,17 +1185,28 @@ private struct EditorPane: View {
                     onConsumeNavigation: { id in
                         model.consumePendingEditorNavigation(id: id)
                     },
+                    onFocus: {
+                        model.focusPane(pane)
+                    },
                     onEdit: commitText
                 )
             }
         }
         .accessibilityLabel("\(tab.displayName) 编辑器")
         .onAppear {
+            editorInput.onFocus = {
+                model.focusPane(pane)
+            }
             editorInput.onControllerReady = { controller in
                 applyPendingNavigation(to: controller)
             }
             if let controller = editorInput.controller {
                 applyPendingNavigation(to: controller)
+            }
+        }
+        .onChange(of: pane) { newPane in
+            editorInput.onFocus = {
+                model.focusPane(newPane)
             }
         }
         .onChange(of: model.pendingEditorNavigation) { _ in
@@ -1129,9 +1320,16 @@ private final class DetectedLanguageCache {
 private final class EditorInput: TextViewCoordinator {
     private(set) weak var controller: TextViewController?
     var onControllerReady: ((TextViewController) -> Void)?
+    var onFocus: (() -> Void)?
+    private var eventMonitor: Any?
+
+    deinit {
+        removeEventMonitor()
+    }
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller
+        installEventMonitor()
         let ready = onControllerReady
         DispatchQueue.main.async {
             ready?(controller)
@@ -1139,7 +1337,66 @@ private final class EditorInput: TextViewCoordinator {
     }
 
     func destroy() {
+        removeEventMonitor()
         controller = nil
         onControllerReady = nil
+        onFocus = nil
+    }
+
+    private func installEventMonitor() {
+        removeEventMonitor()
+        eventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+        ) { [weak self] event in
+            self?.handleEvent(event)
+            return event
+        }
+    }
+
+    private func removeEventMonitor() {
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
+    }
+
+    private func handleEvent(_ event: NSEvent) {
+        guard let controller,
+              let window = controller.view.window,
+              event.window === window else {
+            return
+        }
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            if let contentView = window.contentView {
+                let pointInSuperview = contentView.superview?.convert(event.locationInWindow, from: nil)
+                    ?? event.locationInWindow
+                if let hitView = contentView.hitTest(pointInSuperview),
+                   hitView === controller.view || hitView.isDescendant(of: controller.view) {
+                    onFocus?()
+                }
+            }
+        case .keyDown:
+            if event.keyCode == 48 {
+                DispatchQueue.main.async { [weak self] in
+                    self?.syncFocusIfFirstResponder()
+                }
+            } else {
+                syncFocusIfFirstResponder()
+            }
+        default:
+            break
+        }
+    }
+
+    private func syncFocusIfFirstResponder() {
+        guard let controller,
+              let window = controller.view.window,
+              let firstResponder = window.firstResponder as? NSView else {
+            return
+        }
+        if firstResponder === controller.view || firstResponder.isDescendant(of: controller.view) {
+            onFocus?()
+        }
     }
 }
