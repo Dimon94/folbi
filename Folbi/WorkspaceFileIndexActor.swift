@@ -1,5 +1,61 @@
 import Foundation
 
+struct QuickOpenSearchKey: Sendable {
+    let isASCII: Bool
+    let characterCount: Int
+    let asciiMask: UInt64
+    let originalBytes: [UInt8]
+    let loweredBytes: [UInt8]
+    let originalChars: [Character]
+    let loweredChars: [String]
+
+    init(_ string: String) {
+        let utf8View = string.utf8
+        var allASCII = true
+        for byte in utf8View {
+            if byte >= 0x80 || byte == 0x0D {
+                allASCII = false
+                break
+            }
+        }
+
+        if allASCII {
+            var original: [UInt8] = []
+            var lowered: [UInt8] = []
+            original.reserveCapacity(utf8View.count)
+            lowered.reserveCapacity(utf8View.count)
+            var mask: UInt64 = 0
+            for byte in utf8View {
+                original.append(byte)
+                let loweredByte: UInt8 = (byte >= 0x41 && byte <= 0x5A) ? (byte &+ 32) : byte
+                lowered.append(loweredByte)
+                mask |= Self.asciiBit(for: loweredByte)
+            }
+            self.isASCII = true
+            self.characterCount = original.count
+            self.asciiMask = mask
+            self.originalBytes = original
+            self.loweredBytes = lowered
+            self.originalChars = []
+            self.loweredChars = []
+        } else {
+            let chars = Array(string)
+            self.isASCII = false
+            self.characterCount = chars.count
+            self.asciiMask = 0
+            self.originalBytes = []
+            self.loweredBytes = []
+            self.originalChars = chars
+            self.loweredChars = chars.map { $0.lowercased() }
+        }
+    }
+
+    @inline(__always)
+    static func asciiBit(for loweredByte: UInt8) -> UInt64 {
+        UInt64(1) &<< UInt64(loweredByte & 63)
+    }
+}
+
 struct IndexedWorkspaceFile: Equatable, Hashable, Identifiable, Sendable {
     let url: URL
     let rootURL: URL
@@ -7,26 +63,63 @@ struct IndexedWorkspaceFile: Equatable, Hashable, Identifiable, Sendable {
     let relativePath: String
     let fileName: String
     let fileSize: Int
+    let fileNameLength: Int
+    let multiRootDisplayPath: String
+    let fileNameSearchKey: QuickOpenSearchKey
+    let relativePathSearchKey: QuickOpenSearchKey
+    let multiRootDisplayPathSearchKey: QuickOpenSearchKey
 
     var id: URL { url }
 
     init(url: URL, rootURL: URL, relativePath: String, fileSize: Int) {
         let standardizedURL = url.standardizedFileURL
         let standardizedRoot = rootURL.standardizedFileURL
-        self.url = standardizedURL
-        self.rootURL = standardizedRoot
-        self.rootName = standardizedRoot.lastPathComponent.isEmpty
+        let resolvedRootName = standardizedRoot.lastPathComponent.isEmpty
             ? standardizedRoot.path
             : standardizedRoot.lastPathComponent
-        self.relativePath = relativePath
-        self.fileName = standardizedURL.lastPathComponent.isEmpty
+        let resolvedFileName = standardizedURL.lastPathComponent.isEmpty
             ? standardizedURL.path
             : standardizedURL.lastPathComponent
+        let resolvedMultiRootPath = "\(resolvedRootName)/\(relativePath)"
+        let resolvedFileNameKey = QuickOpenSearchKey(resolvedFileName)
+
+        self.url = standardizedURL
+        self.rootURL = standardizedRoot
+        self.rootName = resolvedRootName
+        self.relativePath = relativePath
+        self.fileName = resolvedFileName
         self.fileSize = max(0, fileSize)
+        self.fileNameLength = resolvedFileNameKey.characterCount
+        self.multiRootDisplayPath = resolvedMultiRootPath
+        self.fileNameSearchKey = resolvedFileNameKey
+        self.relativePathSearchKey = QuickOpenSearchKey(relativePath)
+        self.multiRootDisplayPathSearchKey = QuickOpenSearchKey(resolvedMultiRootPath)
     }
 
     func displayPath(includeRootName: Bool) -> String {
-        includeRootName ? "\(rootName)/\(relativePath)" : relativePath
+        includeRootName ? multiRootDisplayPath : relativePath
+    }
+
+    func displayPathSearchKey(includeRootName: Bool) -> QuickOpenSearchKey {
+        includeRootName ? multiRootDisplayPathSearchKey : relativePathSearchKey
+    }
+
+    static func == (lhs: IndexedWorkspaceFile, rhs: IndexedWorkspaceFile) -> Bool {
+        lhs.url == rhs.url
+            && lhs.rootURL == rhs.rootURL
+            && lhs.rootName == rhs.rootName
+            && lhs.relativePath == rhs.relativePath
+            && lhs.fileName == rhs.fileName
+            && lhs.fileSize == rhs.fileSize
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(url)
+        hasher.combine(rootURL)
+        hasher.combine(rootName)
+        hasher.combine(relativePath)
+        hasher.combine(fileName)
+        hasher.combine(fileSize)
     }
 }
 
