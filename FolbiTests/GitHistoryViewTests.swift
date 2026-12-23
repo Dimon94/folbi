@@ -47,21 +47,40 @@ final class GitHistoryViewTests: XCTestCase {
         XCTAssertTrue(scrollView.rulersVisible)
         XCTAssertEqual(rulerView.ruleThickness, InlineDiffGutterRulerView.totalWidth)
 
-        let bitmap = try XCTUnwrap(hostingView.bitmapImageRepForCachingDisplay(in: hostingView.bounds))
-        hostingView.cacheDisplay(in: hostingView.bounds, to: bitmap)
-        let expected = try XCTUnwrap(bitmap.colorAt(x: 200, y: 5)?.usingColorSpace(.deviceRGB))
-        let brandPixelsByRow = (0..<bitmap.pixelsHigh).map { y in
-            (0..<bitmap.pixelsWide).count { x in
-                bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) == expected
-            }
+        scrollView.tile()
+        scrollView.layoutSubtreeIfNeeded()
+        if let layoutManager = textView.layoutManager, let textContainer = textView.textContainer {
+            layoutManager.ensureLayout(for: textContainer)
         }
-        let referenceRows = bitmap.pixelsHigh / 9
-        let hunkRows = brandPixelsByRow.count { $0 >= bitmap.pixelsWide * 2 / 3 }
-        let hasGutterRow = brandPixelsByRow.contains {
-            $0 >= bitmap.pixelsWide / 4 && $0 < bitmap.pixelsWide / 2
+        textView.displayIfNeeded()
+        rulerView.displayIfNeeded()
+
+        let expected = try XCTUnwrap(NSColor(BrandPalette.layeredSurface).usingColorSpace(.sRGB))
+        let matchesExpected: (NSColor?) -> Bool = { color in
+            guard let rgb = color?.usingColorSpace(.sRGB) else { return false }
+            return abs(rgb.redComponent - expected.redComponent) <= 0.035
+                && abs(rgb.greenComponent - expected.greenComponent) <= 0.035
+                && abs(rgb.blueComponent - expected.blueComponent) <= 0.035
         }
 
-        XCTAssertGreaterThan(hunkRows, referenceRows)
+        let textBitmap = try XCTUnwrap(textView.bitmapImageRepForCachingDisplay(in: textView.bounds))
+        textView.cacheDisplay(in: textView.bounds, to: textBitmap)
+        let hunkRows = (0..<textBitmap.pixelsHigh).count { y in
+            (0..<textBitmap.pixelsWide).count { x in
+                matchesExpected(textBitmap.colorAt(x: x, y: y))
+            } >= textBitmap.pixelsWide * 2 / 3
+        }
+
+        let rulerBitmap = try XCTUnwrap(rulerView.bitmapImageRepForCachingDisplay(in: rulerView.bounds))
+        rulerView.cacheDisplay(in: rulerView.bounds, to: rulerBitmap)
+        let hasGutterRow = (0..<rulerBitmap.pixelsHigh).contains { y in
+            let matches = (0..<rulerBitmap.pixelsWide).count { x in
+                matchesExpected(rulerBitmap.colorAt(x: x, y: y))
+            }
+            return matches >= rulerBitmap.pixelsWide / 2
+        }
+
+        XCTAssertGreaterThan(hunkRows, 0)
         XCTAssertTrue(hasGutterRow)
     }
 

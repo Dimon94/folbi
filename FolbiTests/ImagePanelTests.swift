@@ -243,7 +243,7 @@ final class ImagePanelTests: XCTestCase {
         equals expected: Color,
         _ name: String
     ) throws {
-        let renderer = ImageRenderer(content: content.frame(width: 20, height: 20))
+        let renderer = ImageRenderer(content: content.frame(width: 200, height: 200))
         let image = try XCTUnwrap(renderer.nsImage)
         let data = try XCTUnwrap(image.tiffRepresentation)
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))

@@ -141,11 +141,13 @@ final class MultiWindowTabsSplitTests: XCTestCase {
             return .discard
         })
 
-        XCTAssertTrue(await model.openFile(at: fileA))
+        let result144 = await model.openFile(at: fileA)
+        XCTAssertTrue(result144)
         model.text = "let a = 100\n"
         XCTAssertTrue(model.isDirty)
 
-        XCTAssertTrue(await model.openFile(at: fileB))
+        let result148 = await model.openFile(at: fileB)
+        XCTAssertTrue(result148)
         XCTAssertEqual(promptCount, 0)
         XCTAssertEqual(model.tabs.count, 2)
         XCTAssertEqual(model.documentURL, fileB.standardizedFileURL)
@@ -156,10 +158,12 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         XCTAssertTrue(tabA.isDirty)
         XCTAssertEqual(tabA.text, "let a = 100\n")
 
-        XCTAssertTrue(await model.openFile(at: fileC))
+        let result159 = await model.openFile(at: fileC)
+        XCTAssertTrue(result159)
         XCTAssertEqual(model.tabs.count, 3)
 
-        XCTAssertTrue(await model.openFile(at: fileA))
+        let result162 = await model.openFile(at: fileA)
+        XCTAssertTrue(result162)
         XCTAssertEqual(model.tabs.count, 3)
         XCTAssertEqual(model.activeTabID, tabA.id)
         XCTAssertEqual(model.text, "let a = 100\n")
@@ -170,7 +174,8 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         model.selectPreviousTab()
         XCTAssertEqual(model.activeTabID, tabA.id)
 
-        XCTAssertTrue(await model.closeOtherTabs(keeping: tabA.id))
+        let result173 = await model.closeOtherTabs(keeping: tabA.id)
+        XCTAssertTrue(result173)
         XCTAssertEqual(model.tabs.map(\.id), [tabA.id])
     }
 
@@ -185,8 +190,10 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         try "# Readme\n".write(to: readmeFile, atomically: true, encoding: .utf8)
 
         let model = WorkspaceModel()
-        XCTAssertTrue(await model.openFile(at: codeFile))
-        XCTAssertTrue(await model.openFile(at: testFile))
+        let result188 = await model.openFile(at: codeFile)
+        XCTAssertTrue(result188)
+        let result189 = await model.openFile(at: testFile)
+        XCTAssertTrue(result189)
 
         let codeTab = try XCTUnwrap(model.tab(for: codeFile))
         let testTab = try XCTUnwrap(model.tab(for: testFile))
@@ -210,14 +217,16 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         XCTAssertEqual(model.focusedPane, .primary)
         XCTAssertEqual(model.tabs.count, 2)
 
-        XCTAssertTrue(await model.closeTab(id: testTab.id))
+        let result213 = await model.closeTab(id: testTab.id)
+        XCTAssertTrue(result213)
         XCTAssertEqual(model.splitMode, .single)
         XCTAssertEqual(model.primaryTabID, codeTab.id)
         XCTAssertFalse(model.canSplitPane)
         model.toggleSplitPane()
         XCTAssertEqual(model.splitMode, .single)
 
-        XCTAssertTrue(await model.openFile(at: readmeFile))
+        let result220 = await model.openFile(at: readmeFile)
+        XCTAssertTrue(result220)
         let readmeTab = try XCTUnwrap(model.tab(for: readmeFile))
         model.openTabInSecondaryPane(id: readmeTab.id)
         XCTAssertEqual(model.splitMode, .markdownPreview(orientation: .vertical))
@@ -241,17 +250,22 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         try "Keep".write(to: outside, atomically: true, encoding: .utf8)
 
         let model = WorkspaceModel(recentFoldersStore: RecentFoldersStore(userDefaults: defaults))
-        XCTAssertTrue(await model.openRootFolder(root, presentsError: false))
-        XCTAssertTrue(await model.openFile(at: docA))
-        XCTAssertTrue(await model.openFile(at: docB))
-        XCTAssertTrue(await model.openFile(at: outside))
+        let result244 = await model.openRootFolder(root, presentsError: false)
+        XCTAssertTrue(result244)
+        let result245 = await model.openFile(at: docA)
+        XCTAssertTrue(result245)
+        let result246 = await model.openFile(at: docB)
+        XCTAssertTrue(result246)
+        let result247 = await model.openFile(at: outside)
+        XCTAssertTrue(result247)
 
         let tabA = try XCTUnwrap(model.tab(for: docA))
         let tabB = try XCTUnwrap(model.tab(for: docB))
         tabA.text = "A dirty"
         model.openTabInSecondaryPane(id: tabB.id)
 
-        XCTAssertTrue(await model.renameItem(at: folder, to: "guides", presentsError: false))
+        let result254 = await model.renameItem(at: folder, to: "guides", presentsError: false)
+        XCTAssertTrue(result254)
         let renamedFolder = root.appendingPathComponent("guides", isDirectory: true)
         let expectedA = renamedFolder.appendingPathComponent("a.md").standardizedFileURL
         let expectedB = renamedFolder.appendingPathComponent("b.md").standardizedFileURL
@@ -263,7 +277,8 @@ final class MultiWindowTabsSplitTests: XCTestCase {
 
         let savedA = await model.save(tab: tabA)
         XCTAssertTrue(savedA)
-        XCTAssertTrue(await model.trashItem(at: renamedFolder, presentsError: false))
+        let result266 = await model.trashItem(at: renamedFolder, presentsError: false)
+        XCTAssertTrue(result266)
         XCTAssertNil(model.tab(for: expectedA))
         XCTAssertNil(model.tab(for: expectedB))
         XCTAssertEqual(model.tabs.map(\.url), [outside.standardizedFileURL])
