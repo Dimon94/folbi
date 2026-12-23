@@ -1,12 +1,12 @@
 import Combine
 import Foundation
 
-enum WorkspacePane: Equatable, Hashable, Sendable {
+enum WorkspacePane: String, Equatable, Hashable, Sendable, Codable {
     case primary
     case secondary
 }
 
-enum SplitOrientation: String, CaseIterable, Equatable, Hashable, Identifiable, Sendable {
+enum SplitOrientation: String, CaseIterable, Equatable, Hashable, Identifiable, Sendable, Codable {
     case horizontal
     case vertical
 
