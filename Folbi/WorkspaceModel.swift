@@ -1127,6 +1127,153 @@ final class WorkspaceModel: ObservableObject {
         tabs.first { $0.id == id }
     }
 
+    var openDocumentBuffers: [URL: String] {
+        var buffers: [URL: String] = [:]
+        for tab in tabs {
+            if let documentURL = tab.documentURL {
+                buffers[documentURL.standardizedFileURL] = tab.text
+            }
+        }
+        return buffers
+    }
+
+    func replaceProjectMatches(
+        query: ProjectSearchQuery,
+        replacement: String,
+        scope: ProjectReplaceScope,
+        expectedFingerprints: [URL: FileFingerprint] = [:],
+        searchActor: ProjectSearchActor = ProjectSearchActor(),
+        maxDocumentBytes: Int = DocumentIO.maximumDocumentBytes
+    ) async -> ProjectReplaceSummary {
+        guard !query.text.isEmpty else {
+            return ProjectReplaceSummary(
+                replacedMatchCount: 0,
+                modifiedFileCount: 0,
+                modifiedOpenTabCount: 0,
+                modifiedClosedFileCount: 0,
+                skippedFiles: [],
+                regexError: nil
+            )
+        }
+
+        let regex: NSRegularExpression
+        do {
+            regex = try ProjectSearchActor.compileRegex(for: query)
+        } catch {
+            return ProjectReplaceSummary(
+                replacedMatchCount: 0,
+                modifiedFileCount: 0,
+                modifiedOpenTabCount: 0,
+                modifiedClosedFileCount: 0,
+                skippedFiles: [],
+                regexError: error.localizedDescription
+            )
+        }
+
+        let targetFiles: [IndexedWorkspaceFile]
+        let targetMatch: ProjectSearchLineMatch?
+        switch scope {
+        case .allFiles(let files):
+            targetFiles = ProjectSearchActor.filterFiles(
+                files,
+                query: query,
+                maxDocumentBytes: maxDocumentBytes,
+                openTabURLs: Set(openDocumentBuffers.keys)
+            )
+            targetMatch = nil
+        case .singleFile(let file):
+            targetFiles = [file]
+            targetMatch = nil
+        case .singleMatch(let file, let match):
+            targetFiles = [file]
+            targetMatch = match
+        }
+
+        var replacedMatchCount = 0
+        var modifiedOpenTabCount = 0
+        var skippedFiles: [ProjectReplaceSkippedFile] = []
+        var closedFiles: [IndexedWorkspaceFile] = []
+
+        for file in targetFiles {
+            if let openTab = tab(for: file.url), openTab.documentURL != nil {
+                if openTab.externalDocumentState.hasIssue {
+                    skippedFiles.append(
+                        ProjectReplaceSkippedFile(
+                            fileURL: file.url,
+                            relativePath: file.relativePath,
+                            reason: .openTabHasExternalIssue(openTab.externalDocumentState)
+                        )
+                    )
+                    continue
+                }
+                guard openTab.text.utf8.count <= maxDocumentBytes,
+                      !openTab.text.utf8.contains(0) else {
+                    continue
+                }
+                let replaced = ProjectSearchActor.replaceInText(
+                    openTab.text,
+                    query: query,
+                    regex: regex,
+                    replacement: replacement,
+                    targetMatch: targetMatch
+                )
+                guard replaced.replacedCount > 0, replaced.text != openTab.text else {
+                    continue
+                }
+                guard replaced.text.utf8.count <= maxDocumentBytes else {
+                    skippedFiles.append(
+                        ProjectReplaceSkippedFile(
+                            fileURL: file.url,
+                            relativePath: file.relativePath,
+                            reason: .fileTooLarge
+                        )
+                    )
+                    continue
+                }
+                openTab.applyProgrammaticEdit(replaced.text)
+                replacedMatchCount += replaced.replacedCount
+                modifiedOpenTabCount += 1
+            } else {
+                closedFiles.append(file)
+            }
+        }
+
+        var modifiedClosedFileCount = 0
+        if !closedFiles.isEmpty {
+            let closedOutcome = await searchActor.replaceClosedFiles(
+                query: query,
+                replacement: replacement,
+                files: closedFiles,
+                expectedFingerprints: expectedFingerprints,
+                targetMatch: targetMatch,
+                documentIO: documentIO
+            )
+            if let regexError = closedOutcome.regexError {
+                return ProjectReplaceSummary(
+                    replacedMatchCount: replacedMatchCount,
+                    modifiedFileCount: modifiedOpenTabCount,
+                    modifiedOpenTabCount: modifiedOpenTabCount,
+                    modifiedClosedFileCount: 0,
+                    skippedFiles: skippedFiles,
+                    regexError: regexError
+                )
+            }
+            replacedMatchCount += closedOutcome.replacedMatchCount
+            modifiedClosedFileCount = closedOutcome.modifiedFileCount
+            skippedFiles.append(contentsOf: closedOutcome.skippedFiles)
+        }
+
+        skippedFiles.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+        return ProjectReplaceSummary(
+            replacedMatchCount: replacedMatchCount,
+            modifiedFileCount: modifiedOpenTabCount + modifiedClosedFileCount,
+            modifiedOpenTabCount: modifiedOpenTabCount,
+            modifiedClosedFileCount: modifiedClosedFileCount,
+            skippedFiles: skippedFiles,
+            regexError: nil
+        )
+    }
+
     func selectTab(id: UUID, in pane: WorkspacePane? = nil) {
         guard let target = tab(id: id) else { return }
         let targetPane = pane ?? focusedPane

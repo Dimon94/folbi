@@ -465,6 +465,15 @@ private struct ActiveProjectSearchCommands: View {
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
             .disabled(model.roots.isEmpty)
+
+            Button("在文件夹中替换…") {
+                NotificationCenter.default.post(
+                    name: .focusProjectReplace,
+                    object: model.windowID
+                )
+            }
+            .keyboardShortcut("h", modifiers: [.command, .shift])
+            .disabled(model.roots.isEmpty)
         }
     }
 }

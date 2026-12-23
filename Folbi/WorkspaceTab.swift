@@ -58,6 +58,7 @@ final class WorkspaceTab: ObservableObject, Identifiable {
     let id: UUID
     @Published var content: WorkspaceContent
     @Published var documentRevision = 0
+    @Published private(set) var programmaticEditRevision = 0
     var documentEditorKind: DocumentEditorKind = .source
     @Published var previewRevision = 0
     @Published var isDirty = false
@@ -161,6 +162,12 @@ final class WorkspaceTab: ObservableObject, Identifiable {
         isDirty = false
         externalDocumentState = .synced
         automaticSaveError = nil
+    }
+
+    func applyProgrammaticEdit(_ updatedText: String) {
+        guard text.utf8.count != updatedText.utf8.count || text != updatedText else { return }
+        programmaticEditRevision &+= 1
+        text = updatedText
     }
 
     func cancelAutomaticSave() {

@@ -70,6 +70,7 @@ struct ContentView: View {
     @State private var sidebarMode: SidebarMode = .files
     @State private var isQuickOpenPresented = false
     @State private var projectSearchFocusTrigger = 0
+    @State private var projectSearchFocusTarget: ProjectSearchFocusTarget = .query
     @StateObject private var projectSearchState = ProjectSearchState()
     @State private var editorStates: [UUID: SourceEditorState] = [:]
     @Environment(\.appearanceMode) private var appearanceMode
@@ -193,6 +194,7 @@ struct ContentView: View {
                                 model: model,
                                 searchState: projectSearchState,
                                 focusTrigger: projectSearchFocusTrigger,
+                                focusTarget: projectSearchFocusTarget,
                                 onSelectMatch: { match in
                                     Task { @MainActor in
                                         let opened = await model.openFile(
@@ -403,6 +405,20 @@ struct ContentView: View {
             guard !model.roots.isEmpty else { return }
             isQuickOpenPresented = false
             sidebarMode = .search
+            projectSearchFocusTarget = .query
+            projectSearchFocusTrigger &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .focusProjectReplace)) { notification in
+            if let targetID = notification.object as? UUID {
+                guard targetID == model.windowID else { return }
+            } else if let window = focusWindow(), !window.isKeyWindow {
+                return
+            }
+            guard !model.roots.isEmpty else { return }
+            isQuickOpenPresented = false
+            sidebarMode = .search
+            projectSearchState.isReplaceExpanded = true
+            projectSearchFocusTarget = .replace
             projectSearchFocusTrigger &+= 1
         }
         .onChange(of: model.roots.map(\.url)) { rootURLs in
