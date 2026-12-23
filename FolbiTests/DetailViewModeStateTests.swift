@@ -28,7 +28,8 @@ final class DetailViewModeStateTests: XCTestCase {
     func testToggleHistoryTransitionsFromContentAndMarkdownPreview() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository)
+        let history = try XCTUnwrap(rawHistory)
         let markdownURL = repository.appendingPathComponent("README.md")
 
         var state = DetailViewModeState()
@@ -60,7 +61,8 @@ final class DetailViewModeStateTests: XCTestCase {
     func testTogglePreviewFromGitHistoryTransitionsDirectlyToMarkdownPreview() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository)
+        let history = try XCTUnwrap(rawHistory)
         let markdownURL = repository.appendingPathComponent("README.md")
         let swiftURL = repository.appendingPathComponent("App.swift")
 
@@ -80,7 +82,8 @@ final class DetailViewModeStateTests: XCTestCase {
     func testHandleContentChangeResetsGitHistoryAndPreviewForAllContentCases() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository)
+        let history = try XCTUnwrap(rawHistory)
 
         let contents: [WorkspaceContent?] = [
             .document(repository.appendingPathComponent("note.txt")),
@@ -109,8 +112,10 @@ final class DetailViewModeStateTests: XCTestCase {
             try? FileManager.default.removeItem(at: firstRepo)
             try? FileManager.default.removeItem(at: secondRepo)
         }
-        let firstHistory = try XCTUnwrap(await GitHistoryModel(rootFolderURL: firstRepo))
-        let secondHistory = try XCTUnwrap(await GitHistoryModel(rootFolderURL: secondRepo))
+        let rawFirstHistory = await GitHistoryModel(rootFolderURL: firstRepo)
+        let rawSecondHistory = await GitHistoryModel(rootFolderURL: secondRepo)
+        let firstHistory = try XCTUnwrap(rawFirstHistory)
+        let secondHistory = try XCTUnwrap(rawSecondHistory)
         let markdownURL = firstRepo.appendingPathComponent("README.md")
 
         var state = DetailViewModeState()
@@ -134,7 +139,8 @@ final class DetailViewModeStateTests: XCTestCase {
     func testExitHistoryExitsOnlyGitHistoryMode() async throws {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository)
+        let history = try XCTUnwrap(rawHistory)
         let markdownURL = repository.appendingPathComponent("README.md")
 
         var state = DetailViewModeState()

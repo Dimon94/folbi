@@ -1,0 +1,51 @@
+name: macOS Xcode CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos-xcode-test:
+    name: macOS Build & Test
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Cache SwiftPM source packages (actions/cache v6.1.0)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .build/SourcePackages
+          key: ${{ runner.os }}-spm-${{ hashFiles('Folbi.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+      - name: Build and test Folbi
+        run: |
+          set -o pipefail
+          mkdir -p .build
+          xcodebuild test \
+            -project Folbi.xcodeproj \
+            -scheme Folbi \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath .build/DerivedData \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
+            -test-timeouts-enabled YES \
+            -maximum-test-execution-time-allowance 60 \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee .build/xcodebuild.log
+      - name: Report xcodebuild failures
+        if: failure()
+        run: |
+          grep -E '(error:|Test Case .* failed|Testing failed|BUILD FAILED|\*\* TEST FAILED \*\*)' .build/xcodebuild.log | tail -n 20 | while IFS= read -r line; do
+            echo "::error::$line"
+          done

@@ -719,7 +719,7 @@ final class FolbiCoreTests: XCTestCase {
         let openedRoot = await model.openRootFolder(root, presentsError: false)
         XCTAssertTrue(openedRoot)
 
-        let openDispatch = measureMainThreadDispatchWhilePumpingRunLoop {
+        let openDispatch = await measureMainThreadDispatchWhilePumpingRunLoop {
             let opened = await model.openDocument(at: file)
             XCTAssertTrue(opened)
         }
@@ -727,7 +727,7 @@ final class FolbiCoreTests: XCTestCase {
         XCTAssertLessThan(openDispatch, .milliseconds(50))
 
         model.text = updatedPayload
-        let saveDispatch = measureMainThreadDispatchWhilePumpingRunLoop {
+        let saveDispatch = await measureMainThreadDispatchWhilePumpingRunLoop {
             let canAbandon = await model.confirmCanAbandonCurrentDocument()
             XCTAssertTrue(canAbandon)
         }
@@ -1132,24 +1132,14 @@ final class FolbiCoreTests: XCTestCase {
     @MainActor
     private func measureMainThreadDispatchWhilePumpingRunLoop(
         operation: @escaping @MainActor () async -> Void
-    ) -> Duration {
-        @MainActor
-        final class CompletionState {
-            var finished = false
-        }
+    ) async -> Duration {
         let clock = ContinuousClock()
-        let state = CompletionState()
         let start = clock.now
-        Task { @MainActor in
+        let task = Task { @MainActor in
             await operation()
-            state.finished = true
         }
         let dispatchDuration = start.duration(to: clock.now)
-        let deadline = clock.now.advanced(by: .seconds(5))
-        while !state.finished, clock.now < deadline {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002))
-        }
-        XCTAssertTrue(state.finished)
+        await task.value
         return dispatchDuration
     }
 

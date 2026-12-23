@@ -62,15 +62,19 @@ enum ImageOpenPolicy {
             return .exceedsPixelLimit
         }
 
+        let containerGIFProperties: [CFString: Any]? = typeIdentifier == UTType.gif.identifier
+            ? (CGImageSourceCopyProperties(source, nil) as? [CFString: Any])?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+            : nil
+        let gifCanvasWidth = (containerGIFProperties?[kCGImagePropertyGIFCanvasPixelWidth] as? NSNumber)?.int64Value
+        let gifCanvasHeight = (containerGIFProperties?[kCGImagePropertyGIFCanvasPixelHeight] as? NSNumber)?.int64Value
+
         var totalPixels: Int64 = 0
         var firstFramePixelSize: CGSize?
         for index in 0..<frameCount {
-            guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-                  let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
-                  let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value,
-                  width > 0,
-                  height > 0
-            else {
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+            let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value ?? gifCanvasWidth
+            let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value ?? gifCanvasHeight
+            guard let width, let height, width > 0, height > 0 else {
                 return .notImage
             }
 

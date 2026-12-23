@@ -36,7 +36,8 @@ final class GitHistoryModelTests: XCTestCase {
         try GitTestSupport.commitText("two\n", path: "note.txt", subject: "second", in: repository)
         try GitTestSupport.commitText("three\n", path: "note.txt", subject: "third", in: repository)
 
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 2))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository, pageSize: 2)
+        let history = try XCTUnwrap(rawHistory)
         history.enterHistory()
         await history.waitForPendingTasks()
         XCTAssertEqual(history.commits.map(\.subject), ["third", "second"])
@@ -76,7 +77,8 @@ final class GitHistoryModelTests: XCTestCase {
         try GitTestSupport.runGit(["mv", "old.txt", "renamed.txt"], in: repository)
         try GitTestSupport.commitAll(subject: "changed", in: repository)
 
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository)
+        let history = try XCTUnwrap(rawHistory)
         history.enterHistory()
         await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "root", in: history.commits))
@@ -132,7 +134,8 @@ final class GitHistoryModelTests: XCTestCase {
         try GitTestSupport.commitText("main\n", path: "main.txt", subject: "main", in: repository)
         try GitTestSupport.runGit(["merge", "-q", "--no-ff", "side", "-m", "merge"], in: repository)
 
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository, pageSize: 10)
+        let history = try XCTUnwrap(rawHistory)
         history.enterHistory()
         await history.waitForPendingTasks()
 
@@ -206,7 +209,8 @@ final class GitHistoryModelTests: XCTestCase {
         try oversizedInvalidUTF8.write(to: repository.appendingPathComponent("invalid.txt"))
         try GitTestSupport.commitAll(subject: "invalid", in: repository)
 
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository, pageSize: 10)
+        let history = try XCTUnwrap(rawHistory)
         history.enterHistory()
         await history.waitForPendingTasks()
 
@@ -238,7 +242,8 @@ final class GitHistoryModelTests: XCTestCase {
         let misleadingText = "Binary files a/fake and b/fake\na/fake and b/fake differ\n"
         try GitTestSupport.commitText(misleadingText, path: "text.txt", subject: "text", in: repository)
 
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository, pageSize: 10)
+        let history = try XCTUnwrap(rawHistory)
         history.enterHistory()
         await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "text", in: history.commits))
@@ -264,7 +269,8 @@ final class GitHistoryModelTests: XCTestCase {
         try payload.write(to: repository.appendingPathComponent("sixteen-mib.txt"))
         try GitTestSupport.commitAll(subject: "sixteen-mib", in: repository)
 
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository, pageSize: 10)
+        let history = try XCTUnwrap(rawHistory)
         history.enterHistory()
         await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "sixteen-mib", in: history.commits))
@@ -288,7 +294,8 @@ final class GitHistoryModelTests: XCTestCase {
         try payload.write(to: repository.appendingPathComponent("nine-hundred-kib.txt"))
         try GitTestSupport.commitAll(subject: "nine-hundred-kib", in: repository)
 
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, pageSize: 10))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository, pageSize: 10)
+        let history = try XCTUnwrap(rawHistory)
         history.enterHistory()
         await history.waitForPendingTasks()
         history.selectCommit(try commit(subject: "nine-hundred-kib", in: history.commits))
@@ -319,7 +326,8 @@ final class GitHistoryModelTests: XCTestCase {
             }
         })
 
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository, reader: reader))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository, reader: reader)
+        let history = try XCTUnwrap(rawHistory)
         history.enterHistory()
         await history.waitForPendingTasks()
         XCTAssertFalse(history.isLoadingCommits)
@@ -356,7 +364,8 @@ final class GitHistoryModelTests: XCTestCase {
         let repository = try GitTestSupport.makeRepository()
         defer { try? FileManager.default.removeItem(at: repository) }
 
-        let history = try XCTUnwrap(await GitHistoryModel(rootFolderURL: repository))
+        let rawHistory = await GitHistoryModel(rootFolderURL: repository)
+        let history = try XCTUnwrap(rawHistory)
         history.enterHistory()
         await history.waitForPendingTasks()
 
@@ -541,35 +550,39 @@ private final class AsyncPatchGate: @unchecked Sendable {
 
     func waitUntilFirstPatchStarted() async {
         await withCheckedContinuation { continuation in
-            lock.lock()
-            if started {
-                lock.unlock()
-                continuation.resume()
-            } else {
+            let shouldResume: Bool = withLock {
+                if started {
+                    return true
+                }
                 startedContinuation = continuation
-                lock.unlock()
+                return false
+            }
+            if shouldResume {
+                continuation.resume()
             }
         }
     }
 
     func pauseFirstPatch() async throws {
-        let toResumeStarted: CheckedContinuation<Void, Never>?
-        lock.lock()
-        started = true
-        toResumeStarted = startedContinuation
-        startedContinuation = nil
-        lock.unlock()
+        let toResumeStarted: CheckedContinuation<Void, Never>? = withLock {
+            started = true
+            let pending = startedContinuation
+            startedContinuation = nil
+            return pending
+        }
         toResumeStarted?.resume()
 
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                lock.lock()
-                if released {
-                    lock.unlock()
-                    continuation.resume()
-                } else {
+                let shouldResume: Bool = withLock {
+                    if released {
+                        return true
+                    }
                     releaseContinuation = continuation
-                    lock.unlock()
+                    return false
+                }
+                if shouldResume {
+                    continuation.resume()
                 }
             }
         } onCancel: {
@@ -579,13 +592,19 @@ private final class AsyncPatchGate: @unchecked Sendable {
     }
 
     func releaseFirstPatch() {
-        let toResume: CheckedContinuation<Void, Never>?
-        lock.lock()
-        released = true
-        toResume = releaseContinuation
-        releaseContinuation = nil
-        lock.unlock()
+        let toResume: CheckedContinuation<Void, Never>? = withLock {
+            released = true
+            let pending = releaseContinuation
+            releaseContinuation = nil
+            return pending
+        }
         toResume?.resume()
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
     }
 }
 
