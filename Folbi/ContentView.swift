@@ -407,6 +407,10 @@ struct ContentView: View {
         }
         .onChange(of: model.roots.map(\.url)) { rootURLs in
             projectSearchState.clearResults()
+            projectSearchState.syncWorkspaceFilters(
+                workspaceKey: model.workspaceSearchKey,
+                preferences: model.loadSearchFilterPreferences()
+            )
             if rootURLs.isEmpty {
                 isQuickOpenPresented = false
                 sidebarMode = .files

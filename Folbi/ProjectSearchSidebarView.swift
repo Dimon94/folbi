@@ -4,6 +4,74 @@ extension Notification.Name {
     static let focusProjectSearch = Notification.Name("FolbiFocusProjectSearch")
 }
 
+struct WorkspaceSearchFilterPreferences: Codable, Equatable, Sendable {
+    var includeGlob: String
+    var excludeGlob: String
+
+    init(includeGlob: String = "", excludeGlob: String = "") {
+        self.includeGlob = includeGlob
+        self.excludeGlob = excludeGlob
+    }
+
+    var isEmpty: Bool {
+        includeGlob.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && excludeGlob.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+struct WorkspaceSearchFilterPreferencesStore {
+    private static let storageKey = "workspaceSearchFilterPreferences"
+    private static let maxStoredWorkspaces = 50
+
+    let userDefaults: UserDefaults
+
+    init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+    }
+
+    static func workspaceKey(for roots: [URL]) -> String {
+        roots
+            .map { $0.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path }
+            .sorted()
+            .joined(separator: "\n")
+    }
+
+    func load(for roots: [URL]) -> WorkspaceSearchFilterPreferences {
+        let key = Self.workspaceKey(for: roots)
+        guard !key.isEmpty else { return WorkspaceSearchFilterPreferences() }
+        return loadAll()[key] ?? WorkspaceSearchFilterPreferences()
+    }
+
+    func save(_ preferences: WorkspaceSearchFilterPreferences, for roots: [URL]) {
+        let key = Self.workspaceKey(for: roots)
+        guard !key.isEmpty else { return }
+        var map = loadAll()
+        if preferences.isEmpty {
+            map.removeValue(forKey: key)
+        } else {
+            map[key] = preferences
+            if map.count > Self.maxStoredWorkspaces {
+                let overflowKeys = map.keys.sorted().prefix(map.count - Self.maxStoredWorkspaces)
+                for overflowKey in overflowKeys where overflowKey != key {
+                    map.removeValue(forKey: overflowKey)
+                }
+            }
+        }
+        if let encoded = try? JSONEncoder().encode(map) {
+            userDefaults.set(encoded, forKey: Self.storageKey)
+        }
+    }
+
+    private func loadAll() -> [String: WorkspaceSearchFilterPreferences] {
+        guard let data = userDefaults.data(forKey: Self.storageKey),
+              let decoded = try? JSONDecoder().decode([String: WorkspaceSearchFilterPreferences].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
+    }
+}
+
 @MainActor
 final class ProjectSearchState: ObservableObject {
     @Published var queryText = ""
@@ -12,9 +80,11 @@ final class ProjectSearchState: ObservableObject {
     @Published var isRegularExpression = false
     @Published var includeGlob = ""
     @Published var excludeGlob = ""
+    @Published var collapsedFileURLs: Set<URL> = []
 
     @Published private(set) var groups: [ProjectSearchFileGroup] = []
     @Published private(set) var isSearching = false
+    @Published private(set) var isRefreshingInBackground = false
     @Published private(set) var totalMatches = 0
     @Published private(set) var searchedFileCount = 0
     @Published private(set) var isTruncated = false
@@ -24,6 +94,7 @@ final class ProjectSearchState: ObservableObject {
     private let searchActor: ProjectSearchActor
     private var searchTask: Task<Void, Never>?
     private var searchGeneration: UInt64 = 0
+    private var loadedWorkspaceKey: String?
 
     init(
         searchActor: ProjectSearchActor = ProjectSearchActor(),
@@ -45,9 +116,29 @@ final class ProjectSearchState: ObservableObject {
         )
     }
 
+    var currentFilterPreferences: WorkspaceSearchFilterPreferences {
+        WorkspaceSearchFilterPreferences(includeGlob: includeGlob, excludeGlob: excludeGlob)
+    }
+
+    func syncWorkspaceFilters(workspaceKey: String, preferences: WorkspaceSearchFilterPreferences) {
+        guard loadedWorkspaceKey != workspaceKey else { return }
+        loadedWorkspaceKey = workspaceKey
+        includeGlob = preferences.includeGlob
+        excludeGlob = preferences.excludeGlob
+    }
+
+    func toggleCollapsed(_ fileURL: URL) {
+        if collapsedFileURLs.contains(fileURL) {
+            collapsedFileURLs.remove(fileURL)
+        } else {
+            collapsedFileURLs.insert(fileURL)
+        }
+    }
+
     func runSearch(
         files: [IndexedWorkspaceFile],
-        debounce: Duration? = .milliseconds(120)
+        debounce: Duration? = .milliseconds(120),
+        preservingResults: Bool = false
     ) {
         searchGeneration &+= 1
         let generation = searchGeneration
@@ -57,7 +148,9 @@ final class ProjectSearchState: ObservableObject {
         let query = currentQuery
         guard !query.text.isEmpty else {
             groups = []
+            collapsedFileURLs = []
             isSearching = false
+            isRefreshingInBackground = false
             totalMatches = 0
             searchedFileCount = 0
             isTruncated = false
@@ -65,12 +158,21 @@ final class ProjectSearchState: ObservableObject {
             return
         }
 
-        groups = []
-        totalMatches = 0
-        searchedFileCount = 0
-        isTruncated = false
-        regexError = nil
-        isSearching = true
+        let shouldPreserveExisting = preservingResults && !groups.isEmpty
+        if shouldPreserveExisting {
+            regexError = nil
+            isSearching = true
+            isRefreshingInBackground = true
+        } else {
+            groups = []
+            collapsedFileURLs = []
+            totalMatches = 0
+            searchedFileCount = 0
+            isTruncated = false
+            regexError = nil
+            isSearching = true
+            isRefreshingInBackground = false
+        }
 
         let actor = searchActor
         searchTask = Task { @MainActor [weak self] in
@@ -83,6 +185,7 @@ final class ProjectSearchState: ObservableObject {
             }
             guard let self, !Task.isCancelled, self.searchGeneration == generation else { return }
 
+            var bufferedGroups: [ProjectSearchFileGroup] = []
             let stream = await actor.search(query: query, files: files)
             for await event in stream {
                 guard !Task.isCancelled, self.searchGeneration == generation else {
@@ -90,21 +193,40 @@ final class ProjectSearchState: ObservableObject {
                 }
                 switch event {
                 case .fileMatches(let group):
-                    self.groups.append(group)
-                    self.totalMatches += group.matches.count
+                    if shouldPreserveExisting {
+                        bufferedGroups.append(group)
+                    } else {
+                        self.groups.append(group)
+                        self.totalMatches += group.matches.count
+                    }
                 case .completed(let total, let searched, let truncated):
+                    if shouldPreserveExisting {
+                        self.groups = bufferedGroups
+                        let survivingURLs = Set(bufferedGroups.map(\.file.url))
+                        self.collapsedFileURLs.formIntersection(survivingURLs)
+                    }
                     self.totalMatches = total
                     self.searchedFileCount = searched
                     self.isTruncated = truncated
                     self.isSearching = false
+                    self.isRefreshingInBackground = false
                 case .invalidRegularExpression(let message):
+                    if shouldPreserveExisting {
+                        self.groups = []
+                        self.collapsedFileURLs = []
+                        self.totalMatches = 0
+                        self.searchedFileCount = 0
+                        self.isTruncated = false
+                    }
                     self.regexError = message
                     self.isSearching = false
+                    self.isRefreshingInBackground = false
                 }
             }
 
             if self.searchGeneration == generation {
                 self.isSearching = false
+                self.isRefreshingInBackground = false
                 self.searchTask = nil
             }
         }
@@ -115,11 +237,13 @@ final class ProjectSearchState: ObservableObject {
         searchTask?.cancel()
         searchTask = nil
         isSearching = false
+        isRefreshingInBackground = false
     }
 
     func clearResults() {
         cancelSearch()
         groups = []
+        collapsedFileURLs = []
         totalMatches = 0
         searchedFileCount = 0
         isTruncated = false
@@ -140,7 +264,7 @@ struct ProjectSearchSidebarView: View {
     @Environment(\.surfaceTheme) private var surfaceTheme
     @FocusState private var isQueryFocused: Bool
     @State private var showsFilterFields = false
-    @State private var collapsedFileURLs: Set<URL> = []
+    @State private var isSyncingFilters = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -203,9 +327,26 @@ struct ProjectSearchSidebarView: View {
                     Button {
                         showsFilterFields.toggle()
                     } label: {
-                        Image(systemName: "line.3.horizontal.decrease.circle")
-                            .font(.system(size: 12))
-                            .foregroundStyle(hasActiveGlobs ? surfaceTheme.accent : surfaceTheme.secondaryText)
+                        HStack(spacing: 3) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .font(.system(size: 10, weight: .medium))
+                            Text("筛选")
+                                .font(.system(size: 11, weight: (showsFilterFields || hasActiveFilters) ? .medium : .regular))
+                        }
+                        .foregroundStyle((showsFilterFields || hasActiveFilters) ? surfaceTheme.accent : surfaceTheme.secondaryText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill((showsFilterFields || hasActiveFilters) ? surfaceTheme.accent.opacity(0.15) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(
+                                    (showsFilterFields || hasActiveFilters) ? surfaceTheme.accent.opacity(0.45) : surfaceTheme.divider,
+                                    lineWidth: 1
+                                )
+                        )
                     }
                     .buttonStyle(.plain)
                     .help("包含/排除文件过滤")
@@ -213,7 +354,7 @@ struct ProjectSearchSidebarView: View {
                 }
 
                 if showsFilterFields {
-                    VStack(spacing: 5) {
+                    VStack(alignment: .leading, spacing: 6) {
                         SearchFilterField(
                             placeholder: "包含文件，如 *.swift, Sources/**",
                             text: $searchState.includeGlob,
@@ -224,6 +365,23 @@ struct ProjectSearchSidebarView: View {
                             text: $searchState.excludeGlob,
                             accessibilityLabel: "排除文件 glob"
                         )
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("包含被忽略文件")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(surfaceTheme.primaryText)
+                                Spacer(minLength: 4)
+                                Toggle("", isOn: $model.includeIgnoredFiles)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.mini)
+                                    .accessibilityLabel("包含被忽略文件")
+                            }
+                            Text(model.includeIgnoredFiles ? "已包含 .gitignore 与构建目录" : "已按 .gitignore 排除构建目录")
+                                .font(.system(size: 10))
+                                .foregroundStyle(surfaceTheme.secondaryText)
+                        }
+                        .padding(.top, 2)
                     }
                 }
             }
@@ -265,13 +423,9 @@ struct ProjectSearchSidebarView: View {
                             SearchFileGroupView(
                                 group: group,
                                 includeRootName: model.roots.count > 1,
-                                isCollapsed: collapsedFileURLs.contains(group.file.url),
+                                isCollapsed: searchState.collapsedFileURLs.contains(group.file.url),
                                 onToggleCollapse: {
-                                    if collapsedFileURLs.contains(group.file.url) {
-                                        collapsedFileURLs.remove(group.file.url)
-                                    } else {
-                                        collapsedFileURLs.insert(group.file.url)
-                                    }
+                                    searchState.toggleCollapsed(group.file.url)
                                 },
                                 onSelectMatch: onSelectMatch
                             )
@@ -282,31 +436,56 @@ struct ProjectSearchSidebarView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { isQueryFocused = true }
+        .onAppear {
+            isQueryFocused = true
+            syncFiltersForWorkspace()
+        }
+        .onChange(of: model.workspaceSearchKey) { _ in
+            syncFiltersForWorkspace()
+        }
         .onChange(of: focusTrigger) { _ in isQueryFocused = true }
         .onChange(of: searchState.queryText) { _ in triggerSearch() }
         .onChange(of: searchState.isCaseSensitive) { _ in triggerSearch(debounce: nil) }
         .onChange(of: searchState.isWholeWord) { _ in triggerSearch(debounce: nil) }
         .onChange(of: searchState.isRegularExpression) { _ in triggerSearch(debounce: nil) }
-        .onChange(of: searchState.includeGlob) { _ in triggerSearch() }
-        .onChange(of: searchState.excludeGlob) { _ in triggerSearch() }
-        .onChange(of: model.indexedFiles) { _ in
+        .onChange(of: searchState.includeGlob) { _ in
+            guard !isSyncingFilters else { return }
+            model.saveSearchFilterPreferences(searchState.currentFilterPreferences)
+            triggerSearch()
+        }
+        .onChange(of: searchState.excludeGlob) { _ in
+            guard !isSyncingFilters else { return }
+            model.saveSearchFilterPreferences(searchState.currentFilterPreferences)
+            triggerSearch()
+        }
+        .onChange(of: model.fileIndexContentRevision) { _ in
             if !searchState.queryText.isEmpty {
-                triggerSearch(debounce: .milliseconds(80))
+                searchState.runSearch(
+                    files: model.indexedFiles,
+                    debounce: .milliseconds(80),
+                    preservingResults: true
+                )
             }
         }
     }
 
-    private var hasActiveGlobs: Bool {
+    private var hasActiveFilters: Bool {
         !searchState.includeGlob.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !searchState.excludeGlob.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || model.includeIgnoredFiles
     }
 
     @ViewBuilder
     private var statusHeader: some View {
         if !searchState.queryText.isEmpty {
             HStack(spacing: 6) {
-                if searchState.isSearching {
+                if searchState.isRefreshingInBackground {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("正在后台更新… · \(searchState.groups.count) 个文件，\(searchState.totalMatches) 处匹配")
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else if searchState.isSearching {
                     ProgressView()
                         .controlSize(.mini)
                     Text("已找到 \(searchState.totalMatches) 处匹配…")
@@ -316,6 +495,9 @@ struct ProjectSearchSidebarView: View {
                 Spacer(minLength: 4)
                 if searchState.isTruncated {
                     Text("已达 \(searchState.maxMatches) 条上限")
+                        .foregroundStyle(.orange)
+                } else if model.isFileIndexCapped {
+                    Text("索引已达上限")
                         .foregroundStyle(.orange)
                 }
             }
@@ -329,9 +511,21 @@ struct ProjectSearchSidebarView: View {
         }
     }
 
+    private func syncFiltersForWorkspace() {
+        isSyncingFilters = true
+        searchState.syncWorkspaceFilters(
+            workspaceKey: model.workspaceSearchKey,
+            preferences: model.loadSearchFilterPreferences()
+        )
+        isSyncingFilters = false
+    }
+
     private func triggerSearch(debounce: Duration? = .milliseconds(120)) {
-        collapsedFileURLs = []
-        searchState.runSearch(files: model.indexedFiles, debounce: debounce)
+        searchState.runSearch(
+            files: model.indexedFiles,
+            debounce: debounce,
+            preservingResults: false
+        )
     }
 }
 

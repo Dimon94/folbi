@@ -339,6 +339,16 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var pendingTrashUndo: TrashedItemRecord?
     @Published private(set) var indexedFiles: [IndexedWorkspaceFile] = []
     @Published private(set) var isIndexingFiles = false
+    @Published private(set) var isFileIndexCapped = false
+    @Published private(set) var fileIndexStructureRevision: UInt64 = 0
+    @Published private(set) var fileIndexContentRevision: UInt64 = 0
+    @Published var includeIgnoredFiles = false {
+        didSet {
+            guard !isResettingIncludeIgnoredFiles, oldValue != includeIgnoredFiles else { return }
+            guard !roots.isEmpty else { return }
+            rebuildFileIndex(for: roots.map(\.url), clearExisting: false)
+        }
+    }
     @Published private(set) var recentlyOpenedFileURLs: [URL] = []
     @Published private(set) var pendingEditorNavigation: EditorNavigationTarget?
     @Published var selectedTheme = EditorThemeName.default
@@ -458,9 +468,11 @@ final class WorkspaceModel: ObservableObject {
     private var activeFileIndexTask: Task<Void, Never>?
     private var activeFileIndexIsAllRoots = false
     private var pendingFileIndexChanges: DirectoryChanges?
+    private var isResettingIncludeIgnoredFiles = false
     private var loadingNodeTasks: [ObjectIdentifier: (token: UInt64, task: Task<Void, Never>)] = [:]
     private var recentFoldersObserver: AnyCancellable?
     private let recentFoldersStore: RecentFoldersStore
+    private let searchFilterPreferencesStore: WorkspaceSearchFilterPreferencesStore
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
     private let fileIndex: WorkspaceFileIndexActor
@@ -487,6 +499,7 @@ final class WorkspaceModel: ObservableObject {
         },
         fileIndexDelay: Duration? = nil,
         fileIndexObserver: (@Sendable (Bool) -> Void)? = nil,
+        fileIndexMaxFiles: Int = WorkspaceFileIndexActor.defaultMaxIndexedFiles,
         gitRepositoryReader: GitRepositoryReader = GitRepositoryReader(),
         trashItemHandler: @escaping (URL) throws -> URL? = { url in
             try WorkspaceModel.moveItemToTrash(at: url)
@@ -500,6 +513,9 @@ final class WorkspaceModel: ObservableObject {
         self.windowID = windowID
         self.restoresPersistedRootsAtLaunch = restoresPersistedRootsAtLaunch
         self.recentFoldersStore = recentFoldersStore
+        self.searchFilterPreferencesStore = WorkspaceSearchFilterPreferencesStore(
+            userDefaults: recentFoldersStore.userDefaults
+        )
         self.documentIO = DocumentIOActor(
             testDelay: documentIODelay,
             fingerprintObserver: documentFingerprintObserver
@@ -511,7 +527,8 @@ final class WorkspaceModel: ObservableObject {
         )
         self.fileIndex = WorkspaceFileIndexActor(
             testDelay: fileIndexDelay,
-            scanObserver: fileIndexObserver
+            scanObserver: fileIndexObserver,
+            maxIndexedFiles: fileIndexMaxFiles
         )
         self.gitRepositoryReader = gitRepositoryReader
         self.trashItemHandler = trashItemHandler
@@ -731,7 +748,22 @@ final class WorkspaceModel: ObservableObject {
             guard let self, self.rootGeneration == generation else { return }
             self.handleFileSystemChange(changes, watchedURLs: watchedURLs)
         }
+        isResettingIncludeIgnoredFiles = true
+        includeIgnoredFiles = false
+        isResettingIncludeIgnoredFiles = false
         rebuildFileIndex(for: rootURLs)
+    }
+
+    var workspaceSearchKey: String {
+        WorkspaceSearchFilterPreferencesStore.workspaceKey(for: roots.map(\.url))
+    }
+
+    func loadSearchFilterPreferences() -> WorkspaceSearchFilterPreferences {
+        searchFilterPreferencesStore.load(for: roots.map(\.url))
+    }
+
+    func saveSearchFilterPreferences(_ preferences: WorkspaceSearchFilterPreferences) {
+        searchFilterPreferencesStore.save(preferences, for: roots.map(\.url))
     }
 
     func treeUpdateKind(since lastRevision: Int) -> TreeUpdate.Kind? {
@@ -2563,11 +2595,20 @@ final class WorkspaceModel: ObservableObject {
         isIndexingFiles = false
     }
 
-    private func rebuildFileIndex(for rootURLs: [URL]) {
+    private func rebuildFileIndex(for rootURLs: [URL], clearExisting: Bool = true) {
         cancelFileIndexTasks()
-        indexedFiles = []
+        if clearExisting {
+            let hadFiles = !indexedFiles.isEmpty
+            indexedFiles = []
+            isFileIndexCapped = false
+            if hadFiles {
+                fileIndexStructureRevision &+= 1
+                fileIndexContentRevision &+= 1
+            }
+        }
         guard !rootURLs.isEmpty else {
             recentlyOpenedFileURLs = []
+            isFileIndexCapped = false
             return
         }
         let activeRootComponents = rootURLs.map { $0.resolvingSymlinksInPath().pathComponents }
@@ -2579,20 +2620,24 @@ final class WorkspaceModel: ObservableObject {
         let generation = rootGeneration
         fileIndexGeneration &+= 1
         let currentIndexGeneration = fileIndexGeneration
+        let includeIgnored = includeIgnoredFiles
         activeFileIndexIsAllRoots = true
         isIndexingFiles = true
         let indexActor = fileIndex
 
         activeFileIndexTask = Task { @MainActor [weak self] in
-            let files = try? await indexActor.rebuild(roots: rootURLs)
+            let snapshot = try? await indexActor.rebuildSnapshot(
+                roots: rootURLs,
+                includeIgnoredFiles: includeIgnored
+            )
             guard let self,
                   !Task.isCancelled,
                   self.rootGeneration == generation,
                   self.fileIndexGeneration == currentIndexGeneration else {
                 return
             }
-            if let files {
-                self.indexedFiles = files
+            if let snapshot {
+                self.applyFileIndexSnapshot(snapshot)
             }
             let pending = self.pendingFileIndexChanges
             self.pendingFileIndexChanges = nil
@@ -2604,6 +2649,16 @@ final class WorkspaceModel: ObservableObject {
                 self.isIndexingFiles = false
             }
         }
+    }
+
+    private func applyFileIndexSnapshot(_ snapshot: WorkspaceFileIndexSnapshot) {
+        let structureChanged = indexedFiles != snapshot.files
+        indexedFiles = snapshot.files
+        isFileIndexCapped = snapshot.isCapped
+        if structureChanged {
+            fileIndexStructureRevision &+= 1
+        }
+        fileIndexContentRevision &+= 1
     }
 
     private func enqueueFileIndexUpdate(_ changes: DirectoryChanges, watchedURLs: [URL]) {
@@ -2647,18 +2702,20 @@ final class WorkspaceModel: ObservableObject {
                 }
                 self.activeFileIndexIsAllRoots = changesToApply.isAllRoots
                 let currentRoots = self.roots.map(\.url)
-                let updatedFiles = try? await indexActor.applyChanges(
+                let includeIgnored = self.includeIgnoredFiles
+                let snapshot = try? await indexActor.applyChangesSnapshot(
                     changesToApply,
                     roots: currentRoots,
-                    watchedRootURLs: watchedURLs
+                    watchedRootURLs: watchedURLs,
+                    includeIgnoredFiles: includeIgnored
                 )
                 guard !Task.isCancelled,
                       self.rootGeneration == generation,
                       self.fileIndexGeneration == currentIndexGeneration else {
                     return
                 }
-                if let updatedFiles {
-                    self.indexedFiles = updatedFiles
+                if let snapshot {
+                    self.applyFileIndexSnapshot(snapshot)
                 }
                 nextChanges = self.pendingFileIndexChanges
                 self.pendingFileIndexChanges = nil
