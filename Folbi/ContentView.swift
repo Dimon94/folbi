@@ -69,6 +69,8 @@ struct ContentView: View {
     @State private var detailMode: DetailViewMode = .content
     @State private var sidebarMode: SidebarMode = .files
     @State private var isQuickOpenPresented = false
+    @State private var quickOpenInitialQuery = ""
+    @State private var quickOpenSessionID = UUID()
     @State private var projectSearchFocusTrigger = 0
     @StateObject private var projectSearchState = ProjectSearchState()
     @State private var editorStates: [UUID: SourceEditorState] = [:]
@@ -391,8 +393,16 @@ struct ContentView: View {
                 return
             }
             guard !model.roots.isEmpty else { return }
-            resignEditorFocus()
-            isQuickOpenPresented = true
+            presentQuickOpen(initialQuery: "")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openGoToLine)) { notification in
+            if let targetID = notification.object as? UUID {
+                guard targetID == model.windowID else { return }
+            } else if let window = focusWindow(), !window.isKeyWindow {
+                return
+            }
+            guard model.activeTab?.documentURL != nil else { return }
+            presentQuickOpen(initialQuery: ":")
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusProjectSearch)) { notification in
             if let targetID = notification.object as? UUID {
@@ -416,9 +426,10 @@ struct ContentView: View {
             projectSearchState.clearResults()
         }
         .overlay {
-            if isQuickOpenPresented && !model.roots.isEmpty {
+            if isQuickOpenPresented && (!model.roots.isEmpty || model.activeTab?.documentURL != nil) {
                 QuickOpenOverlayView(
                     model: model,
+                    initialQuery: quickOpenInitialQuery,
                     hostWindow: focusWindow(),
                     onDismiss: {
                         isQuickOpenPresented = false
@@ -427,6 +438,7 @@ struct ContentView: View {
                         detailMode = .content
                     }
                 )
+                .id(quickOpenSessionID)
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isQuickOpenPresented)
@@ -444,7 +456,10 @@ struct ContentView: View {
                         isEditable: !isShowingHistory,
                         isFocusedPane: true,
                         showsFocusIndicator: false,
-                        editorState: editorStateBinding(for: primaryTab.id)
+                        editorState: editorStateBinding(for: primaryTab.id),
+                        onOpenGoToLine: {
+                            presentQuickOpen(initialQuery: ":")
+                        }
                     )
                     LiveMarkdownPreviewPane(
                         tab: primaryTab,
@@ -462,7 +477,10 @@ struct ContentView: View {
                         isEditable: !isShowingHistory,
                         isFocusedPane: model.focusedPane == .primary,
                         showsFocusIndicator: true,
-                        editorState: editorStateBinding(for: primaryTab.id)
+                        editorState: editorStateBinding(for: primaryTab.id),
+                        onOpenGoToLine: {
+                            presentQuickOpen(initialQuery: ":")
+                        }
                     )
                     DetailPaneView(
                         model: model,
@@ -471,7 +489,10 @@ struct ContentView: View {
                         isEditable: !isShowingHistory,
                         isFocusedPane: model.focusedPane == .secondary,
                         showsFocusIndicator: true,
-                        editorState: editorStateBinding(for: secondaryTab.id)
+                        editorState: editorStateBinding(for: secondaryTab.id),
+                        onOpenGoToLine: {
+                            presentQuickOpen(initialQuery: ":")
+                        }
                     )
                 }
             } else {
@@ -482,7 +503,10 @@ struct ContentView: View {
                     isEditable: !isShowingHistory,
                     isFocusedPane: true,
                     showsFocusIndicator: false,
-                    editorState: editorStateBinding(for: primaryTab.id)
+                    editorState: editorStateBinding(for: primaryTab.id),
+                    onOpenGoToLine: {
+                        presentQuickOpen(initialQuery: ":")
+                    }
                 )
             }
         } else {
@@ -516,6 +540,14 @@ struct ContentView: View {
     @MainActor
     private func resignEditorFocus() {
         Self.resignEditorFocus(in: focusWindow())
+    }
+
+    @MainActor
+    private func presentQuickOpen(initialQuery: String) {
+        resignEditorFocus()
+        quickOpenInitialQuery = initialQuery
+        quickOpenSessionID = UUID()
+        isQuickOpenPresented = true
     }
 
     @MainActor
@@ -697,6 +729,7 @@ private struct DetailPaneView: View {
     let isFocusedPane: Bool
     let showsFocusIndicator: Bool
     let editorState: Binding<SourceEditorState>
+    let onOpenGoToLine: () -> Void
     @Environment(\.surfaceTheme) private var surfaceTheme
 
     var body: some View {
@@ -725,7 +758,13 @@ private struct DetailPaneView: View {
                         Divider()
                             .overlay(surfaceTheme.divider)
 
-                        DocumentStatusBar(model: model, tab: tab, documentURL: documentURL)
+                        DocumentStatusBar(
+                            model: model,
+                            tab: tab,
+                            pane: pane,
+                            documentURL: documentURL,
+                            onOpenGoToLine: onOpenGoToLine
+                        )
                     }
                 case .image(let url):
                     ImagePanel(url: url)
@@ -804,21 +843,26 @@ private struct LiveMarkdownPreviewPane: View {
 private struct DocumentStatusBar: View {
     @ObservedObject var model: WorkspaceModel
     @ObservedObject var tab: WorkspaceTab
+    let pane: WorkspacePane
     let documentURL: URL
+    let onOpenGoToLine: () -> Void
     @Environment(\.surfaceTheme) private var surfaceTheme
     @State private var isShowingSaveErrorPopover = false
     @State private var isShowingUnreadablePopover = false
+    @State private var isHoveringCursorButton = false
 
     var body: some View {
         HStack(spacing: 8) {
             Text(documentURL.path)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .layoutPriority(0)
                 .help(documentURL.path)
             Spacer(minLength: 8)
             if tab.documentEditorKind == .plainText {
                 Text("纯文本（长行）")
                     .foregroundStyle(surfaceTheme.secondaryText)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             switch tab.externalDocumentState {
             case .modifiedOnDisk:
@@ -944,8 +988,34 @@ private struct DocumentStatusBar: View {
                 } else if tab.isDirty {
                     Text("未保存")
                         .foregroundStyle(surfaceTheme.secondaryText)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
+
+            Button {
+                model.focusPane(pane)
+                onOpenGoToLine()
+            } label: {
+                Text(tab.cursorState.statusText)
+                    .monospacedDigit()
+                    .foregroundStyle(surfaceTheme.primaryText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(
+                                isHoveringCursorButton
+                                    ? surfaceTheme.selection.opacity(surfaceTheme.isBrandSkin ? 0.45 : 0.18)
+                                    : Color.clear
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .onHover { isHoveringCursorButton = $0 }
+            .help("转到行…（⌃G）")
+            .accessibilityLabel(tab.cursorState.accessibilityLabel)
+            .accessibilityHint("打开转到行输入框")
         }
         .font(.caption)
         .padding(.horizontal, 10)
@@ -1005,17 +1075,29 @@ private struct EditorPane: View {
                     onConsumeNavigation: { id in
                         model.consumePendingEditorNavigation(id: id)
                     },
+                    onCursorChange: { cursorState in
+                        if tab.cursorState != cursorState {
+                            tab.cursorState = cursorState
+                        }
+                    },
                     onEdit: commitText
                 )
             }
         }
         .accessibilityLabel("\(tab.displayName) 编辑器")
         .onAppear {
+            editorInput.onSelectionChange = { cursorState in
+                if tab.cursorState != cursorState {
+                    tab.cursorState = cursorState
+                }
+            }
             editorInput.onControllerReady = { controller in
                 applyPendingNavigation(to: controller)
+                syncCursorState(from: controller.cursorPositions)
             }
             if let controller = editorInput.controller {
                 applyPendingNavigation(to: controller)
+                syncCursorState(from: controller.cursorPositions)
             }
         }
         .onChange(of: model.pendingEditorNavigation) { _ in
@@ -1023,6 +1105,30 @@ private struct EditorPane: View {
                 applyPendingNavigation(to: controller)
             }
         }
+        .onChange(of: editorState.cursorPositions) { positions in
+            if let positions {
+                syncCursorState(from: positions)
+            }
+        }
+    }
+
+    private func syncCursorState(from positions: [CursorPosition]) {
+        guard let cursorState = Self.cursorState(from: positions) else { return }
+        if tab.cursorState != cursorState {
+            tab.cursorState = cursorState
+        }
+    }
+
+    private static func cursorState(from positions: [CursorPosition]) -> EditorCursorState? {
+        guard let first = positions.first, first.start.line > 0, first.start.column > 0 else {
+            return nil
+        }
+        let selectionLength = first.range.location == NSNotFound ? 0 : max(0, first.range.length)
+        return EditorCursorState(
+            line: first.start.line,
+            column: first.start.column,
+            selectionLength: selectionLength
+        )
     }
 
     private var pendingNavigationTarget: EditorNavigationTarget? {
@@ -1129,6 +1235,7 @@ private final class DetectedLanguageCache {
 private final class EditorInput: TextViewCoordinator {
     private(set) weak var controller: TextViewController?
     var onControllerReady: ((TextViewController) -> Void)?
+    var onSelectionChange: ((EditorCursorState) -> Void)?
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller
@@ -1138,8 +1245,25 @@ private final class EditorInput: TextViewCoordinator {
         }
     }
 
+    func textViewDidChangeSelection(controller: TextViewController, newPositions: [CursorPosition]) {
+        guard let first = newPositions.first, first.start.line > 0, first.start.column > 0 else {
+            return
+        }
+        let selectionLength = first.range.location == NSNotFound ? 0 : max(0, first.range.length)
+        let state = EditorCursorState(
+            line: first.start.line,
+            column: first.start.column,
+            selectionLength: selectionLength
+        )
+        let callback = onSelectionChange
+        DispatchQueue.main.async {
+            callback?(state)
+        }
+    }
+
     func destroy() {
         controller = nil
         onControllerReady = nil
+        onSelectionChange = nil
     }
 }

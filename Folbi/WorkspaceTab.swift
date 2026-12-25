@@ -53,6 +53,32 @@ enum WorkspaceSplitMode: Equatable, Hashable, Sendable {
     }
 }
 
+struct EditorCursorState: Equatable, Hashable, Sendable {
+    var line: Int
+    var column: Int
+    var selectionLength: Int
+
+    init(line: Int = 1, column: Int = 1, selectionLength: Int = 0) {
+        self.line = max(1, line)
+        self.column = max(1, column)
+        self.selectionLength = max(0, selectionLength)
+    }
+
+    var statusText: String {
+        if selectionLength > 0 {
+            return "行 \(line), 列 \(column)（已选 \(selectionLength)）"
+        }
+        return "行 \(line), 列 \(column)"
+    }
+
+    var accessibilityLabel: String {
+        if selectionLength > 0 {
+            return "第 \(line) 行，第 \(column) 列，已选 \(selectionLength) 个字符，点击转到行"
+        }
+        return "第 \(line) 行，第 \(column) 列，点击转到行"
+    }
+}
+
 @MainActor
 final class WorkspaceTab: ObservableObject, Identifiable {
     let id: UUID
@@ -63,6 +89,7 @@ final class WorkspaceTab: ObservableObject, Identifiable {
     @Published var isDirty = false
     @Published var externalDocumentState: ExternalDocumentState = .synced
     @Published var automaticSaveError: String?
+    @Published var cursorState = EditorCursorState()
 
     @UnobservedPublished var text = "" {
         didSet {
@@ -133,8 +160,9 @@ final class WorkspaceTab: ObservableObject, Identifiable {
         editorKind: DocumentEditorKind
     ) {
         cancelAutomaticSave()
+        let isDifferentDocument = documentURL != url
         documentEditorKind = editorKind
-        if documentURL != url || text != loadedText || documentRevision == 0 {
+        if isDifferentDocument || text != loadedText || documentRevision == 0 {
             documentRevision += 1
         }
         isApplyingDiskContent = true
@@ -147,6 +175,9 @@ final class WorkspaceTab: ObservableObject, Identifiable {
         isDirty = false
         externalDocumentState = .synced
         automaticSaveError = nil
+        if isDifferentDocument {
+            cursorState = EditorCursorState()
+        }
     }
 
     func reset(to newContent: WorkspaceContent) {
@@ -161,6 +192,7 @@ final class WorkspaceTab: ObservableObject, Identifiable {
         isDirty = false
         externalDocumentState = .synced
         automaticSaveError = nil
+        cursorState = EditorCursorState()
     }
 
     func cancelAutomaticSave() {

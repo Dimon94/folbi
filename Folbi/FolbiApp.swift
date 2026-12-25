@@ -439,14 +439,25 @@ private struct ActiveQuickOpenCommands: View {
     @ObservedObject var model: WorkspaceModel
 
     var body: some View {
-        Button("快速打开…") {
-            NotificationCenter.default.post(
-                name: .openQuickOpen,
-                object: model.windowID
-            )
+        Group {
+            Button("快速打开…") {
+                NotificationCenter.default.post(
+                    name: .openQuickOpen,
+                    object: model.windowID
+                )
+            }
+            .keyboardShortcut("p", modifiers: .command)
+            .disabled(model.roots.isEmpty)
+
+            Button("转到行…") {
+                NotificationCenter.default.post(
+                    name: .openGoToLine,
+                    object: model.windowID
+                )
+            }
+            .keyboardShortcut("g", modifiers: .control)
+            .disabled(model.activeTab?.documentURL == nil)
         }
-        .keyboardShortcut("p", modifiers: .command)
-        .disabled(model.roots.isEmpty)
     }
 }
 
