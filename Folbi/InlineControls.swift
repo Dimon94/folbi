@@ -8,8 +8,24 @@ struct InlineActionButton: View {
 
     let title: String
     let style: Style
+    let accessibilityLabelText: String?
+    let accessibilityHintText: String?
     let action: () -> Void
     @Environment(\.surfaceTheme) private var surfaceTheme
+
+    init(
+        title: String,
+        style: Style,
+        accessibilityLabel: String? = nil,
+        accessibilityHint: String? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.style = style
+        self.accessibilityLabelText = accessibilityLabel
+        self.accessibilityHintText = accessibilityHint
+        self.action = action
+    }
 
     var body: some View {
         let tokens = surfaceTheme.inlineControl
@@ -26,6 +42,8 @@ struct InlineActionButton: View {
                 .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabelText ?? title)
+        .accessibilityHint(accessibilityHintText ?? "")
     }
 }
 

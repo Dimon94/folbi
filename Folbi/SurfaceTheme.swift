@@ -46,6 +46,9 @@ struct SurfaceTheme: Equatable {
     let chromeBorder: Color
     let selection: Color
     let accent: Color
+    let warningForeground: Color
+    let warningBackground: Color
+    let warningBorder: Color
     let inlineControl: InlineControlTokens
     let markdown: MarkdownTokens
 
@@ -66,6 +69,15 @@ struct SurfaceTheme: Equatable {
         let isHighContrast = colorSchemeContrast == .increased
         if appearanceMode.usesBrandSkin {
             let border = isHighContrast ? BrandPalette.secondaryText : BrandPalette.divider
+            let warningForeground = isHighContrast
+                ? BrandPalette.warningForegroundHighContrast
+                : BrandPalette.warningForeground
+            let warningBackground = isHighContrast
+                ? BrandPalette.warningForegroundHighContrast.opacity(0.14)
+                : BrandPalette.warningBackground
+            let warningBorder = isHighContrast
+                ? BrandPalette.warningForegroundHighContrast
+                : BrandPalette.warningBorder
             return SurfaceTheme(
                 isBrandSkin: true,
                 reduceTransparency: reduceTransparency,
@@ -86,6 +98,9 @@ struct SurfaceTheme: Equatable {
                 chromeBorder: border,
                 selection: BrandPalette.selection,
                 accent: BrandPalette.primaryAction,
+                warningForeground: warningForeground,
+                warningBackground: warningBackground,
+                warningBorder: warningBorder,
                 inlineControl: InlineControlTokens(
                     cornerRadius: 5,
                     primaryForeground: BrandPalette.primaryAction,
@@ -113,6 +128,7 @@ struct SurfaceTheme: Equatable {
         }
 
         let effectiveColorScheme = appearanceMode.colorScheme ?? colorScheme
+        let isDark = effectiveColorScheme == .dark
         let usesGlass = !reduceTransparency
         let sidebarSurface: Color = reduceTransparency ? Color(nsColor: .controlBackgroundColor) : .clear
         let tabStripSurface: Color = reduceTransparency ? Color(nsColor: .windowBackgroundColor) : .clear
@@ -126,6 +142,15 @@ struct SurfaceTheme: Equatable {
         let chromeBorder: Color = isHighContrast
             ? Color(nsColor: .secondaryLabelColor)
             : (reduceTransparency ? Color(nsColor: .gridColor) : Color(nsColor: .separatorColor))
+        let warningForeground: Color = isDark
+            ? (isHighContrast ? color(0xFFD580) : color(0xFFB340))
+            : (isHighContrast ? color(0x5E2300) : color(0x8F3A00))
+        let warningBackground: Color = warningForeground.opacity(
+            isDark ? (isHighContrast ? 0.12 : 0.14) : (isHighContrast ? 0.14 : 0.10)
+        )
+        let warningBorder: Color = isHighContrast
+            ? warningForeground
+            : warningForeground.opacity(isDark ? 0.42 : 0.34)
         return SurfaceTheme(
             isBrandSkin: false,
             reduceTransparency: reduceTransparency,
@@ -146,6 +171,9 @@ struct SurfaceTheme: Equatable {
             chromeBorder: chromeBorder,
             selection: Color(nsColor: .selectedContentBackgroundColor),
             accent: .accentColor,
+            warningForeground: warningForeground,
+            warningBackground: warningBackground,
+            warningBorder: warningBorder,
             inlineControl: InlineControlTokens(
                 cornerRadius: 5,
                 primaryForeground: .accentColor,
