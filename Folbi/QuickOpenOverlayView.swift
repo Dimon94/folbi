@@ -5,6 +5,89 @@ extension Notification.Name {
     static let openQuickOpen = Notification.Name("FolbiOpenQuickOpen")
 }
 
+@MainActor
+final class QuickOpenSearchState: ObservableObject {
+    @Published private(set) var results: [QuickOpenResult] = []
+    @Published private(set) var isSearching = false
+
+    private let searchActor: QuickOpenSearchActor
+    private var searchTask: Task<[QuickOpenResult]?, Never>?
+    private var searchGeneration: UInt64 = 0
+    private var resolvedGeneration: UInt64 = 0
+
+    init(searchActor: QuickOpenSearchActor = QuickOpenSearchActor()) {
+        self.searchActor = searchActor
+    }
+
+    var currentGeneration: UInt64 {
+        searchGeneration
+    }
+
+    var hasPendingSearch: Bool {
+        searchGeneration != resolvedGeneration
+    }
+
+    func scheduleSearch(
+        query: String,
+        files: [IndexedWorkspaceFile],
+        recentFileURLs: [URL],
+        multiRoot: Bool,
+        filesAreSortedByRelativePath: Bool = false,
+        limit: Int = 100
+    ) {
+        searchGeneration &+= 1
+        let generation = searchGeneration
+        searchTask?.cancel()
+        searchTask = nil
+        isSearching = true
+
+        let actor = searchActor
+        searchTask = Task { @MainActor [weak self] in
+            let ranked = await actor.rank(
+                query: query,
+                files: files,
+                recentFileURLs: recentFileURLs,
+                multiRoot: multiRoot,
+                filesAreSortedByRelativePath: filesAreSortedByRelativePath,
+                limit: limit
+            )
+            guard let self, !Task.isCancelled, self.searchGeneration == generation, let ranked else {
+                return nil
+            }
+            self.results = ranked
+            self.resolvedGeneration = generation
+            self.isSearching = false
+            self.searchTask = nil
+            return ranked
+        }
+    }
+
+    func resolveCurrentResults() async -> [QuickOpenResult] {
+        let targetGeneration = searchGeneration
+        if resolvedGeneration == targetGeneration {
+            return results
+        }
+        if let task = searchTask {
+            _ = await task.value
+        }
+        guard searchGeneration == targetGeneration, resolvedGeneration == targetGeneration else {
+            return []
+        }
+        return results
+    }
+
+    func cancelSearch() {
+        searchGeneration &+= 1
+        searchTask?.cancel()
+        searchTask = nil
+        isSearching = false
+    }
+
+    func waitForSearchIdle() async {
+        _ = await searchTask?.value
+    }
+}
+
 struct QuickOpenOverlayView: View {
     @ObservedObject var model: WorkspaceModel
     let hostWindow: NSWindow?
@@ -14,17 +97,18 @@ struct QuickOpenOverlayView: View {
     @Environment(\.surfaceTheme) private var surfaceTheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isQueryFocused: Bool
+    @StateObject private var searchState = QuickOpenSearchState()
     @State private var query = ""
     @State private var selectedIndex = 0
     @State private var keyMonitor: Any?
-    @State private var results: [QuickOpenResult] = []
 
     private func recomputeResults() {
-        results = QuickOpenMatcher.rank(
+        searchState.scheduleSearch(
             query: query,
             files: model.indexedFiles,
             recentFileURLs: model.recentlyOpenedFileURLs,
             multiRoot: model.roots.count > 1,
+            filesAreSortedByRelativePath: model.roots.count <= 1,
             limit: 100
         )
     }
@@ -78,7 +162,7 @@ struct QuickOpenOverlayView: View {
                 Divider()
                     .overlay(surfaceTheme.divider)
 
-                if results.isEmpty {
+                if searchState.results.isEmpty {
                     VStack(spacing: 6) {
                         Text(model.isIndexingFiles ? "正在索引文件…" : "没有匹配的文件")
                             .font(.callout)
@@ -90,7 +174,7 @@ struct QuickOpenOverlayView: View {
                     ScrollViewReader { proxy in
                         ScrollView {
                             LazyVStack(spacing: 2) {
-                                ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
+                                ForEach(Array(searchState.results.enumerated()), id: \.element.id) { index, result in
                                     QuickOpenRowView(
                                         result: result,
                                         includeRootName: model.roots.count > 1,
@@ -110,8 +194,7 @@ struct QuickOpenOverlayView: View {
                         .onChange(of: selectedIndex) { _ in
                             scrollSelectionIntoView(proxy: proxy)
                         }
-                        .onChange(of: query) { _ in
-                            selectedIndex = 0
+                        .onChange(of: searchState.results) { _ in
                             scrollSelectionIntoView(proxy: proxy)
                         }
                     }
@@ -125,7 +208,7 @@ struct QuickOpenOverlayView: View {
                     Text("↩ 打开")
                     Text("Esc 关闭")
                     Spacer()
-                    Text("\(results.count) / \(model.indexedFiles.count)")
+                    Text("\(searchState.results.count) / \(model.indexedFiles.count)")
                 }
                 .font(.caption2)
                 .foregroundStyle(surfaceTheme.secondaryText)
@@ -146,9 +229,11 @@ struct QuickOpenOverlayView: View {
             installKeyMonitor()
         }
         .onDisappear {
+            searchState.cancelSearch()
             removeKeyMonitor()
         }
         .onChange(of: query) { _ in
+            selectedIndex = 0
             recomputeResults()
         }
         .onChange(of: model.indexedFiles) { _ in
@@ -163,13 +248,13 @@ struct QuickOpenOverlayView: View {
     }
 
     private var clampedSelectedIndex: Int {
-        guard !results.isEmpty else { return 0 }
-        return min(max(0, selectedIndex), results.count - 1)
+        guard !searchState.results.isEmpty else { return 0 }
+        return min(max(0, selectedIndex), searchState.results.count - 1)
     }
 
     private func scrollSelectionIntoView(proxy: ScrollViewProxy) {
-        guard results.indices.contains(clampedSelectedIndex) else { return }
-        let targetID = results[clampedSelectedIndex].id
+        guard searchState.results.indices.contains(clampedSelectedIndex) else { return }
+        let targetID = searchState.results[clampedSelectedIndex].id
         if reduceMotion {
             proxy.scrollTo(targetID, anchor: .center)
         } else {
@@ -218,7 +303,7 @@ struct QuickOpenOverlayView: View {
     }
 
     private func moveSelection(delta: Int) {
-        let count = results.count
+        let count = searchState.results.count
         guard count > 0 else {
             selectedIndex = 0
             return
@@ -228,8 +313,16 @@ struct QuickOpenOverlayView: View {
     }
 
     private func openSelectedResult() {
-        guard results.indices.contains(clampedSelectedIndex) else { return }
-        openResult(results[clampedSelectedIndex])
+        let requestedSelection = selectedIndex
+        Task { @MainActor in
+            let requestedGeneration = searchState.currentGeneration
+            let latestResults = await searchState.resolveCurrentResults()
+            guard searchState.currentGeneration == requestedGeneration, !latestResults.isEmpty else {
+                return
+            }
+            let index = min(max(0, requestedSelection), latestResults.count - 1)
+            openResult(latestResults[index])
+        }
     }
 
     private func openResult(_ result: QuickOpenResult) {
