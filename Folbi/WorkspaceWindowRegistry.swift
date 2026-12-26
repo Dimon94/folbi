@@ -7,7 +7,16 @@ struct FocusedWorkspaceModelKey: FocusedValueKey {
     typealias Value = WorkspaceModel
 }
 
+struct FocusedSplitPaneCommandKey: FocusedValueKey {
+    typealias Value = SplitPaneCommand
+}
+
 extension FocusedValues {
+    var splitPaneCommand: SplitPaneCommand? {
+        get { self[FocusedSplitPaneCommandKey.self] }
+        set { self[FocusedSplitPaneCommandKey.self] = newValue }
+    }
+
     var workspaceModel: WorkspaceModel? {
         get { self[FocusedWorkspaceModelKey.self] }
         set { self[FocusedWorkspaceModelKey.self] = newValue }

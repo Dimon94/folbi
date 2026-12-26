@@ -75,6 +75,12 @@ private final class WeakResponderBox {
     weak var responder: NSResponder?
 }
 
+struct SplitPaneCommand {
+    let title: String
+    let isEnabled: Bool
+    let toggle: () -> Void
+}
+
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
     private let historyToggle: AnyPublisher<Void, Never>
@@ -104,6 +110,22 @@ struct ContentView: View {
     private var isPreviewing: Bool {
         detailMode.isPreviewing(documentURL: model.primaryTab?.documentURL)
             || model.splitMode.isMarkdownPreviewSplit
+    }
+
+    private var splitPaneCommand: SplitPaneCommand {
+        SplitPaneCommand(
+            title: model.splitMode.isSplit || isPreviewing ? "关闭分栏" : "切换分栏",
+            isEnabled: model.canSplitPane || isPreviewing
+        ) {
+            if isPreviewing {
+                detailMode = .content
+                if model.splitMode.isSplit {
+                    model.closeSplitPane()
+                }
+            } else {
+                model.toggleSplitPane()
+            }
+        }
     }
 
     private var isShowingHistory: Bool {
@@ -342,20 +364,11 @@ struct ContentView: View {
 
             if !model.tabs.isEmpty && detailMode.showsDocumentToolbarItems {
                 ToolbarItem(placement: .automatic) {
-                    Button {
-                        if isPreviewing && !model.splitMode.isSplit {
-                            detailMode = .content
-                        } else {
-                            model.toggleSplitPane()
-                        }
-                    } label: {
-                        Label(
-                            model.splitMode.isSplit || isPreviewing ? "关闭分栏" : "切换分栏",
-                            systemImage: model.splitOrientation.symbolName
-                        )
+                    Button(action: splitPaneCommand.toggle) {
+                        Label(splitPaneCommand.title, systemImage: model.splitOrientation.symbolName)
                     }
-                    .disabled(!model.canSplitPane && !isPreviewing)
-                    .help("切换分栏（⌘\\）")
+                    .disabled(!splitPaneCommand.isEnabled)
+                    .help("\(splitPaneCommand.title)（⌘\\）")
                 }
             }
 
@@ -375,6 +388,7 @@ struct ContentView: View {
                 }
             }
         }
+        .focusedSceneValue(\.splitPaneCommand, splitPaneCommand)
         .onChange(of: model.primaryTabID) { _ in
             detailMode = .content
         }

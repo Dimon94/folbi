@@ -67,14 +67,18 @@ final class WorkspaceTab: ObservableObject, Identifiable {
     @UnobservedPublished var text = "" {
         didSet {
             guard !isApplyingDiskContent else { return }
-            let nextDirty = text.utf8.count != savedText.utf8.count || text != savedText
-            if isDirty != nextDirty {
-                isDirty = nextDirty
-            }
-            if !nextDirty, automaticSaveError != nil {
+            updateDirtyState()
+            if !isDirty, automaticSaveError != nil {
                 automaticSaveError = nil
             }
             onTextEdited?(self)
+        }
+    }
+
+    func updateDirtyState() {
+        let nextDirty = text.utf8.count != savedText.utf8.count || text != savedText
+        if isDirty != nextDirty {
+            isDirty = nextDirty
         }
     }
 
@@ -82,7 +86,7 @@ final class WorkspaceTab: ObservableObject, Identifiable {
     var fingerprint: FileFingerprint?
     var previewFingerprint: FileFingerprint?
     var pendingAutomaticSave: Task<Void, Never>?
-    var inFlightWriteTask: Task<Void, Never>?
+    private var inFlightWriteTask: Task<Bool, Never>?
     var isApplyingDiskContent = false
     var onTextEdited: (@MainActor (WorkspaceTab) -> Void)?
 
@@ -161,6 +165,23 @@ final class WorkspaceTab: ObservableObject, Identifiable {
         isDirty = false
         externalDocumentState = .synced
         automaticSaveError = nil
+    }
+
+    func waitForWrite() async {
+        while let task = inFlightWriteTask {
+            _ = await task.value
+        }
+    }
+
+    func performWrite(_ operation: @escaping @MainActor () async -> Bool) async -> Bool {
+        await waitForWrite()
+        cancelAutomaticSave()
+        let task = Task {
+            defer { inFlightWriteTask = nil }
+            return await operation()
+        }
+        inFlightWriteTask = task
+        return await task.value
     }
 
     func cancelAutomaticSave() {
