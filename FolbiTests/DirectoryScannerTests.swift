@@ -303,6 +303,9 @@ final class DirectoryScannerTests: XCTestCase {
         XCTAssertNil(unexpandedNode.children)
 
         let (coordinator, outline) = makeOutline(model: model)
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 280, height: 600))
+        scrollView.documentView = outline
+        defer { scrollView.documentView = nil }
         coordinator.update(
             roots: model.roots,
             revision: model.treeRevision,

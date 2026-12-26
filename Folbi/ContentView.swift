@@ -51,6 +51,12 @@ enum SidebarMode: Hashable, Identifiable {
     }
 }
 
+struct SplitPaneCommand {
+    let title: String
+    let isEnabled: Bool
+    let toggle: () -> Void
+}
+
 struct ContentView: View {
     @ObservedObject var model: WorkspaceModel
     private let historyToggle: AnyPublisher<Void, Never>
@@ -80,6 +86,15 @@ struct ContentView: View {
 
     private var isPreviewing: Bool {
         model.isPreviewingMarkdown
+    }
+
+    private var splitPaneCommand: SplitPaneCommand {
+        SplitPaneCommand(
+            title: model.splitMode.isSplit ? "关闭分栏" : "切换分栏",
+            isEnabled: model.canSplitPane
+        ) {
+            model.toggleSplitPane()
+        }
     }
 
     private var isShowingHistory: Bool {
@@ -349,26 +364,26 @@ struct ContentView: View {
                                     Text(orientation.displayName)
                                 }
                             }
-                            .disabled(!model.canSplitPane && !model.splitMode.isSplit)
+                            .disabled(!splitPaneCommand.isEnabled && !model.splitMode.isSplit)
                         }
 
                         Divider()
 
-                        Button(model.splitMode.isSplit ? "关闭分栏" : "打开分栏") {
-                            model.toggleSplitPane()
+                        Button(splitPaneCommand.title) {
+                            splitPaneCommand.toggle()
                         }
-                        .disabled(!model.canSplitPane)
+                        .disabled(!splitPaneCommand.isEnabled)
                     } label: {
                         Label(
-                            model.splitMode.isSplit ? "关闭分栏" : "打开分栏",
+                            splitPaneCommand.title,
                             systemImage: model.splitOrientation.symbolName
                         )
                         .foregroundStyle(model.splitMode.isSplit ? surfaceTheme.accent : surfaceTheme.primaryText)
                     } primaryAction: {
-                        model.toggleSplitPane()
+                        splitPaneCommand.toggle()
                     }
                     .tint(model.splitMode.isSplit ? surfaceTheme.accent : nil)
-                    .disabled(!model.canSplitPane)
+                    .disabled(!splitPaneCommand.isEnabled)
                     .help(Self.splitControlHelpText(isSplit: model.splitMode.isSplit))
                 }
             }
@@ -389,6 +404,7 @@ struct ContentView: View {
                 }
             }
         }
+        .focusedSceneValue(\.splitPaneCommand, splitPaneCommand)
         .onChange(of: model.activeTabID) { _ in
             detailMode = .content
         }

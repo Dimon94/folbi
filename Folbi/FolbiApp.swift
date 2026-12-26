@@ -239,6 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
 private struct FolbiCommands: Commands {
     @FocusedValue(\.workspaceModel) private var focusedModel
+    @FocusedValue(\.splitPaneCommand) private var splitPaneCommand
     @ObservedObject private var registry = WorkspaceWindowRegistry.shared
     @Environment(\.openWindow) private var openWindow
     @Binding var appearanceMode: AppearanceMode
@@ -249,6 +250,12 @@ private struct FolbiCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
+            Button(splitPaneCommand?.title ?? "切换分栏") {
+                splitPaneCommand?.toggle()
+            }
+            .keyboardShortcut("\\", modifiers: .command)
+            .disabled(splitPaneCommand?.isEnabled != true)
+
             if let model = activeModel {
                 ActiveViewCommands(model: model)
             }
@@ -309,12 +316,6 @@ private struct ActiveViewCommands: View {
 
                 Divider()
             }
-
-            Button(model.splitMode.isSplit ? "关闭分栏" : "切换分栏") {
-                model.toggleSplitPane()
-            }
-            .keyboardShortcut("\\", modifiers: .command)
-            .disabled(!model.canSplitPane)
 
             Button("切换分栏方向") {
                 model.toggleSplitOrientation()
