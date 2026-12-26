@@ -280,6 +280,12 @@ final class MultiWindowTabsSplitTests: XCTestCase {
 
         model.focusPane(.secondary)
         XCTAssertEqual(model.activeTabID, codeTab.id)
+        codeTab.text = "typed in secondary"
+        XCTAssertEqual(model.documentURL, codeFile)
+        XCTAssertEqual(model.text, "typed in secondary")
+        XCTAssertTrue(model.isDirty)
+        XCTAssertEqual(testTab.text, "tests")
+
         model.text = "code edited in secondary"
         XCTAssertEqual(codeTab.text, "code edited in secondary")
         XCTAssertEqual(model.text, "code edited in secondary")
@@ -304,6 +310,46 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         model.openTabInSecondaryPane(id: readmeTab.id)
         XCTAssertEqual(model.splitMode, .markdownPreview(orientation: .vertical))
         XCTAssertEqual(model.focusedPane, .primary)
+    }
+
+    func testBackgroundConflictFollowsFocusedDocument() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secondary = root.appendingPathComponent("secondary.md")
+        let primary = root.appendingPathComponent("primary.md")
+        try "original".write(to: secondary, atomically: true, encoding: .utf8)
+        try "primary".write(to: primary, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel()
+        let openedSecondary = await model.openFile(at: secondary)
+        let openedPrimary = await model.openFile(at: primary)
+        XCTAssertTrue(openedSecondary)
+        XCTAssertTrue(openedPrimary)
+        model.toggleSplitPane()
+        let background = try XCTUnwrap(model.secondaryTab)
+        background.text = "local edit"
+        try "external edit".write(to: secondary, atomically: true, encoding: .utf8)
+        model.handleFileSystemChange(.directories([root.path: .children]), watchedURLs: [root])
+        await model.waitForTabReconciliationIdle()
+
+        XCTAssertEqual(background.externalDocumentState, .modifiedOnDisk)
+        XCTAssertEqual(model.documentURL, primary)
+        XCTAssertEqual(model.text, "primary")
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.externalDocumentState, .synced)
+
+        model.focusPane(.secondary)
+        XCTAssertEqual(model.documentURL, secondary)
+        XCTAssertEqual(model.text, "local edit")
+        XCTAssertTrue(model.isDirty)
+        XCTAssertEqual(model.externalDocumentState, .modifiedOnDisk)
+
+        model.focusPane(.primary)
+        XCTAssertEqual(model.documentURL, primary)
+        XCTAssertEqual(model.text, "primary")
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.externalDocumentState, .synced)
+        XCTAssertEqual(try String(contentsOf: secondary, encoding: .utf8), "external edit")
     }
 
     func testRenameAndTrashUpdateAllAffectedOpenTabs() async throws {
