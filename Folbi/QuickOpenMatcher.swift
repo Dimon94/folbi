@@ -59,13 +59,38 @@ enum QuickOpenMatcher {
 
         var scored: [QuickOpenResult] = []
         scored.reserveCapacity(min(files.count, limit))
+        var rootPrefixKeys: [String: NormalizedMatchKey] = [:]
 
-        for file in files {
+        for (fileIndex, file) in files.enumerated() {
+            if (fileIndex & 255) == 0, Task.isCancelled {
+                return []
+            }
             let recency = recencyBonus(for: file.url, recencyRankByURL: recencyRankByURL)
-            let displayPath = file.displayPath(includeRootName: multiRoot)
 
-            let fileNameMatch = fuzzyMatch(needle: needle, in: file.fileName, isFileName: true)
-            let pathMatch = fuzzyMatch(needle: needle, in: displayPath, isFileName: false)
+            let fileNameMatch = fuzzyMatch(
+                needle: needle,
+                prefix: nil,
+                key: file.fileNameMatchKey,
+                isFileName: true
+            )
+            let pathPrefix: NormalizedMatchKey?
+            if multiRoot {
+                if let cached = rootPrefixKeys[file.rootName] {
+                    pathPrefix = cached
+                } else {
+                    let created = NormalizedMatchKey("\(file.rootName)/")
+                    rootPrefixKeys[file.rootName] = created
+                    pathPrefix = created
+                }
+            } else {
+                pathPrefix = nil
+            }
+            let pathMatch = fuzzyMatch(
+                needle: needle,
+                prefix: pathPrefix,
+                key: file.relativePathMatchKey,
+                isFileName: false
+            )
 
             guard fileNameMatch != nil || pathMatch != nil else { continue }
 
@@ -107,6 +132,10 @@ enum QuickOpenMatcher {
             )
         }
 
+        if Task.isCancelled {
+            return []
+        }
+
         scored.sort { lhs, rhs in
             if lhs.score != rhs.score {
                 return lhs.score > rhs.score
@@ -135,23 +164,37 @@ enum QuickOpenMatcher {
 
     private static func fuzzyMatch(
         needle: [String],
-        in haystack: String,
+        prefix: NormalizedMatchKey?,
+        key: NormalizedMatchKey,
         isFileName: Bool
     ) -> MatchScore? {
-        let originalChars = Array(haystack)
-        guard needle.count <= originalChars.count else { return nil }
-        let loweredChars = originalChars.map { $0.lowercased() }
+        let prefixCount = prefix?.originalChars.count ?? 0
+        let totalCount = prefixCount + key.originalChars.count
+        guard needle.count <= totalCount else { return nil }
 
         var matchedIndices: [Int] = []
         matchedIndices.reserveCapacity(needle.count)
 
         var needleIndex = 0
-        for (hayIndex, char) in loweredChars.enumerated() {
-            if char == needle[needleIndex] {
-                matchedIndices.append(hayIndex)
-                needleIndex += 1
-                if needleIndex == needle.count {
-                    break
+        if let prefix {
+            for (hayIndex, char) in prefix.loweredChars.enumerated() {
+                if char == needle[needleIndex] {
+                    matchedIndices.append(hayIndex)
+                    needleIndex += 1
+                    if needleIndex == needle.count {
+                        break
+                    }
+                }
+            }
+        }
+        if needleIndex < needle.count {
+            for (offset, char) in key.loweredChars.enumerated() {
+                if char == needle[needleIndex] {
+                    matchedIndices.append(prefixCount + offset)
+                    needleIndex += 1
+                    if needleIndex == needle.count {
+                        break
+                    }
                 }
             }
         }
@@ -159,8 +202,15 @@ enum QuickOpenMatcher {
         guard needleIndex == needle.count else { return nil }
 
         var score = 0
-        if isFileName && needle.count == originalChars.count {
+        if isFileName && needle.count == totalCount {
             score += 120
+        }
+
+        func originalChar(at index: Int) -> Character {
+            if let prefix, index < prefixCount {
+                return prefix.originalChars[index]
+            }
+            return key.originalChars[index - prefixCount]
         }
 
         var previousIndex = -2
@@ -172,8 +222,8 @@ enum QuickOpenMatcher {
             if index == 0 {
                 score += position == 0 ? 28 : 12
             } else {
-                let prev = originalChars[index - 1]
-                let curr = originalChars[index]
+                let prev = originalChar(at: index - 1)
+                let curr = originalChar(at: index)
                 if prev == "/" || prev == "_" || prev == "-" || prev == "." || prev == " " {
                     score += 20
                 } else if prev.isLowercase && curr.isUppercase {
@@ -188,7 +238,7 @@ enum QuickOpenMatcher {
             score -= min(span, 40)
             score -= min(first, 25)
         }
-        score -= min(originalChars.count / 6, 20)
+        score -= min(totalCount / 6, 20)
 
         return MatchScore(score: score, indices: matchedIndices)
     }

@@ -56,7 +56,7 @@ struct GitPatch: Equatable, Sendable {
     let text: String
 }
 
-private enum LibGit2Runtime {
+enum LibGit2Runtime {
     static let initialized: Bool = git_libgit2_init() >= 0
 }
 

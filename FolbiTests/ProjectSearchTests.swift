@@ -141,6 +141,71 @@ final class ProjectSearchTests: XCTestCase {
         XCTAssertEqual(clampedRange.length, 0)
     }
 
+    func testBackgroundRefreshPreservesGroupsAndCollapsedStateAndPrunesRemovedFiles() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileA = root.appendingPathComponent("a.swift")
+        let fileB = root.appendingPathComponent("b.swift")
+        try Data("let needle = 1\n".utf8).write(to: fileA)
+        try Data("let needle = 2\n".utf8).write(to: fileB)
+
+        let indexActor = WorkspaceFileIndexActor()
+        let files = try await indexActor.rebuild(roots: [root])
+
+        let slowActor = ProjectSearchActor(testDelay: .milliseconds(60))
+        let state = ProjectSearchState(searchActor: slowActor)
+        state.queryText = "needle"
+        state.runSearch(files: files, debounce: nil)
+        await state.waitForSearchIdle()
+
+        XCTAssertEqual(Set(state.groups.map(\.file.url)), Set([fileA.standardizedFileURL, fileB.standardizedFileURL]))
+        state.toggleCollapsed(fileA.standardizedFileURL)
+        state.toggleCollapsed(fileB.standardizedFileURL)
+        XCTAssertEqual(state.collapsedFileURLs, Set([fileA.standardizedFileURL, fileB.standardizedFileURL]))
+
+        try Data("let needle = 99\nlet needleExtra = 100\n".utf8).write(to: fileA)
+        try Data("let other = 2\n".utf8).write(to: fileB)
+        let refreshedFiles = try await indexActor.rebuild(roots: [root])
+
+        state.runSearch(files: refreshedFiles, debounce: nil, preservingResults: true)
+        XCTAssertTrue(state.isSearching)
+        XCTAssertTrue(state.isRefreshingInBackground)
+        XCTAssertEqual(state.groups.count, 2)
+        XCTAssertEqual(state.collapsedFileURLs, Set([fileA.standardizedFileURL, fileB.standardizedFileURL]))
+
+        await state.waitForSearchIdle()
+        XCTAssertFalse(state.isSearching)
+        XCTAssertFalse(state.isRefreshingInBackground)
+        XCTAssertEqual(state.groups.map(\.file.url), [fileA.standardizedFileURL])
+        XCTAssertEqual(state.totalMatches, 2)
+        XCTAssertEqual(state.collapsedFileURLs, Set([fileA.standardizedFileURL]))
+    }
+
+    func testWorkspaceSearchFilterPreferencesPersistPerWorkspace() throws {
+        let suiteName = "FolbiTests.SearchFilters.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+
+        let store = WorkspaceSearchFilterPreferencesStore(userDefaults: defaults)
+        let workspaceA = [URL(fileURLWithPath: "/tmp/workspace-a", isDirectory: true)]
+        let workspaceB = [URL(fileURLWithPath: "/tmp/workspace-b", isDirectory: true)]
+
+        XCTAssertEqual(store.load(for: workspaceA), WorkspaceSearchFilterPreferences())
+
+        let prefsA = WorkspaceSearchFilterPreferences(includeGlob: "*.swift", excludeGlob: "Tests/**")
+        let prefsB = WorkspaceSearchFilterPreferences(includeGlob: "*.md", excludeGlob: "")
+        store.save(prefsA, for: workspaceA)
+        store.save(prefsB, for: workspaceB)
+
+        XCTAssertEqual(store.load(for: workspaceA), prefsA)
+        XCTAssertEqual(store.load(for: workspaceB), prefsB)
+
+        store.save(WorkspaceSearchFilterPreferences(), for: workspaceA)
+        XCTAssertEqual(store.load(for: workspaceA), WorkspaceSearchFilterPreferences())
+        XCTAssertEqual(store.load(for: workspaceB), prefsB)
+    }
+
     private struct SearchOutcome {
         var groups: [ProjectSearchFileGroup] = []
         var totalMatches = 0
