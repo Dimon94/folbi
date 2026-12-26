@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import XCTest
 @testable import Folbi
 
@@ -177,6 +178,78 @@ final class MultiWindowTabsSplitTests: XCTestCase {
         let result173 = await model.closeOtherTabs(keeping: tabA.id)
         XCTAssertTrue(result173)
         XCTAssertEqual(model.tabs.map(\.id), [tabA.id])
+    }
+
+    func testMarkdownPreviewClosesFromShortcutAndToolbar() async throws {
+        let registry = WorkspaceWindowRegistry.shared
+        let model = try XCTUnwrap(registry.activeWorkspace)
+        let window = try XCTUnwrap(registry.window(for: model))
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("README.md")
+        try "# Readme".write(to: file, atomically: true, encoding: .utf8)
+        let opened = await model.openFile(at: file)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(model.tabs.count, 1)
+
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.allowsRunningApplicationSubstitution = false
+        let host = try await NSWorkspace.shared.openApplication(
+            at: Bundle.main.bundleURL, configuration: configuration
+        )
+        XCTAssertEqual(host.processIdentifier, ProcessInfo.processInfo.processIdentifier)
+        window.makeKeyAndOrderFront(nil)
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.isKeyWindow
+        }, object: nil)
+        await fulfillment(of: [focused], timeout: 3)
+
+        func checkTitles(_ expected: String) async throws -> NSToolbarItem {
+            let updated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let submenus = NSApp.mainMenu?.items.compactMap(\.submenu) ?? []
+                for submenu in submenus {
+                    submenu.delegate?.menuNeedsUpdate?(submenu)
+                    submenu.update()
+                }
+                let split = submenus.flatMap(\.items).first {
+                    $0.keyEquivalent == "\\" && $0.keyEquivalentModifierMask == .command
+                }
+                return split?.title == expected && split?.isEnabled == true &&
+                    window.toolbar?.items.contains { $0.label == expected } == true
+            }, object: nil)
+            await fulfillment(of: [updated], timeout: 3)
+            return try XCTUnwrap(window.toolbar?.items.first { $0.label == expected }, expected)
+        }
+
+        func sendShortcut(code: CGKeyCode, modifiers: CGEventFlags) throws {
+            let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+            key.flags = modifiers
+            let event = try XCTUnwrap(NSEvent(cgEvent: key))
+            NSApp.sendEvent(event)
+        }
+
+        _ = try await checkTitles("切换分栏")
+        try sendShortcut(code: CGKeyCode(kVK_ANSI_V), modifiers: [.maskCommand, .maskShift])
+        _ = try await checkTitles("关闭分栏")
+        try sendShortcut(code: CGKeyCode(kVK_ANSI_Backslash), modifiers: .maskCommand)
+        _ = try await checkTitles("切换分栏")
+        XCTAssertEqual(model.splitMode, .single)
+
+        try sendShortcut(code: CGKeyCode(kVK_ANSI_V), modifiers: [.maskCommand, .maskShift])
+        let item = try await checkTitles("关闭分栏")
+        let view = try XCTUnwrap(item.view)
+        let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            NSApp.postEvent(event, atStart: false)
+        }
+        _ = try await checkTitles("切换分栏")
+        XCTAssertEqual(model.splitMode, .single)
+        let closed = await model.closeTab(id: try XCTUnwrap(model.primaryTabID))
+        XCTAssertTrue(closed)
     }
 
     func testSplitPaneLifecycleAndDeduplicatedSharedBuffer() async throws {
