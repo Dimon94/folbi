@@ -5,6 +5,8 @@ import SwiftUI
 struct FolbiApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @AppStorage("appearanceMode") private var appearanceMode: AppearanceMode = .system
+    @AppStorage(WorkspaceSessionPreferences.restoreSessionAtLaunchKey)
+    private var restoreSessionAtLaunch = WorkspaceSessionPreferences.defaultRestoreSessionAtLaunch
 
     var body: some Scene {
         WindowGroup("Folbi", id: "workspace") {
@@ -14,7 +16,10 @@ struct FolbiApp: App {
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unified)
         .commands {
-            FolbiCommands(appearanceMode: $appearanceMode)
+            FolbiCommands(
+                appearanceMode: $appearanceMode,
+                restoreSessionAtLaunch: $restoreSessionAtLaunch
+            )
         }
     }
 }
@@ -186,6 +191,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     ) -> NSApplication.TerminateReply {
         let pendingModels = models.filter { $0.hasUnresolvedDocumentChanges || $0.hasActiveWrite }
         guard !pendingModels.isEmpty else {
+            for model in models {
+                model.flushWorkspaceSession()
+            }
             return .terminateNow
         }
         Task { @MainActor in
@@ -195,6 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     reply(false)
                     return
                 }
+            }
+            for model in models {
+                model.flushWorkspaceSession()
             }
             reply(true)
         }
@@ -243,12 +254,17 @@ private struct FolbiCommands: Commands {
     @ObservedObject private var registry = WorkspaceWindowRegistry.shared
     @Environment(\.openWindow) private var openWindow
     @Binding var appearanceMode: AppearanceMode
+    @Binding var restoreSessionAtLaunch: Bool
 
     private var activeModel: WorkspaceModel? {
         focusedModel ?? registry.activeWorkspace
     }
 
     var body: some Commands {
+        CommandGroup(after: .appSettings) {
+            Toggle("启动时恢复标签页和分栏", isOn: $restoreSessionAtLaunch)
+        }
+
         CommandGroup(after: .sidebar) {
             Button(splitPaneCommand?.title ?? "切换分栏") {
                 splitPaneCommand?.toggle()

@@ -328,7 +328,13 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var primaryTabID: UUID?
     @Published private(set) var splitMode: WorkspaceSplitMode = .single
     @Published private(set) var focusedPane: WorkspacePane = .primary
-    @Published var splitOrientation: SplitOrientation = .horizontal
+    @Published var splitOrientation: SplitOrientation = .horizontal {
+        didSet {
+            if splitOrientation != oldValue {
+                scheduleWorkspaceSessionSave()
+            }
+        }
+    }
     @Published private(set) var currentContent: WorkspaceContent?
     @Published private(set) var documentRevision = 0
     private(set) var documentEditorKind: DocumentEditorKind = .source
@@ -438,6 +444,8 @@ final class WorkspaceModel: ObservableObject {
     private var gitHistoryTask: Task<Void, Never>?
     private var isSyncingActiveTabText = false
     private var hasAttemptedLaunchRestoration = false
+    private var isRestoringSession = false
+    private var pendingSessionSaveTask: Task<Void, Never>?
     private var treeUpdateHistory: [TreeUpdate] = []
     private let maxTreeUpdateHistory = 64
     private struct TabReconciliationState {
@@ -461,6 +469,8 @@ final class WorkspaceModel: ObservableObject {
     private var loadingNodeTasks: [ObjectIdentifier: (token: UInt64, task: Task<Void, Never>)] = [:]
     private var recentFoldersObserver: AnyCancellable?
     private let recentFoldersStore: RecentFoldersStore
+    private let workspaceSessionStore: WorkspaceSessionStore?
+    private let sessionSaveDebounce: Duration
     private let documentIO: DocumentIOActor
     private let directoryScanner: DirectoryScannerActor
     private let fileIndex: WorkspaceFileIndexActor
@@ -477,6 +487,8 @@ final class WorkspaceModel: ObservableObject {
         windowID: UUID = UUID(),
         restoresPersistedRootsAtLaunch: Bool = true,
         recentFoldersStore: RecentFoldersStore = RecentFoldersStore(),
+        workspaceSessionStore: WorkspaceSessionStore? = nil,
+        sessionSaveDebounce: Duration = .milliseconds(250),
         documentIODelay: Duration? = nil,
         documentFingerprintObserver: (@Sendable (URL) -> Void)? = nil,
         directoryScannerDelay: Duration? = nil,
@@ -500,6 +512,10 @@ final class WorkspaceModel: ObservableObject {
         self.windowID = windowID
         self.restoresPersistedRootsAtLaunch = restoresPersistedRootsAtLaunch
         self.recentFoldersStore = recentFoldersStore
+        self.workspaceSessionStore = workspaceSessionStore ?? (
+            recentFoldersStore.userDefaults === UserDefaults.standard ? WorkspaceSessionStore.shared : nil
+        )
+        self.sessionSaveDebounce = sessionSaveDebounce
         self.documentIO = DocumentIOActor(
             testDelay: documentIODelay,
             fingerprintObserver: documentFingerprintObserver
@@ -536,6 +552,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func cleanupForWindowClose() {
+        flushWorkspaceSession()
         cancelPendingLoad()
         cancelTreeTasks()
         cancelAllTabReconciliations()
@@ -547,6 +564,64 @@ final class WorkspaceModel: ObservableObject {
             tab.cancelAutomaticSave()
         }
         watcher.stop()
+    }
+
+    private var shouldPersistWorkspaceSession: Bool {
+        restoresPersistedRootsAtLaunch && workspaceSessionStore != nil
+    }
+
+    func makeWorkspaceSessionSnapshot() -> WorkspaceSessionSnapshot {
+        let sessionSplitMode: WorkspaceSessionSplitMode
+        switch splitMode {
+        case .single:
+            sessionSplitMode = .single
+        case .splitTabs(let secondaryTabID, let orientation):
+            if let secondaryURL = tab(id: secondaryTabID)?.url.standardizedFileURL {
+                sessionSplitMode = .splitTabs(secondaryTabPath: secondaryURL.path, orientation: orientation)
+            } else {
+                sessionSplitMode = .single
+            }
+        case .markdownPreview(let orientation):
+            sessionSplitMode = .markdownPreview(orientation: orientation)
+        }
+
+        return WorkspaceSessionSnapshot(
+            rootFolderPaths: roots.map { $0.url.standardizedFileURL.path },
+            openTabPaths: tabs.map { $0.url.standardizedFileURL.path },
+            primaryTabPath: primaryTab?.url.standardizedFileURL.path,
+            focusedPane: focusedPane,
+            splitMode: sessionSplitMode,
+            splitOrientation: splitOrientation
+        )
+    }
+
+    func flushWorkspaceSession() {
+        pendingSessionSaveTask?.cancel()
+        pendingSessionSaveTask = nil
+        guard shouldPersistWorkspaceSession, !isRestoringSession, let store = workspaceSessionStore else {
+            return
+        }
+        _ = store.saveSync(makeWorkspaceSessionSnapshot())
+    }
+
+    private func scheduleWorkspaceSessionSave() {
+        guard shouldPersistWorkspaceSession, !isRestoringSession, let store = workspaceSessionStore else {
+            return
+        }
+        pendingSessionSaveTask?.cancel()
+        let delay = sessionSaveDebounce
+        pendingSessionSaveTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, self.shouldPersistWorkspaceSession, !self.isRestoringSession else {
+                return
+            }
+            self.pendingSessionSaveTask = nil
+            store.saveAsync(self.makeWorkspaceSessionSnapshot())
+        }
     }
 
     func chooseFolder() {
@@ -723,6 +798,7 @@ final class WorkspaceModel: ObservableObject {
         roots = newRoots
         let rootURLs = newRoots.map(\.url)
         recentFoldersStore.saveRootFolderPaths(rootURLs.map(\.path))
+        scheduleWorkspaceSessionSave()
         refreshGitHistory(previousRootURL: previousRootURL)
         publishTreeUpdate(.fullReload)
         let watchedURLs = rootURLs.map { $0.resolvingSymlinksInPath() }
@@ -916,6 +992,32 @@ final class WorkspaceModel: ObservableObject {
         hasAttemptedLaunchRestoration = true
         guard restoresPersistedRootsAtLaunch, roots.isEmpty else { return }
 
+        if let snapshot = workspaceSessionStore?.load() {
+            isRestoringSession = true
+            var seenRoots = Set<String>()
+            let restoredRoots = snapshot.rootFolderPaths.compactMap { path -> FileNode? in
+                guard (path as NSString).isAbsolutePath else { return nil }
+                let url = URL(fileURLWithPath: path, isDirectory: true)
+                guard Self.isExistingDirectory(url) else { return nil }
+                let resolvedKey = url.resolvingSymlinksInPath().standardizedFileURL.path
+                guard seenRoots.insert(resolvedKey).inserted else { return nil }
+                return FileNode(url: url, isDirectory: true)
+            }
+            replaceRoots(with: restoredRoots)
+            treeSelectionURL = restoredRoots.first?.url
+            for root in restoredRoots {
+                await preloadChildren(for: root)
+            }
+
+            if WorkspaceSessionPreferences.isSessionRestorationEnabled(in: recentFoldersStore.userDefaults),
+               !restoredRoots.isEmpty {
+                await restoreTabsAndSplitLayout(from: snapshot)
+            }
+            isRestoringSession = false
+            scheduleWorkspaceSessionSave()
+            return
+        }
+
         if let paths = recentFoldersStore.loadRootFolderPaths() {
             let restoredRoots = paths.compactMap { path -> FileNode? in
                 let url = URL(fileURLWithPath: path, isDirectory: true)
@@ -937,6 +1039,89 @@ final class WorkspaceModel: ObservableObject {
         guard !opened else { return }
         recentFolders.remove(url)
         recentFoldersStore.save(recentFolders)
+    }
+
+    private func restoreTabsAndSplitLayout(from snapshot: WorkspaceSessionSnapshot) async {
+        var seenPaths = Set<String>()
+        var candidateURLs: [URL] = []
+        for rawPath in snapshot.openTabPaths {
+            guard (rawPath as NSString).isAbsolutePath else { continue }
+            let standardizedURL = URL(fileURLWithPath: rawPath).standardizedFileURL
+            let resolvedKey = standardizedURL.resolvingSymlinksInPath().standardizedFileURL.path
+            guard seenPaths.insert(resolvedKey).inserted else { continue }
+            guard isURLWithinCurrentRoots(standardizedURL) else { continue }
+            candidateURLs.append(standardizedURL)
+        }
+
+        for url in candidateURLs {
+            _ = await openFile(at: url, presentsError: false)
+        }
+
+        splitOrientation = snapshot.splitOrientation
+
+        guard !tabs.isEmpty else {
+            primaryTabID = nil
+            splitMode = .single
+            focusedPane = .primary
+            syncActiveTabProjection()
+            treeSelectionURL = roots.first?.url
+            return
+        }
+
+        if let primaryPath = snapshot.primaryTabPath,
+           let matchedPrimary = tab(matchingPersistedPath: primaryPath) {
+            primaryTabID = matchedPrimary.id
+        } else {
+            primaryTabID = tabs.first?.id
+        }
+
+        switch snapshot.splitMode {
+        case .single:
+            splitMode = .single
+            focusedPane = .primary
+        case .splitTabs(let secondaryTabPath, let orientation):
+            if let secondaryTab = tab(matchingPersistedPath: secondaryTabPath),
+               secondaryTab.id != primaryTabID {
+                splitOrientation = orientation
+                splitMode = .splitTabs(secondaryTabID: secondaryTab.id, orientation: orientation)
+                focusedPane = snapshot.focusedPane
+            } else {
+                splitMode = .single
+                focusedPane = .primary
+            }
+        case .markdownPreview(let orientation):
+            if primaryTab?.isMarkdownPreviewable == true {
+                splitOrientation = orientation
+                splitMode = .markdownPreview(orientation: orientation)
+                focusedPane = .primary
+            } else {
+                splitMode = .single
+                focusedPane = .primary
+            }
+        }
+
+        normalizePaneState()
+        syncActiveTabProjection()
+        treeSelectionURL = activeTab?.url ?? roots.first?.url
+    }
+
+    private func isURLWithinCurrentRoots(_ url: URL) -> Bool {
+        guard !roots.isEmpty else { return false }
+        let resolvedURL = url.resolvingSymlinksInPath().standardizedFileURL
+        return roots.contains { root in
+            let resolvedRoot = root.url.resolvingSymlinksInPath().standardizedFileURL
+            return resolvedURL.pathComponents.starts(with: resolvedRoot.pathComponents)
+        }
+    }
+
+    private func tab(matchingPersistedPath path: String) -> WorkspaceTab? {
+        guard (path as NSString).isAbsolutePath else { return nil }
+        let standardized = URL(fileURLWithPath: path).standardizedFileURL
+        if let exact = tabs.first(where: { $0.url == standardized }) {
+            return exact
+        }
+        let resolved = standardized.resolvingSymlinksInPath().standardizedFileURL
+        return tabs.first { $0.url.resolvingSymlinksInPath().standardizedFileURL == resolved }
     }
 
     @discardableResult
@@ -1146,6 +1331,7 @@ final class WorkspaceModel: ObservableObject {
         if let activeURL = activeTab?.url {
             treeSelectionURL = activeURL
         }
+        scheduleWorkspaceSessionSave()
     }
 
     @discardableResult
@@ -1207,6 +1393,7 @@ final class WorkspaceModel: ObservableObject {
             }
             normalizePaneState()
             syncActiveTabProjection()
+            scheduleWorkspaceSessionSave()
         case .splitTabs, .markdownPreview:
             closeSplitPane()
         }
@@ -1232,6 +1419,7 @@ final class WorkspaceModel: ObservableObject {
         normalizePaneState()
         syncActiveTabProjection()
         treeSelectionURL = activeTab?.url
+        scheduleWorkspaceSessionSave()
     }
 
     func closeSplitPane() {
@@ -1239,6 +1427,7 @@ final class WorkspaceModel: ObservableObject {
         focusedPane = .primary
         normalizePaneState()
         syncActiveTabProjection()
+        scheduleWorkspaceSessionSave()
     }
 
     func toggleSplitOrientation() {
@@ -1251,6 +1440,7 @@ final class WorkspaceModel: ObservableObject {
         case .markdownPreview:
             splitMode = .markdownPreview(orientation: splitOrientation)
         }
+        scheduleWorkspaceSessionSave()
     }
 
     private func makeTab(content: WorkspaceContent) -> WorkspaceTab {
@@ -1306,6 +1496,7 @@ final class WorkspaceModel: ObservableObject {
         }
         normalizePaneState()
         syncActiveTabProjection()
+        scheduleWorkspaceSessionSave()
     }
 
     private func closeAllTabsWithoutConfirmation() {
@@ -1319,6 +1510,7 @@ final class WorkspaceModel: ObservableObject {
         splitMode = .single
         focusedPane = .primary
         syncActiveTabProjection()
+        scheduleWorkspaceSessionSave()
     }
 
     private func removeTabsWithoutConfirmation(ids: Set<UUID>) {
@@ -1351,6 +1543,7 @@ final class WorkspaceModel: ObservableObject {
 
         normalizePaneState()
         syncActiveTabProjection()
+        scheduleWorkspaceSessionSave()
     }
 
     private func normalizePaneState() {
@@ -2038,6 +2231,9 @@ final class WorkspaceModel: ObservableObject {
 
         normalizePaneState()
         syncActiveTabProjection()
+        if !affectedTabs.isEmpty {
+            scheduleWorkspaceSessionSave()
+        }
         refreshParentDirectoryNode(at: parentURL, in: root)
 
         if registerUndo {
