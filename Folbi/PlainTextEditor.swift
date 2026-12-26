@@ -10,6 +10,7 @@ struct PlainTextEditor: NSViewRepresentable {
     let isEditable: Bool
     let navigationTarget: EditorNavigationTarget?
     let onConsumeNavigation: (UUID) -> Void
+    let onFocus: () -> Void
     let onEdit: (String) -> Void
 
     init(
@@ -21,6 +22,7 @@ struct PlainTextEditor: NSViewRepresentable {
         isEditable: Bool,
         navigationTarget: EditorNavigationTarget? = nil,
         onConsumeNavigation: @escaping (UUID) -> Void = { _ in },
+        onFocus: @escaping () -> Void = {},
         onEdit: @escaping (String) -> Void
     ) {
         self.text = text
@@ -31,6 +33,7 @@ struct PlainTextEditor: NSViewRepresentable {
         self.isEditable = isEditable
         self.navigationTarget = navigationTarget
         self.onConsumeNavigation = onConsumeNavigation
+        self.onFocus = onFocus
         self.onEdit = onEdit
     }
 
@@ -55,6 +58,10 @@ struct PlainTextEditor: NSViewRepresentable {
         editor.isAutomaticTextReplacementEnabled = false
         editor.isAutomaticSpellingCorrectionEnabled = false
         editor.delegate = context.coordinator
+        context.coordinator.onFocus = onFocus
+        editor.onFocus = { [weak coordinator = context.coordinator] in
+            coordinator?.onFocus?()
+        }
         scrollView.documentView = editor
         return scrollView
     }
@@ -62,6 +69,7 @@ struct PlainTextEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let editor = scrollView.documentView as? NSTextView else { return }
         let coordinator = context.coordinator
+        coordinator.onFocus = onFocus
         coordinator.onEdit = onEdit
         editor.isEditable = isEditable
         editor.backgroundColor = backgroundColor
@@ -92,6 +100,7 @@ struct PlainTextEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var displayedText = ""
         var lastAppliedNavigationID: UUID?
+        var onFocus: (() -> Void)?
         var onEdit: ((String) -> Void)?
 
         func textDidChange(_ notification: Notification) {
@@ -103,7 +112,22 @@ struct PlainTextEditor: NSViewRepresentable {
     }
 }
 
-private final class PlainTextView: NSTextView {
+final class PlainTextView: NSTextView {
+    var onFocus: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became {
+            onFocus?()
+        }
+        return became
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onFocus?()
+        super.mouseDown(with: event)
+    }
+
     @objc func undo(_ sender: Any?) {
         if isEditable { undoManager?.undo() }
     }

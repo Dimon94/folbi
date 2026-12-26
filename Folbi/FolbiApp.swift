@@ -305,8 +305,8 @@ private struct ActiveViewCommands: View {
 
     var body: some View {
         Group {
-            if MarkdownPreviewability.isPreviewable(documentURL: model.documentURL) {
-                Button("切换预览") {
+            if model.canPreviewActiveTab || model.isPreviewingMarkdown {
+                Button(model.isPreviewingMarkdown ? "关闭预览" : "切换预览") {
                     NotificationCenter.default.post(
                         name: .toggleMarkdownPreview,
                         object: model.windowID

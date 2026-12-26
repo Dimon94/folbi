@@ -471,4 +471,85 @@ final class MultiWindowTabsSplitTests: XCTestCase {
             TabStripOverflowState(hasLeadingOverflow: true, hasTrailingOverflow: false)
         )
     }
+
+    func testUnifiedMarkdownPreviewPromotesFocusedSecondaryTabAndDismissesInOneAction() async throws {
+        let root = try TemporaryDirectoryTestSupport.makeTemporaryDirectory().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let swiftFile = root.appendingPathComponent("ContentView.swift")
+        let markdownFile = root.appendingPathComponent("README.md")
+        try "struct ContentView {}\n".write(to: swiftFile, atomically: true, encoding: .utf8)
+        try "# Folbi\n".write(to: markdownFile, atomically: true, encoding: .utf8)
+
+        let model = WorkspaceModel(restoresPersistedRootsAtLaunch: false)
+        let openedSwift = await model.openFile(at: swiftFile)
+        let openedMarkdown = await model.openFile(at: markdownFile)
+        XCTAssertTrue(openedSwift)
+        XCTAssertTrue(openedMarkdown)
+
+        let swiftTab = try XCTUnwrap(model.tab(for: swiftFile))
+        let markdownTab = try XCTUnwrap(model.tab(for: markdownFile))
+
+        model.selectTab(id: swiftTab.id)
+        model.openTabInSecondaryPane(id: markdownTab.id)
+        XCTAssertEqual(model.primaryTabID, swiftTab.id)
+        XCTAssertEqual(model.secondaryTab?.id, markdownTab.id)
+        XCTAssertEqual(model.focusedPane, .secondary)
+        XCTAssertTrue(model.canPreviewActiveTab)
+        XCTAssertFalse(model.isPreviewingMarkdown)
+
+        model.toggleMarkdownPreview()
+        XCTAssertEqual(model.primaryTabID, markdownTab.id)
+        XCTAssertEqual(model.focusedPane, .primary)
+        XCTAssertEqual(model.splitMode, .markdownPreview(orientation: .horizontal))
+        XCTAssertTrue(model.isPreviewingMarkdown)
+
+        model.openSplitPane(orientation: .vertical)
+        XCTAssertEqual(model.splitOrientation, .vertical)
+        XCTAssertEqual(model.splitMode, .markdownPreview(orientation: .vertical))
+
+        model.toggleSplitPane()
+        XCTAssertEqual(model.splitMode, .single)
+        XCTAssertFalse(model.isPreviewingMarkdown)
+        XCTAssertEqual(model.primaryTabID, markdownTab.id)
+
+        model.openSplitPane(orientation: .horizontal)
+        XCTAssertEqual(model.splitOrientation, .horizontal)
+        XCTAssertEqual(model.splitMode, .splitTabs(secondaryTabID: swiftTab.id, orientation: .horizontal))
+    }
+
+    func testPaneHeaderPolicyToolbarHelpTextAndPlainTextViewFocusSync() {
+        let docURL = URL(fileURLWithPath: "/tmp/README.md")
+        let imageURL = URL(fileURLWithPath: "/tmp/diagram.png")
+        let pdfURL = URL(fileURLWithPath: "/tmp/spec.pdf")
+        let binURL = URL(fileURLWithPath: "/tmp/archive.bin")
+
+        XCTAssertEqual(ContentView.splitControlHelpText(isSplit: false), "打开分栏（⌘\\）")
+        XCTAssertEqual(ContentView.splitControlHelpText(isSplit: true), "关闭分栏（⌘\\）")
+
+        XCTAssertFalse(ContentView.shouldShowPaneHeader(isSplit: false, content: .document(docURL)))
+        XCTAssertTrue(ContentView.shouldShowPaneHeader(isSplit: true, content: .document(docURL)))
+        XCTAssertTrue(ContentView.shouldShowPaneHeader(isSplit: false, content: .image(imageURL)))
+        XCTAssertTrue(ContentView.shouldShowPaneHeader(isSplit: false, content: .readOnlyPreview(pdfURL, .pdf)))
+        XCTAssertTrue(ContentView.shouldShowPaneHeader(isSplit: false, content: .unsupportedFile(binURL, reason: "Binary")))
+
+        XCTAssertNil(ContentView.panePreviewBadgeTitle(for: .document(docURL)))
+        XCTAssertEqual(ContentView.panePreviewBadgeTitle(for: .document(docURL), isMarkdownPreviewPane: true), "预览")
+        XCTAssertEqual(ContentView.panePreviewBadgeTitle(for: .readOnlyPreview(pdfURL, .pdf)), "预览")
+        XCTAssertNil(ContentView.panePreviewBadgeTitle(for: .image(imageURL)))
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [],
+            backing: .buffered,
+            defer: false
+        )
+        let textView = PlainTextView(usingTextLayoutManager: false)
+        window.contentView = textView
+        var focusCount = 0
+        textView.onFocus = {
+            focusCount += 1
+        }
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        XCTAssertEqual(focusCount, 1)
+    }
 }

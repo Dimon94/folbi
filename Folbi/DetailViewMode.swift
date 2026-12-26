@@ -38,15 +38,12 @@ enum DetailViewSegment: Hashable, Identifiable {
 
 enum DetailViewMode: Equatable {
     case content
-    case markdownPreview(URL)
     case gitHistory(GitHistoryModel)
 
     static func == (lhs: DetailViewMode, rhs: DetailViewMode) -> Bool {
         switch (lhs, rhs) {
         case (.content, .content):
             return true
-        case (.markdownPreview(let lhsURL), .markdownPreview(let rhsURL)):
-            return lhsURL == rhsURL
         case (.gitHistory(let lhsModel), .gitHistory(let rhsModel)):
             return lhsModel === rhsModel
         default:
@@ -72,15 +69,11 @@ enum DetailViewMode: Equatable {
         !isShowingHistory
     }
 
-    func isPreviewing(documentURL: URL?) -> Bool {
-        guard case .markdownPreview(let previewURL) = self,
-              let documentURL else {
-            return false
-        }
-        return previewURL == documentURL
-    }
-
-    func activeSegment(content: WorkspaceContent?, hasGitHistory: Bool) -> DetailViewSegment {
+    func activeSegment(
+        content: WorkspaceContent?,
+        hasGitHistory: Bool,
+        isPreviewingMarkdown: Bool = false
+    ) -> DetailViewSegment {
         let documentURL: URL?
         if case .document(let url) = content {
             documentURL = url
@@ -89,13 +82,11 @@ enum DetailViewMode: Equatable {
         }
         switch self {
         case .content:
-            return .content
-        case .markdownPreview(let url):
-            guard url == documentURL,
-                  MarkdownPreviewability.isPreviewable(documentURL: documentURL) else {
-                return .content
+            if isPreviewingMarkdown,
+               MarkdownPreviewability.isPreviewable(documentURL: documentURL) {
+                return .markdownPreview
             }
-            return .markdownPreview
+            return .content
         case .gitHistory:
             return hasGitHistory ? .gitHistory : .content
         }
@@ -118,15 +109,10 @@ enum DetailViewMode: Equatable {
         case .content:
             self = .content
         case .markdownPreview:
-            guard let documentURL,
-                  MarkdownPreviewability.isPreviewable(documentURL: documentURL) else {
+            guard MarkdownPreviewability.isPreviewable(documentURL: documentURL) else {
                 return
             }
-            if case .markdownPreview(let currentURL) = self, currentURL == documentURL {
-                return
-            }
-            resignFirstResponder()
-            self = .markdownPreview(documentURL)
+            self = .content
         case .gitHistory:
             guard let gitHistory else {
                 return
@@ -137,23 +123,6 @@ enum DetailViewMode: Equatable {
             resignFirstResponder()
             gitHistory.enterHistory()
             self = .gitHistory(gitHistory)
-        }
-    }
-
-    @MainActor
-    mutating func toggleMarkdownPreview(
-        content: WorkspaceContent?,
-        resignFirstResponder: () -> Void
-    ) {
-        guard case .document(let documentURL) = content,
-              MarkdownPreviewability.isPreviewable(documentURL: documentURL) else {
-            return
-        }
-        if isPreviewing(documentURL: documentURL) {
-            self = .content
-        } else {
-            resignFirstResponder()
-            self = .markdownPreview(documentURL)
         }
     }
 }
@@ -168,27 +137,6 @@ struct DetailViewModeState: Equatable {
 
     var isShowingHistory: Bool {
         historyModel != nil
-    }
-
-    func isPreviewing(documentURL: URL?) -> Bool {
-        guard let documentURL, case .markdownPreview(let previewURL) = mode else {
-            return false
-        }
-        return previewURL == documentURL
-    }
-
-    @discardableResult
-    mutating func togglePreview(documentURL: URL?) -> Bool {
-        guard MarkdownPreviewability.isPreviewable(documentURL: documentURL),
-              let documentURL else {
-            return false
-        }
-        if isPreviewing(documentURL: documentURL) {
-            mode = .content
-            return false
-        }
-        mode = .markdownPreview(documentURL)
-        return true
     }
 
     @discardableResult

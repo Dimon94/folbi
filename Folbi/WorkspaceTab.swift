@@ -24,6 +24,15 @@ enum SplitOrientation: String, CaseIterable, Equatable, Hashable, Identifiable, 
             return "rectangle.split.1x2"
         }
     }
+
+    var displayName: String {
+        switch self {
+        case .horizontal:
+            return "左右分栏"
+        case .vertical:
+            return "上下分栏"
+        }
+    }
 }
 
 enum WorkspaceSplitMode: Equatable, Hashable, Sendable {
