@@ -960,6 +960,18 @@ final class WorkspaceModel: ObservableObject {
         return true
     }
 
+    @discardableResult
+    func navigateActiveDocument(toLine line: Int, column: Int = 1) -> Bool {
+        guard let activeURL = activeTab?.documentURL else { return false }
+        pendingEditorNavigation = EditorNavigationTarget(
+            fileURL: activeURL,
+            line: line,
+            column: column,
+            length: 0
+        )
+        return true
+    }
+
     func consumePendingEditorNavigation(id: UUID) {
         if pendingEditorNavigation?.id == id {
             pendingEditorNavigation = nil
