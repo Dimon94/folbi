@@ -1034,9 +1034,7 @@ final class WorkspaceModel: ObservableObject {
         guard case .readOnlyPreview(let url, _) = tab.content else { return }
         tab.previewFingerprint = try? FileFingerprint(url: url)
         tab.previewRevision += 1
-        if tab.id == activeTab?.id {
-            syncActiveTabProjection()
-        }
+        syncActiveTabProjection(for: tab)
     }
 
     @discardableResult
@@ -1539,58 +1537,40 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func handleTabTextEdited(_ tab: WorkspaceTab) {
-        if tab.id == activeTab?.id {
-            if isDirty != tab.isDirty {
-                isDirty = tab.isDirty
-            }
-            if automaticSaveError != tab.automaticSaveError {
-                automaticSaveError = tab.automaticSaveError
-            }
-            if text.utf8.count != tab.text.utf8.count || text != tab.text {
-                isSyncingActiveTabText = true
-                text = tab.text
-                isSyncingActiveTabText = false
-            }
-        }
+        syncActiveTabProjection(for: tab)
         scheduleAutomaticSave(for: tab)
     }
 
-    private func syncActiveTabProjection() {
-        guard let tab = activeTab else {
-            if currentContent != nil { currentContent = nil }
-            documentEditorKind = .source
-            if isDirty { isDirty = false }
-            if externalDocumentState != .synced { externalDocumentState = .synced }
-            if automaticSaveError != nil { automaticSaveError = nil }
-            if !text.isEmpty {
-                isSyncingActiveTabText = true
-                text = ""
-                isSyncingActiveTabText = false
+    private func syncActiveTabProjection(for changedTab: WorkspaceTab? = nil) {
+        if let changedTab, changedTab.id != activeTabID { return }
+        let tab = changedTab ?? activeTab
+        if currentContent != tab?.content {
+            currentContent = tab?.content
+        }
+        if let tab {
+            if documentRevision != tab.documentRevision {
+                documentRevision = tab.documentRevision
             }
-            return
+            if previewRevision != tab.previewRevision {
+                previewRevision = tab.previewRevision
+            }
         }
-        if currentContent != tab.content {
-            currentContent = tab.content
+        documentEditorKind = tab?.documentEditorKind ?? .source
+        let dirty = tab?.isDirty ?? false
+        if isDirty != dirty {
+            isDirty = dirty
         }
-        if documentRevision != tab.documentRevision {
-            documentRevision = tab.documentRevision
+        let externalState = tab?.externalDocumentState ?? .synced
+        if externalDocumentState != externalState {
+            externalDocumentState = externalState
         }
-        documentEditorKind = tab.documentEditorKind
-        if previewRevision != tab.previewRevision {
-            previewRevision = tab.previewRevision
+        if automaticSaveError != tab?.automaticSaveError {
+            automaticSaveError = tab?.automaticSaveError
         }
-        if isDirty != tab.isDirty {
-            isDirty = tab.isDirty
-        }
-        if externalDocumentState != tab.externalDocumentState {
-            externalDocumentState = tab.externalDocumentState
-        }
-        if automaticSaveError != tab.automaticSaveError {
-            automaticSaveError = tab.automaticSaveError
-        }
-        if text.utf8.count != tab.text.utf8.count || text != tab.text {
+        let nextText = tab?.text ?? ""
+        if text.utf8.count != nextText.utf8.count || text != nextText {
             isSyncingActiveTabText = true
-            text = tab.text
+            text = nextText
             isSyncingActiveTabText = false
         }
     }
@@ -1627,24 +1607,22 @@ final class WorkspaceModel: ObservableObject {
 
     @discardableResult
     func save(tab: WorkspaceTab) async -> Bool {
-        tab.cancelAutomaticSave()
-        if let activeWrite = tab.inFlightWriteTask {
-            await activeWrite.value
-        }
-        guard let documentURL = tab.documentURL, tab.isDirty || tab.externalDocumentState.hasIssue else { return true }
-        let state = await detectExternalState(for: tab, at: documentURL)
-        if state.hasIssue {
-            switch externalConflictPrompt(state) {
-            case .overwrite:
-                break
-            case .reload:
-                return await reloadDocument(for: tab, at: documentURL, presentsError: true)
-            case .cancel:
-                return false
+        await tab.performWrite { [self] in
+            guard let documentURL = tab.documentURL, tab.isDirty || tab.externalDocumentState.hasIssue else { return true }
+            let state = await detectExternalState(for: tab, at: documentURL)
+            if state.hasIssue {
+                switch externalConflictPrompt(state) {
+                case .overwrite:
+                    break
+                case .reload:
+                    return await reloadDocument(for: tab, at: documentURL, presentsError: true)
+                case .cancel:
+                    return false
+                }
             }
-        }
 
-        return await writeCurrentDocument(for: tab, at: documentURL, presentsError: true)
+            return await writeCurrentDocument(for: tab, at: documentURL, presentsError: true)
+        }
     }
 
     @discardableResult
@@ -1655,12 +1633,10 @@ final class WorkspaceModel: ObservableObject {
 
     @discardableResult
     func overwriteDiskFromBuffer(tab: WorkspaceTab, presentsError: Bool = true) async -> Bool {
-        tab.cancelAutomaticSave()
-        if let activeWrite = tab.inFlightWriteTask {
-            await activeWrite.value
+        await tab.performWrite { [self] in
+            guard let documentURL = tab.documentURL else { return false }
+            return await writeCurrentDocument(for: tab, at: documentURL, presentsError: presentsError)
         }
-        guard let documentURL = tab.documentURL else { return false }
-        return await writeCurrentDocument(for: tab, at: documentURL, presentsError: presentsError)
     }
 
     @discardableResult
@@ -1672,9 +1648,7 @@ final class WorkspaceModel: ObservableObject {
     @discardableResult
     func reloadFromDisk(tab: WorkspaceTab, presentsError: Bool = true) async -> Bool {
         tab.cancelAutomaticSave()
-        if let activeWrite = tab.inFlightWriteTask {
-            await activeWrite.value
-        }
+        await tab.waitForWrite()
         guard let documentURL = tab.documentURL else { return false }
         return await reloadDocument(for: tab, at: documentURL, presentsError: presentsError)
     }
@@ -1708,9 +1682,7 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func confirmCanAbandon(tab: WorkspaceTab) async -> Bool {
-        if let activeWrite = tab.inFlightWriteTask {
-            await activeWrite.value
-        }
+        await tab.waitForWrite()
         while tab.isDirty, tab.pendingAutomaticSave != nil {
             let saved = await saveAutomatically(tab: tab)
             if !saved { break }
@@ -1722,7 +1694,7 @@ final class WorkspaceModel: ObservableObject {
         switch abandonDocumentPrompt(tab.displayName, state) {
         case .save:
             return state.hasIssue
-                ? await writeCurrentDocument(for: tab, at: documentURL, presentsError: true)
+                ? await overwriteDiskFromBuffer(tab: tab)
                 : await save(tab: tab)
         case .reload:
             _ = await reloadDocument(for: tab, at: documentURL, presentsError: true)
@@ -1735,8 +1707,15 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func writeCurrentDocument(for tab: WorkspaceTab, at url: URL, presentsError: Bool) async -> Bool {
+        let textSnapshot = tab.text
         do {
-            try await writeDocument(for: tab, at: url)
+            let updatedFingerprint = try await documentIO.write(text: textSnapshot, to: url)
+            finishSuccessfulWrite(
+                tab: tab,
+                url: url,
+                textSnapshot: textSnapshot,
+                updatedFingerprint: updatedFingerprint
+            )
             return true
         } catch {
             if presentsError {
@@ -1941,9 +1920,7 @@ final class WorkspaceModel: ObservableObject {
         let affectedTabs = tabs.filter { Self.url($0.url, isSameOrDescendantOf: oldURL) }
         for tab in affectedTabs {
             tab.cancelAutomaticSave()
-            if let activeWrite = tab.inFlightWriteTask {
-                await activeWrite.value
-            }
+            await tab.waitForWrite()
         }
         guard let outcome = performRenameNow(
             from: oldURL,
@@ -2489,14 +2466,10 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func saveAutomatically(tab: WorkspaceTab) async -> Bool {
-        tab.cancelAutomaticSave()
-        if let activeWrite = tab.inFlightWriteTask {
-            await activeWrite.value
-        }
-        guard tab.isDirty, let url = tab.documentURL, tab.externalDocumentState == .synced else { return false }
-        let textSnapshot = tab.text
-        let expectedFingerprint = tab.fingerprint
-        let writeTask = Task<Bool, Never> {
+        await tab.performWrite { [self] in
+            guard tab.isDirty, let url = tab.documentURL, tab.externalDocumentState == .synced else { return false }
+            let textSnapshot = tab.text
+            let expectedFingerprint = tab.fingerprint
             do {
                 let result = try await documentIO.writeIfUnchanged(
                     text: textSnapshot,
@@ -2515,31 +2488,18 @@ final class WorkspaceModel: ObservableObject {
                 case .conflict(let externalState):
                     if tab.documentURL == url {
                         tab.externalDocumentState = externalState
-                        if tab.id == activeTab?.id {
-                            syncActiveTabProjection()
-                        }
+                        syncActiveTabProjection(for: tab)
                     }
                     return false
                 }
             } catch {
                 if tab.documentURL == url {
                     tab.automaticSaveError = error.localizedDescription
-                    if tab.id == activeTab?.id {
-                        syncActiveTabProjection()
-                    }
+                    syncActiveTabProjection(for: tab)
                 }
                 return false
             }
         }
-        let trackedTask = Task<Void, Never> {
-            _ = await writeTask.value
-        }
-        tab.inFlightWriteTask = trackedTask
-        let succeeded = await writeTask.value
-        if tab.inFlightWriteTask == trackedTask {
-            tab.inFlightWriteTask = nil
-        }
-        return succeeded
     }
 
     private func detectExternalState(for tab: WorkspaceTab, at url: URL) async -> ExternalDocumentState {
@@ -2547,39 +2507,9 @@ final class WorkspaceModel: ObservableObject {
         guard tab.documentURL == url else { return .synced }
         if tab.externalDocumentState != detectedState {
             tab.externalDocumentState = detectedState
-            if tab.id == activeTab?.id {
-                syncActiveTabProjection()
-            }
+            syncActiveTabProjection(for: tab)
         }
         return detectedState
-    }
-
-    private func writeDocument(for tab: WorkspaceTab, at url: URL) async throws {
-        let textSnapshot = tab.text
-        let writeTask = Task<Void, Error> {
-            let updatedFingerprint = try await documentIO.write(text: textSnapshot, to: url)
-            finishSuccessfulWrite(
-                tab: tab,
-                url: url,
-                textSnapshot: textSnapshot,
-                updatedFingerprint: updatedFingerprint
-            )
-        }
-        let trackedTask = Task<Void, Never> {
-            _ = try? await writeTask.value
-        }
-        tab.inFlightWriteTask = trackedTask
-        do {
-            try await writeTask.value
-            if tab.inFlightWriteTask == trackedTask {
-                tab.inFlightWriteTask = nil
-            }
-        } catch {
-            if tab.inFlightWriteTask == trackedTask {
-                tab.inFlightWriteTask = nil
-            }
-            throw error
-        }
     }
 
     private func finishSuccessfulWrite(
@@ -2591,15 +2521,10 @@ final class WorkspaceModel: ObservableObject {
         guard tab.documentURL == url else { return }
         tab.fingerprint = updatedFingerprint
         tab.savedText = textSnapshot
-        let nextDirty = tab.text.utf8.count != tab.savedText.utf8.count || tab.text != tab.savedText
-        if tab.isDirty != nextDirty {
-            tab.isDirty = nextDirty
-        }
+        tab.updateDirtyState()
         tab.externalDocumentState = .synced
         tab.automaticSaveError = nil
-        if tab.id == activeTab?.id {
-            syncActiveTabProjection()
-        }
+        syncActiveTabProjection(for: tab)
         if tab.isDirty {
             scheduleAutomaticSave(for: tab)
         }
@@ -2646,9 +2571,7 @@ final class WorkspaceModel: ObservableObject {
             guard tab.documentURL == url else { return false }
             if tab.isDirty {
                 tab.externalDocumentState = .modifiedOnDisk
-                if tab.id == activeTab?.id {
-                    syncActiveTabProjection()
-                }
+                syncActiveTabProjection(for: tab)
                 return false
             }
         }
@@ -2658,9 +2581,7 @@ final class WorkspaceModel: ObservableObject {
             fingerprint: loaded.fingerprint,
             editorKind: loaded.editorKind
         )
-        if tab.id == activeTab?.id {
-            syncActiveTabProjection()
-        }
+        syncActiveTabProjection(for: tab)
         return true
     }
     func directoryForNewItem(from selectedURL: URL, rootURL: URL) throws -> URL {
@@ -2901,9 +2822,7 @@ final class WorkspaceModel: ObservableObject {
         if currentFingerprint != tab.previewFingerprint {
             tab.previewFingerprint = currentFingerprint
             tab.previewRevision += 1
-            if tab.id == activeTab?.id {
-                syncActiveTabProjection()
-            }
+            syncActiveTabProjection(for: tab)
         }
     }
 
@@ -2912,18 +2831,14 @@ final class WorkspaceModel: ObservableObject {
     }
 
     private func reconcileExternalDocumentChange(for tab: WorkspaceTab, at url: URL) async {
-        if let activeWrite = tab.inFlightWriteTask {
-            await activeWrite.value
-        }
+        await tab.waitForWrite()
         guard !Task.isCancelled, tab.documentURL == url else { return }
         if tab.isDirty {
             let state = await documentIO.inspectExternalState(at: url, expectedFingerprint: tab.fingerprint)
             guard !Task.isCancelled, tab.documentURL == url else { return }
             if tab.externalDocumentState != state {
                 tab.externalDocumentState = state
-                if tab.id == activeTab?.id {
-                    syncActiveTabProjection()
-                }
+                syncActiveTabProjection(for: tab)
             }
             if state.hasIssue {
                 tab.cancelAutomaticSave()
@@ -2936,9 +2851,7 @@ final class WorkspaceModel: ObservableObject {
             guard currentFingerprint != tab.fingerprint else {
                 if tab.externalDocumentState != .synced {
                     tab.externalDocumentState = .synced
-                    if tab.id == activeTab?.id {
-                        syncActiveTabProjection()
-                    }
+                    syncActiveTabProjection(for: tab)
                 }
                 return
             }
@@ -2948,9 +2861,7 @@ final class WorkspaceModel: ObservableObject {
         } catch {
             guard !Task.isCancelled, tab.documentURL == url else { return }
             tab.externalDocumentState = DocumentIO.classifyExternalError(error)
-            if tab.id == activeTab?.id {
-                syncActiveTabProjection()
-            }
+            syncActiveTabProjection(for: tab)
         }
     }
 

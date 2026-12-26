@@ -460,6 +460,8 @@ final class FSEventsTreeRefreshTests: XCTestCase {
         let idleOpenDuration = idleStart.duration(to: clock.now)
         XCTAssertTrue(openedIdle)
 
+        await model.waitForTabReconciliationIdle()
+        let fingerprintsBeforeBurst = recorder.snapshot()
         for batch in 0..<25 {
             let artifact = unrelatedDir.appendingPathComponent("artifact_\(batch).tmp")
             try Data("batch \(batch)".utf8).write(to: artifact)
@@ -474,7 +476,7 @@ final class FSEventsTreeRefreshTests: XCTestCase {
         await model.waitForTabReconciliationIdle()
         await model.waitForTreeRefreshIdle()
 
-        XCTAssertEqual(recorder.snapshot().count, 0)
+        XCTAssertEqual(recorder.snapshot(), fingerprintsBeforeBurst)
         XCTAssertEqual(model.text, "burst target")
         XCTAssertLessThan(burstOpenDuration, idleOpenDuration + .milliseconds(150))
     }
