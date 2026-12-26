@@ -78,8 +78,10 @@ struct PlainTextEditor: NSViewRepresentable {
             let range = target.utf16Range(in: editor.string)
             editor.setSelectedRange(range)
             editor.scrollRangeToVisible(range)
+            editor.window?.makeFirstResponder(editor)
             let consume = onConsumeNavigation
             DispatchQueue.main.async {
+                editor.window?.makeFirstResponder(editor)
                 consume(target.id)
             }
         }

@@ -345,4 +345,50 @@ final class SurfaceThemeTests: XCTestCase {
             }
         }
     }
+
+    func testDiscoveryTokensAdaptAcrossModesContrastAndReduceTransparency() {
+        for mode in AppearanceMode.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                let standard = SurfaceTheme.resolve(
+                    appearanceMode: mode,
+                    selectedTheme: .default,
+                    colorScheme: scheme,
+                    reduceTransparency: false,
+                    colorSchemeContrast: .standard
+                )
+                let reduced = SurfaceTheme.resolve(
+                    appearanceMode: mode,
+                    selectedTheme: .default,
+                    colorScheme: scheme,
+                    reduceTransparency: true,
+                    colorSchemeContrast: .standard
+                )
+                let highContrast = SurfaceTheme.resolve(
+                    appearanceMode: mode,
+                    selectedTheme: .default,
+                    colorScheme: scheme,
+                    reduceTransparency: false,
+                    colorSchemeContrast: .increased
+                )
+
+                XCTAssertNotEqual(standard.discovery.selectedRowFill, standard.discovery.selectedMatchedText)
+                XCTAssertNotEqual(standard.discovery.selectedRowFill, standard.discovery.selectedRowPrimaryText)
+                XCTAssertNotEqual(standard.discovery.rowHoverFill, standard.discovery.selectedRowFill)
+                XCTAssertNotEqual(highContrast.discovery, standard.discovery)
+
+                if mode.usesBrandSkin {
+                    XCTAssertEqual(standard.discovery.selectedRowFill, BrandPalette.selection)
+                    XCTAssertEqual(standard.discovery.selectedMatchedText, BrandPalette.primaryText)
+                    XCTAssertEqual(standard.discovery.matchedText, BrandPalette.primaryAction)
+                    XCTAssertEqual(standard.discovery, reduced.discovery)
+                } else {
+                    XCTAssertEqual(standard.discovery.selectedRowFill, Color(nsColor: .selectedContentBackgroundColor))
+                    XCTAssertEqual(standard.discovery.selectedRowPrimaryText, Color(nsColor: .alternateSelectedControlTextColor))
+                    XCTAssertEqual(standard.discovery.selectedMatchedText, Color(nsColor: .alternateSelectedControlTextColor))
+                    XCTAssertNotEqual(reduced.discovery.inactiveToggleFill, standard.discovery.inactiveToggleFill)
+                    XCTAssertNotEqual(highContrast.discovery.activeToggleFill, standard.discovery.activeToggleFill)
+                }
+            }
+        }
+    }
 }
