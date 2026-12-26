@@ -23,6 +23,9 @@ final class SurfaceThemeTests: XCTestCase {
         XCTAssertEqual(baseline.divider, BrandPalette.divider)
         XCTAssertEqual(baseline.selection, BrandPalette.selection)
         XCTAssertEqual(baseline.accent, BrandPalette.primaryAction)
+        XCTAssertEqual(baseline.warningForeground, BrandPalette.warningForeground)
+        XCTAssertEqual(baseline.warningBackground, BrandPalette.warningBackground)
+        XCTAssertEqual(baseline.warningBorder, BrandPalette.warningBorder)
         XCTAssertEqual(baseline.inlineControl.cornerRadius, 5)
         XCTAssertEqual(baseline.inlineControl.primaryForeground, BrandPalette.primaryAction)
         XCTAssertEqual(baseline.inlineControl.primaryBackground, BrandPalette.primaryAction.opacity(0.14))
@@ -265,6 +268,8 @@ final class SurfaceThemeTests: XCTestCase {
                 XCTAssertTrue(increased.isHighContrast)
                 XCTAssertNotEqual(increased.divider, standard.divider)
                 XCTAssertNotEqual(increased.chromeBorder, standard.chromeBorder)
+                XCTAssertNotEqual(increased.warningForeground, standard.warningForeground)
+                XCTAssertNotEqual(increased.warningBorder, standard.warningBorder)
 
                 if mode.usesBrandSkin {
                     XCTAssertFalse(increased.usesLiquidGlass)
@@ -344,5 +349,156 @@ final class SurfaceThemeTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testWarningForegroundMeetsWCAGContrastAcrossAllModesAndContrastSettings() throws {
+        let creamStandard = SurfaceTheme.resolve(
+            appearanceMode: .folbiCream,
+            selectedTheme: .default,
+            colorScheme: .light,
+            reduceTransparency: false,
+            colorSchemeContrast: .standard
+        )
+        let creamIncreased = SurfaceTheme.resolve(
+            appearanceMode: .folbiCream,
+            selectedTheme: .default,
+            colorScheme: .light,
+            reduceTransparency: false,
+            colorSchemeContrast: .increased
+        )
+
+        XCTAssertGreaterThanOrEqual(
+            try contrastRatio(
+                foreground: creamStandard.warningForeground,
+                background: creamStandard.tabStripSurface,
+                appearanceName: .aqua
+            ),
+            4.5
+        )
+        XCTAssertGreaterThanOrEqual(
+            try contrastRatio(
+                foreground: creamIncreased.warningForeground,
+                background: BrandPalette.layeredSurface,
+                appearanceName: .aqua
+            ),
+            7.0
+        )
+
+        let lightStandard = SurfaceTheme.resolve(
+            appearanceMode: .light,
+            selectedTheme: .default,
+            colorScheme: .light,
+            reduceTransparency: true,
+            colorSchemeContrast: .standard
+        )
+        let lightIncreased = SurfaceTheme.resolve(
+            appearanceMode: .light,
+            selectedTheme: .default,
+            colorScheme: .light,
+            reduceTransparency: true,
+            colorSchemeContrast: .increased
+        )
+
+        XCTAssertGreaterThanOrEqual(
+            try contrastRatio(
+                foreground: lightStandard.warningForeground,
+                background: lightStandard.tabStripSurface,
+                appearanceName: .aqua
+            ),
+            4.5
+        )
+        XCTAssertGreaterThanOrEqual(
+            try contrastRatio(
+                foreground: lightStandard.warningForeground,
+                background: BrandPalette.layeredSurface,
+                appearanceName: .aqua
+            ),
+            4.5
+        )
+        XCTAssertGreaterThanOrEqual(
+            try contrastRatio(
+                foreground: lightIncreased.warningForeground,
+                background: lightIncreased.tabStripSurface,
+                appearanceName: .aqua
+            ),
+            7.0
+        )
+        XCTAssertGreaterThanOrEqual(
+            try contrastRatio(
+                foreground: lightIncreased.warningForeground,
+                background: BrandPalette.layeredSurface,
+                appearanceName: .aqua
+            ),
+            7.0
+        )
+
+        let darkStandard = SurfaceTheme.resolve(
+            appearanceMode: .dark,
+            selectedTheme: .default,
+            colorScheme: .dark,
+            reduceTransparency: true,
+            colorSchemeContrast: .standard
+        )
+        let darkIncreased = SurfaceTheme.resolve(
+            appearanceMode: .dark,
+            selectedTheme: .default,
+            colorScheme: .dark,
+            reduceTransparency: true,
+            colorSchemeContrast: .increased
+        )
+
+        XCTAssertGreaterThanOrEqual(
+            try contrastRatio(
+                foreground: darkStandard.warningForeground,
+                background: darkStandard.tabStripSurface,
+                appearanceName: .darkAqua
+            ),
+            4.5
+        )
+        XCTAssertGreaterThanOrEqual(
+            try contrastRatio(
+                foreground: darkIncreased.warningForeground,
+                background: darkIncreased.tabStripSurface,
+                appearanceName: .darkAqua
+            ),
+            7.0
+        )
+    }
+
+    private func contrastRatio(
+        foreground: Color,
+        background: Color,
+        appearanceName: NSAppearance.Name
+    ) throws -> Double {
+        let fgColor = try resolvedSRGBColor(foreground, appearanceName: appearanceName)
+        let bgColor = try resolvedSRGBColor(background, appearanceName: appearanceName)
+        let l1 = relativeLuminance(fgColor)
+        let l2 = relativeLuminance(bgColor)
+        let lighter = max(l1, l2)
+        let darker = min(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    private func resolvedSRGBColor(_ color: Color, appearanceName: NSAppearance.Name) throws -> NSColor {
+        var resolved: NSColor?
+        if let appearance = NSAppearance(named: appearanceName) {
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = NSColor(color).usingColorSpace(.sRGB)
+            }
+        } else {
+            resolved = NSColor(color).usingColorSpace(.sRGB)
+        }
+        return try XCTUnwrap(resolved)
+    }
+
+    private func relativeLuminance(_ color: NSColor) -> Double {
+        func linearize(_ channel: CGFloat) -> Double {
+            let value = Double(channel)
+            return value <= 0.03928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        let r = linearize(color.redComponent)
+        let g = linearize(color.greenComponent)
+        let b = linearize(color.blueComponent)
+        return 0.2126 * r + 0.7152 * g + 0.7220 * b
     }
 }
