@@ -71,7 +71,20 @@ struct PlainTextEditor: NSViewRepresentable {
         }
         if coordinator.displayedText != text {
             coordinator.displayedText = text
-            editor.string = text
+            if coordinator.hasLoadedInitialText && editor.isEditable {
+                let fullRange = NSRange(location: 0, length: (editor.string as NSString).length)
+                coordinator.isApplyingExternalUpdate = true
+                if editor.shouldChangeText(in: fullRange, replacementString: text) {
+                    editor.textStorage?.replaceCharacters(in: fullRange, with: text)
+                    editor.didChangeText()
+                } else {
+                    editor.string = text
+                }
+                coordinator.isApplyingExternalUpdate = false
+            } else {
+                editor.string = text
+                coordinator.hasLoadedInitialText = true
+            }
         }
         if let target = navigationTarget, coordinator.lastAppliedNavigationID != target.id {
             coordinator.lastAppliedNavigationID = target.id
@@ -91,10 +104,13 @@ struct PlainTextEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var displayedText = ""
+        var hasLoadedInitialText = false
+        var isApplyingExternalUpdate = false
         var lastAppliedNavigationID: UUID?
         var onEdit: ((String) -> Void)?
 
         func textDidChange(_ notification: Notification) {
+            guard !isApplyingExternalUpdate else { return }
             guard let editor = notification.object as? NSTextView, !editor.hasMarkedText() else { return }
             let text = editor.string
             displayedText = text
